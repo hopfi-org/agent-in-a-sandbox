@@ -42,7 +42,10 @@ const rules: Record<keyof Config, Rule> = {
   },
 };
 
-export function parseConfig(source: string): Config {
+/** What the user may change for one run, on the command line. */
+export type Overrides = Partial<Pick<Config, "planningModel" | "implementationModel">>;
+
+export function parseConfig(source: string, overrides: Overrides = {}): Config {
   const given = parseObject(source);
   const problems: string[] = [];
 
@@ -58,7 +61,7 @@ export function parseConfig(source: string): Config {
   }
 
   // Every setting present has passed its rule.
-  const settings = given as Partial<Config> & Pick<Config, "gate">;
+  const settings = { ...(given as Partial<Config> & Pick<Config, "gate">), ...overrides };
   const implementationModel = settings.implementationModel ?? "sonnet";
   return {
     planningModel: settings.planningModel ?? implementationModel,

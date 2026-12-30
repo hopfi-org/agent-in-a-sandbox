@@ -1,4 +1,6 @@
 {
+  "planningModel": "sonnet",
+  "implementationModel": "sonnet",
   "gate": "scripts/gate.sh",
   "allowedHosts": ["registry.npmjs.org:443"],
   "protectedPaths": [

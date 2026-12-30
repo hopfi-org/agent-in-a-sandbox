@@ -1,19 +1,22 @@
 #!/usr/bin/env -S node --disable-warning=ExperimentalWarning
 import { existsSync, readFileSync } from "node:fs";
+import { parseArgs } from "node:util";
 import packageJson from "../package.json" with { type: "json" };
-import { ConfigError, configFileName, parseConfig } from "./config.ts";
+import { ConfigError, configFileName, parseConfig, type Overrides } from "./config.ts";
 import { run } from "./run.ts";
 
 const usage = `Usage: autopilot <command>
 
   run <ticket>  work on a ticket of the repo you are in
+      --planning-model <model>        plan with this model, this run only
+      --implementation-model <model>  implement with this model, this run only
   --version     print the version
   config        check ${configFileName} here and print the settings in effect`;
 
 async function main(args: string[]): Promise<number> {
-  const [first, ticket, ...rest] = args;
-  if (first === "run" && /^[1-9]\d*$/.test(ticket ?? "") && rest.length === 0) {
-    return run(Number(ticket), process.cwd());
+  if (args[0] === "run") {
+    const asked = readRun(args.slice(1));
+    if (asked) return run(asked.ticket, process.cwd(), asked.overrides);
   }
 
   const command = args.length === 1 ? args[0] : undefined;
@@ -30,6 +33,32 @@ async function main(args: string[]): Promise<number> {
   }
   console.error(usage);
   return 1;
+}
+
+/** What `run` was asked to do, or null if the arguments make no sense. */
+function readRun(args: string[]): { ticket: number; overrides: Overrides } | null {
+  const model = { type: "string" } as const;
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args,
+      options: { "planning-model": model, "implementation-model": model },
+      allowPositionals: true,
+    });
+  } catch {
+    return null;
+  }
+  const [ticket = "", ...rest] = parsed.positionals;
+  const { "planning-model": planningModel, "implementation-model": implementationModel } = parsed.values;
+  if (!/^[1-9]\d*$/.test(ticket) || rest.length > 0) return null;
+  if ([planningModel, implementationModel].some((name) => name?.trim() === "")) return null;
+  return {
+    ticket: Number(ticket),
+    overrides: {
+      ...(planningModel !== undefined && { planningModel }),
+      ...(implementationModel !== undefined && { implementationModel }),
+    },
+  };
 }
 
 function readConfigFile(): string {
