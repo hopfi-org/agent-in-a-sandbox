@@ -7,7 +7,7 @@ import { afterAll, beforeAll, expect, test } from "vitest";
 const repo = join(import.meta.dirname, "../../..");
 let copy: string;
 
-/** A fresh clone of the working tree: every file Git would keep, and nothing installed. */
+/** Stands in for a fresh clone: every file Git would keep, and nothing installed. */
 beforeAll(() => {
   copy = mkdtempSync(join(tmpdir(), "autopilot-gate-"));
   const files = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
@@ -28,7 +28,11 @@ afterAll(() => {
 
 function gate() {
   // Started from elsewhere, to show that the gate doesn't depend on the current directory.
-  const run = spawnSync(join(copy, "scripts/gate.sh"), { cwd: tmpdir(), encoding: "utf8" });
+  const run = spawnSync(join(copy, "scripts/gate.sh"), {
+    cwd: tmpdir(),
+    encoding: "utf8",
+    env: { ...process.env, CI: "" },
+  });
   return { exitCode: run.status, output: `${run.stdout}${run.stderr}` };
 }
 
@@ -47,8 +51,29 @@ test.each([
     `import { expect, test } from "vitest";\n\ntest("is broken", () => {\n  expect(1).toBe(2);\n});\n`,
     "is broken",
   ],
+  ["a type error in a .mts file", "src/broken.mts", `export const count: number = "one";\n`, "TS2322"],
+  ["a lint error in a folder named dist", "src/dist/broken.ts", `export const count: any = 1;\n`, "no-explicit-any"],
+  [
+    "a lint error hidden by a comment",
+    "src/broken.ts",
+    `/* eslint-disable */\nexport const count: any = 1;\n`,
+    "no-explicit-any",
+  ],
+  [
+    "a failing test skipped by test.only",
+    "test/broken.test.ts",
+    `import { expect, test } from "vitest";\n\ntest("is broken", () => {\n  expect(1).toBe(2);\n});\ntest.only("is fine", () => {\n  expect(1).toBe(1);\n});\n`,
+    ".only",
+  ],
+  [
+    "a failing test in a .mts file",
+    "test/broken.test.mts",
+    `import { expect, test } from "vitest";\n\ntest("is broken", () => {\n  expect(1).toBe(2);\n});\n`,
+    "is broken",
+  ],
 ])("fails when there is %s", (_case, file, source, reported) => {
   const path = join(copy, "packages/supervisor", file);
+  mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, source);
   try {
     const run = gate();

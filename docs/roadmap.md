@@ -36,6 +36,7 @@ Folders are added when a step needs them.
 ├── packages/
 │   ├── supervisor/           # Stage 0
 │   └── ui/                   # Stage 3
+├── scripts/gate.sh           # this repo's gate
 └── sandbox/
     ├── kit/                  # sandbox definition for sbx
     ├── skills/               # adapted skills for agents: tdd, implement

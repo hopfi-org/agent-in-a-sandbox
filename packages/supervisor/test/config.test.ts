@@ -1,18 +1,23 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, test } from "vitest";
 import { autopilot, emptyDirectory } from "./autopilot.ts";
 
+/** Runs `autopilot config` in a target repo that has the gate script `check.sh`. */
 function readConfig(text?: string) {
-  return autopilot(["config"], emptyDirectory(text));
+  const directory = emptyDirectory(text);
+  writeFileSync(join(directory, "check.sh"), "");
+  return autopilot(["config"], directory);
 }
 
 test("fills in the default for every setting that is left out", () => {
-  const run = readConfig(`{ "gate": "scripts/gate.sh" }`);
+  const run = readConfig(`{ "gate": "check.sh" }`);
 
   expect(run).toMatchObject({ exitCode: 0, stderr: "" });
   expect(JSON.parse(run.stdout)).toEqual({
     planningModel: "sonnet",
     implementationModel: "sonnet",
-    gate: "scripts/gate.sh",
+    gate: "check.sh",
     protectedPaths: [],
     allowedHosts: [],
     mergePolicy: "human",
@@ -62,6 +67,8 @@ test.each([
   ["protected paths that aren't a list", withSetting({ protectedPaths: "x" }), `"protectedPaths" must be a list of non-empty strings`],
   ["a host that isn't text", withSetting({ allowedHosts: [1] }), `"allowedHosts" must be a list of non-empty strings`],
   ["a time limit of zero", withSetting({ timeLimitMinutes: 0 }), `"timeLimitMinutes" must be a positive number`],
+  ["an endless time limit", `{ "gate": "check.sh", "timeLimitMinutes": 1e999 }`, `"timeLimitMinutes" must be a positive number`],
+  ["a gate script that doesn't exist", withSetting({ gate: "nope.sh" }), `gate script "nope.sh" not found`],
   ["half an attempt", withSetting({ failedAttemptLimit: 1.5 }), `"failedAttemptLimit" must be a positive whole number`],
   ["a setting that is null", withSetting({ implementationModel: null }), `"implementationModel" must be a non-empty string`],
 ])("refuses %s", (_case, text, message) => {

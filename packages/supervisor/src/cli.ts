@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import packageJson from "../package.json" with { type: "json" };
 import { ConfigError, configFileName, parseConfig } from "./config.ts";
 
@@ -16,7 +16,9 @@ function main(args: string[]): number {
     return 0;
   }
   if (command === "config") {
-    console.log(JSON.stringify(parseConfig(readConfigFile()), null, 2));
+    const config = parseConfig(readConfigFile());
+    if (!existsSync(config.gate)) throw new ConfigError(`gate script "${config.gate}" not found`);
+    console.log(JSON.stringify(config, null, 2));
     return 0;
   }
   console.error(usage);

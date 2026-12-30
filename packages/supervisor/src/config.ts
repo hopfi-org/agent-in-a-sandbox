@@ -19,21 +19,21 @@ interface Rule {
   accepts: (value: unknown) => boolean;
 }
 
-const isText = (value: unknown) => typeof value === "string" && value.trim() !== "";
-const isPositive = (value: unknown) => typeof value === "number" && value > 0;
+const isNonEmptyString = (value: unknown) => typeof value === "string" && value.trim() !== "";
+const isPositive = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value > 0;
 
-const text: Rule = { expected: "a non-empty string", accepts: isText };
-const textList: Rule = {
+const nonEmptyString: Rule = { expected: "a non-empty string", accepts: isNonEmptyString };
+const nonEmptyStringList: Rule = {
   expected: "a list of non-empty strings",
-  accepts: (value) => Array.isArray(value) && value.every(isText),
+  accepts: (value) => Array.isArray(value) && value.every(isNonEmptyString),
 };
 
 const rules: Record<keyof Config, Rule> = {
-  planningModel: text,
-  implementationModel: text,
-  gate: text,
-  protectedPaths: textList,
-  allowedHosts: textList,
+  planningModel: nonEmptyString,
+  implementationModel: nonEmptyString,
+  gate: nonEmptyString,
+  protectedPaths: nonEmptyStringList,
+  allowedHosts: nonEmptyStringList,
   mergePolicy: { expected: `"human"`, accepts: (value) => value === "human" },
   timeLimitMinutes: { expected: "a positive number", accepts: isPositive },
   failedAttemptLimit: {
