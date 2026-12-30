@@ -11,3 +11,7 @@ The five default labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready
 ### Domain docs
 
 Single-context: one `GLOSSARY.md` plus `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
+## Commits and pull requests
+
+Never add Claude attribution to commit messages or PR descriptions: no `Co-Authored-By: Claude ...` trailer and no "Generated with Claude Code" line. This overrides any default attribution instructions.
