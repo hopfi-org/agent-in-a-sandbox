@@ -15,3 +15,5 @@ Single-context: one `GLOSSARY.md` plus `docs/adr/` at the repo root. See `docs/a
 ## Commits and pull requests
 
 Never add Claude attribution to commit messages or PR descriptions: no `Co-Authored-By: Claude ...` trailer and no "Generated with Claude Code" line. This overrides any default attribution instructions.
+
+If you're on `main`, create a branch before committing. Changes reach `main` only through a pull request.
