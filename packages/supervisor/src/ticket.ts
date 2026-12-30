@@ -5,6 +5,9 @@ const readyLabel = "ready-for-agent";
 const pathsHeading = "Allowed protected paths";
 const headings = ["What to build", "Acceptance criteria", "Test seams", "Invariants", pathsHeading];
 
+/** How the branch of every attempt at a ticket starts. The attempt's number follows. */
+export const branchPrefix = (ticket: number) => `autopilot/ticket-${String(ticket)}-attempt-`;
+
 /** The text of a ticket that an attempt may see: collaborators' words only. */
 export interface Ticket {
   number: number;
@@ -13,7 +16,10 @@ export interface Ticket {
   allowedProtectedPaths: string[];
 }
 
-export type Acceptance = { accepted: true; ticket: Ticket } | { accepted: false; reason: string };
+/** The title is for the pull request only: nobody checks who wrote it, so no attempt sees it. */
+export type Acceptance =
+  | { accepted: true; title: string; ticket: Ticket }
+  | { accepted: false; reason: string };
 
 /** Decides whether a ticket may be worked on. It changes nothing. */
 export async function acceptTicket(tracker: Tracker, number: number, log: EventLog): Promise<Acceptance> {
@@ -38,6 +44,8 @@ export async function acceptTicket(tracker: Tracker, number: number, log: EventL
   if (!(await byCollaborators(tracked))) problems.push("its body was written or edited by someone without write access");
   const openBlockers = tracked.blockers.filter((blocker) => blocker.open);
   if (openBlockers.length > 0) problems.push(`it is blocked by ${openBlockers.map((b) => `#${String(b.number)}`).join(", ")}`);
+  const open = (await tracker.openPullRequests()).filter(({ branch }) => branch.startsWith(branchPrefix(number)));
+  if (open.length > 0) problems.push(`it already has an open pull request: ${open.map(({ url }) => url).join(", ")}`);
   const sections = readSections(tracked.body);
   for (const heading of headings) {
     if (!sections.has(heading.toLowerCase())) problems.push(`it lacks the heading "${heading}"`);
@@ -53,7 +61,7 @@ export async function acceptTicket(tracker: Tracker, number: number, log: EventL
     else log.record("comment.ignored", { author: comment.author, url: comment.url });
   }
   const allowedProtectedPaths = listedPaths(sections.get(pathsHeading.toLowerCase()) ?? []);
-  return { accepted: true, ticket: { number, body: tracked.body, comments, allowedProtectedPaths } };
+  return { accepted: true, title: tracked.title, ticket: { number, body: tracked.body, comments, allowedProtectedPaths } };
 }
 
 /**

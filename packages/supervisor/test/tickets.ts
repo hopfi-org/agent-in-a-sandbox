@@ -29,6 +29,7 @@ None
 export function readyIssue(changes: Partial<Issue> = {}): Issue {
   return {
     state: "OPEN",
+    title: "Make a thing",
     body: ticketBody,
     author: collaborator,
     editors: [],

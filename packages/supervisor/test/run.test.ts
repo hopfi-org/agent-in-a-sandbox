@@ -11,7 +11,7 @@ test("brings the agent's commits to the host on the attempt's branch and deletes
   const run = repo.run();
 
   expect(run.exitCode, run.stdout + run.stderr).toBe(0);
-  expect(run.stdout).toContain("Work fetched");
+  expect(run.stdout).toContain("Draft pull request");
   expect(run.stdout).toContain("autopilot/ticket-3-attempt-1");
   const clone = repo.ownClone();
   expect(git(clone, "log", "--format=%s", "main..autopilot/ticket-3-attempt-1")).toBe("Do the ticket");
@@ -44,6 +44,7 @@ function snapshot(checkout: string) {
 test("starts every run from the current tip of main, with its own branch", () => {
   const repo = targetRepo();
   repo.run();
+  repo.closePullRequests();
   writeFileSync(join(repo.checkout, "later.txt"), "");
   git(repo.checkout, "add", "later.txt");
   git(repo.checkout, "commit", "--quiet", "--message", "later");
@@ -60,6 +61,7 @@ test("starts every run from the current tip of main, with its own branch", () =>
 test("creates a fresh sandbox in clone mode with the kit, no shared skills and no MCP servers", () => {
   const repo = targetRepo();
   repo.run();
+  repo.closePullRequests();
   repo.run();
 
   const created = repo.sbxCalls().filter(([command]) => command === "create");
@@ -168,6 +170,7 @@ test("refuses a second run while one is active", async () => {
   expect(second.exitCode).toBe(12);
   expect(second.stdout).toContain("Another run is active");
   expect((await finished)[0]).toBe(0);
+  repo.closePullRequests();
   expect(repo.run().exitCode).toBe(0);
 });
 
@@ -271,9 +274,11 @@ test("logs each step of the run and its outcome, outside the target repo", () =>
     "gate.finished",
     "sandbox.deleted",
     "verdict",
+    "branch.pushed",
+    "pull-request.opened",
     "run.outcome",
   ]);
-  expect(events.at(-1)).toMatchObject({ outcome: "work fetched" });
+  expect(events.at(-1)).toMatchObject({ outcome: "draft pull request" });
   expect(events.every((event) => typeof event["time"] === "string")).toBe(true);
   expect(run.stdout).toContain(join(repo.home, "logs"));
 });

@@ -2,7 +2,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Call } from "./stand-ins/claude.ts";
-import type { GitHub } from "./stand-ins/gh.ts";
+import type { GitHub, PullRequest } from "./stand-ins/gh.ts";
 import type { Scenario } from "./stand-ins/sbx.ts";
 import { cli, emptyDirectory } from "./autopilot.ts";
 import { gitHubWith } from "./tickets.ts";
@@ -80,6 +80,7 @@ export function targetRepo(
     AUTOPILOT_HOME: home,
     STANDIN_SBX: standIn,
     STANDIN_GH: gitHubStandIn,
+    STANDIN_REMOTE: remote,
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_CONFIG_NOSYSTEM: "1",
   };
@@ -88,6 +89,10 @@ export function targetRepo(
     writeFileSync(join(standIn, "scenario.json"), JSON.stringify(next));
   }
   scenario(options.scenario ?? {});
+
+  const gitHubFile = join(gitHubStandIn, "github.json");
+  const gitHub = () => JSON.parse(readFileSync(gitHubFile, "utf8")) as GitHub;
+  const pullRequests = (): PullRequest[] => gitHub().pullRequests ?? [];
 
   const lines = (path: string) => (existsSync(path) ? readFileSync(path, "utf8").trim().split("\n") : []);
   const ownClone = () => {
@@ -118,6 +123,20 @@ export function targetRepo(
     /** Every start of the agent so far: its arguments and what it was told. */
     agentCalls: () => lines(join(standIn, "claude-calls.jsonl")).map((line) => JSON.parse(line) as Call),
     ghCalls: () => lines(join(gitHubStandIn, "calls.jsonl")).map((line) => JSON.parse(line) as string[]),
+    /** Every pull request on GitHub, oldest first. */
+    pullRequests,
+    /** Closes every pull request, so that the ticket can be worked on again. */
+    closePullRequests() {
+      const closed = pullRequests().map((pull) => ({ ...pull, open: false }));
+      writeFileSync(gitHubFile, JSON.stringify({ ...gitHub(), pullRequests: closed }));
+    },
+    /** Every branch on GitHub and the commit it is at. */
+    remoteBranches: () =>
+      Object.fromEntries(
+        git(remote, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads")
+          .split("\n")
+          .map((line) => line.split(" ") as [string, string]),
+      ),
     /** Every `sbx` call so far, as its list of arguments. */
     sbxCalls: () => lines(join(standIn, "calls.jsonl")).map((line) => JSON.parse(line) as string[]),
     sandboxes: () => (existsSync(join(standIn, "sandboxes")) ? readdirSync(join(standIn, "sandboxes")) : []),

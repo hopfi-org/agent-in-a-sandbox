@@ -1,9 +1,8 @@
 /**
- * How a run ends. "work fetched" is where a passing run ends until there is a
- * pull request. A question stops the run until it can be posted.
+ * How a run ends. A question stops the run until it can be posted.
  */
 export const exitCodes = {
-  "work fetched": 0,
+  "draft pull request": 0,
   failure: 11,
   "stopped early": 12,
 } as const;

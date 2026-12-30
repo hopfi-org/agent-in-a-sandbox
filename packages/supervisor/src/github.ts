@@ -1,11 +1,12 @@
 import type { EventLog } from "./event-log.ts";
-import { execute } from "./process.ts";
+import { execute, type Finished } from "./process.ts";
 import type { Login, TrackedTicket, Tracker } from "./tracker.ts";
 
 const query = `query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
   repository(owner: $owner, name: $name) {
     issue(number: $number) {
       state
+      title
       body
       author { __typename login }
       userContentEdits(first: 100) { pageInfo { hasNextPage } nodes { editor { __typename login } } }
@@ -36,6 +37,7 @@ interface Page<T> {
 
 interface Issue {
   state: string;
+  title: string;
   body: string;
   author: Actor;
   userContentEdits: Page<{ editor: Actor }>;
@@ -43,6 +45,12 @@ interface Issue {
   timelineItems: { nodes: { label: { name: string }; actor: Actor }[] };
   blockedBy: Page<{ number: number; state: string }>;
   comments: Page<{ url: string; body: string; author: Actor; userContentEdits: Page<{ editor: Actor }> }>;
+}
+
+interface PullRequest {
+  html_url: string;
+  /** The repo is null if it was a fork that is gone. */
+  head: { ref: string; repo: { full_name: string } | null };
 }
 
 const loginOf = (actor: Actor): Login | null => (actor?.__typename === "User" ? actor.login : null);
@@ -55,12 +63,17 @@ function writersOf(text: { author: Actor; userContentEdits: Page<{ editor: Actor
 
 /** GitHub, driven through the `gh` command-line tool, for the repo at `url`. */
 export async function githubTracker(url: string, log: EventLog): Promise<Tracker> {
+  async function call(args: string[], input?: string): Promise<Finished> {
+    const run = await execute("gh", args, input === undefined ? {} : { input });
+    log.record("gh", { command: args.filter((a) => !a.startsWith("query=")), exitCode: run.exitCode });
+    if (run.exitCode === null) throw new Error("gh is not installed.");
+    return run;
+  }
+
   /** Null when what was asked for isn't there. */
   async function gh(args: string[], missing?: string): Promise<unknown> {
-    const run = await execute("gh", args);
-    log.record("gh", { command: args.filter((a) => !a.startsWith("query=")), exitCode: run.exitCode });
+    const run = await call(args);
     if (run.exitCode === 0) return JSON.parse(run.stdout);
-    if (run.exitCode === null) throw new Error("gh is not installed.");
     if (missing !== undefined && run.stderr.includes(missing)) return null;
     throw new Error(`GitHub could not be read: ${run.stderr.trim()}`);
   }
@@ -71,7 +84,8 @@ export async function githubTracker(url: string, log: EventLog): Promise<Tracker
   };
   const [owner = "", name = ""] = repo.nameWithOwner.split("/");
   // Without this, `gh api` asks github.com, wherever the repo is.
-  const api = ["api", "--hostname", new URL(repo.url).host];
+  const { host } = new URL(repo.url);
+  const api = ["api", "--hostname", host];
 
   async function readPage(number: number, cursor?: string): Promise<Issue | null> {
     const fields = ["-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${String(number)}`];
@@ -99,6 +113,7 @@ export async function githubTracker(url: string, log: EventLog): Promise<Tracker
 
     return {
       open: issue.state === "OPEN",
+      title: issue.title,
       body: issue.body,
       writers: writersOf(issue),
       labels: issue.labels.nodes.map((label) => label.name),
@@ -126,5 +141,23 @@ export async function githubTracker(url: string, log: EventLog): Promise<Tracker
     return answer;
   }
 
-  return { readTicket, canWrite };
+  async function openPullRequests(): Promise<{ url: string; branch: string }[]> {
+    const list = `repos/${owner}/${name}/pulls?state=open&per_page=100`;
+    const pages = (await gh([...api, "--paginate", "--slurp", list])) as PullRequest[][];
+    return pages
+      .flat()
+      .filter(({ head }) => head.repo?.full_name === repo.nameWithOwner)
+      .map((pull) => ({ url: pull.html_url, branch: pull.head.ref }));
+  }
+
+  async function openDraftPullRequest(request: { branch: string; title: string; body: string }): Promise<string> {
+    const to = ["--repo", `${host}/${repo.nameWithOwner}`, "--base", "main", "--head", request.branch];
+    // The description goes in on standard input: it can be too long for an argument.
+    const text = ["--title", request.title, "--body-file", "-"];
+    const run = await call(["pr", "create", "--draft", ...to, ...text], request.body);
+    if (run.exitCode !== 0) throw new Error(`GitHub refused the pull request: ${run.stderr.trim()}`);
+    return run.stdout.trim();
+  }
+
+  return { readTicket, canWrite, openPullRequests, openDraftPullRequest };
 }

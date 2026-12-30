@@ -69,13 +69,16 @@ sbx rm claude-login
 
 ## 4. Sign in to GitHub
 
-Autopilot reads tickets with GitHub's `gh` tool, using your login. The login stays on your Mac.
+Autopilot reads tickets and opens pull requests with GitHub's `gh` tool, using your login. It pushes branches with Git. The login stays on your Mac.
 
 ```
 brew install gh
 gh auth login
+gh auth setup-git
 ```
 
-**Check it:** `gh auth status` should show you as logged in.
+The last command lets Git push over HTTPS with the same login. Skip it if you use SSH; your key must then work without typing a passphrase.
+
+**Check it:** `gh auth status` should show you as logged in, and `git push --dry-run origin HEAD:refs/heads/push-check` in the target repo should finish without asking for anything.
 
 Don't store a GitHub secret in `sbx`: sandboxes could use it, so Autopilot refuses to run. Remove one with `sbx secret rm github`.

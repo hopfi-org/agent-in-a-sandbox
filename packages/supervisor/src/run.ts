@@ -9,6 +9,7 @@ import { githubTracker } from "./github.ts";
 import { acquireLock } from "./lock.ts";
 import { exitCodes, type Outcome } from "./outcome.ts";
 import { findOrigin, updateOwnClone } from "./own-clone.ts";
+import { openPullRequest } from "./pull-request.ts";
 import { Sbx } from "./sbx.ts";
 import { findSetupProblem } from "./setup.ts";
 import { acceptTicket } from "./ticket.ts";
@@ -55,14 +56,18 @@ async function perform(
     log.record("setup.checked");
 
     const origin = await findOrigin(checkout);
-    const acceptance = await acceptTicket(await githubTracker(origin, log), number, log);
+    const tracker = await githubTracker(origin, log);
+    const acceptance = await acceptTicket(tracker, number, log);
     if (!acceptance.accepted) return { kind: "stopped early", message: acceptance.reason };
     log.record("ticket.accepted");
 
     const { path: clone, base } = await updateOwnClone(home, origin);
     log.record("clone.updated", { clone, base });
     const config = parseConfig(await git(clone, "show", `${base}:${configFileName}`), overrides);
-    return await runAttempt({ ticket: acceptance.ticket, clone, config, sbx, log });
+    const attempt = await runAttempt({ ticket: acceptance.ticket, clone, config, sbx, log });
+    if (attempt.kind !== "passed") return attempt;
+    const ticket = { number, title: acceptance.title };
+    return await openPullRequest({ tracker, ticket, clone, attempt, log });
   } finally {
     release();
   }

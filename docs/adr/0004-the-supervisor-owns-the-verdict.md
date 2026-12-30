@@ -12,4 +12,4 @@ Protected paths in this repo are the gate script, the configuration files of the
 
 - `package.json` stays editable, so the pull request must highlight changes to it.
 - The gate runs at least twice per successful attempt.
-- Agents may add and change tests, so the pull request must highlight every existing test that was changed or deleted.
+- Agents may add and change tests, so the pull request must highlight every existing test that was changed or deleted. Tests are recognised by the usual folder and file names, so tests inside source files, as in Rust, are not highlighted.
