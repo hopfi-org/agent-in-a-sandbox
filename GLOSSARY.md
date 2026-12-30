@@ -1,0 +1,71 @@
+# Autopilot
+
+Autopilot turns approved tickets into reviewed pull requests without supervision. A human sets the course by writing the spec and tickets; Autopilot does the work and hands back the result.
+
+## Language
+
+### System
+
+**Autopilot**:
+The whole system: everything that takes a ticket from approved to pull request.
+_Avoid_: Harness, framework, bot
+
+**Supervisor**:
+The deterministic part of Autopilot that chooses tickets, starts agents and decides whether their work passed. It never calls a model itself.
+_Avoid_: Orchestrator, scheduler, harness
+
+**Agent**:
+The model-driven worker that carries out one attempt at one ticket inside a sandbox.
+_Avoid_: Bot, worker, subagent
+
+**Runner**:
+The interchangeable means by which the supervisor drives a particular agent program.
+_Avoid_: Adapter, driver, provider
+
+**Target repo**:
+A repository that Autopilot works on. Autopilot's own repository is the first one.
+_Avoid_: Project, workspace
+
+**Dogfooding**:
+Autopilot working on its own repository under the same rules as any other target repo.
+_Avoid_: Self-hosting, bootstrapping
+
+### Work
+
+**Ticket**:
+A unit of work small enough for one agent to finish in one attempt, with its blocking tickets declared.
+_Avoid_: Task, job, story
+
+**Frontier**:
+The tickets that are ready for an agent and whose blocking tickets are all done.
+_Avoid_: Queue, backlog
+
+**Attempt**:
+One try by one agent at one ticket, from a clean start to a verdict or a stop.
+_Avoid_: Run, session, iteration
+
+**Sandbox**:
+The isolated machine in which exactly one attempt takes place.
+_Avoid_: Container, VM, environment
+
+### Trust
+
+**Gate**:
+The set of checks a target repo requires before an attempt's work is acceptable.
+_Avoid_: Pipeline, CI, verify step
+
+**Verdict**:
+The supervisor's own pass or fail result from running the gate on an attempt's work. An agent's gate results are never a verdict.
+_Avoid_: Result, status
+
+**Protected path**:
+A part of a target repo that an attempt may not change unless its ticket explicitly allows it.
+_Avoid_: Locked file, read-only path
+
+**Collaborator**:
+A person with write access to the target repo, and the only kind of author whose text reaches an agent.
+_Avoid_: User, contributor, maintainer
+
+**Merge policy**:
+A target repo's setting for who merges passing work: a human, or Autopilot itself.
+_Avoid_: Autonomy level, auto-merge flag
