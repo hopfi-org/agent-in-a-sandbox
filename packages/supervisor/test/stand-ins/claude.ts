@@ -23,6 +23,8 @@ export interface Agent {
   idle?: boolean;
   /** The step that never finishes. What it had to commit is committed. */
   hang?: "planning" | "implementation";
+  /** Hanging, it doesn't end when it is asked to. */
+  ignoresTerm?: boolean;
   /** The step in which the quota is used up. What it had to commit is committed. */
   quota?: "planning" | "implementation";
   /** The quota is nearly used up. */
@@ -75,6 +77,7 @@ if (step === "implementation" && !agent.idle) {
 }
 
 if (agent.hang === step) {
+  if (agent.ignoresTerm) process.on("SIGTERM", () => undefined);
   // Says that it hangs, and which process it is.
   writeFileSync(join(state, "hanging"), String(process.pid));
   await setTimeout(60_000);

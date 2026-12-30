@@ -152,3 +152,71 @@ test("keeps the work and names its branch when GitHub fails after a passing verd
   repo.changeGitHub({ trouble: undefined });
   expectRunsAgain(repo);
 });
+
+test.each(["SIGHUP", "SIGINT"] as const)("takes %s that arrives twice at once for one", async (signal) => {
+  // As when a terminal is closed, or under `npm run`.
+  const repo = targetRepo({ scenario: { agent: { ...good, hang: "implementation" } } });
+
+  const run = await repo.runUntil(hanging(repo), signal, 2, 5);
+
+  expect(run.exitCode, run.stdout).toBe(12);
+  expect(git(repo.ownClone(), "show", `${branch}:feature.txt`)).toBe("fine");
+  expect(repo.sandboxes()).toEqual([]);
+});
+
+const failingGate = { "gate.sh": "#!/bin/sh\nexit 1\n" };
+
+test("hands no ticket over once it is interrupted", async () => {
+  const repo = targetRepo({
+    config: { failedAttemptLimit: 1 },
+    files: failingGate,
+    scenario: { agent: good },
+    github: { ...gitHubWith(), trouble: "refused" },
+  });
+  expect(repo.run().exitCode).toBe(11);
+  repo.changeGitHub({ trouble: undefined, slow: true });
+  const before = repo.ghCalls().length;
+
+  const run = await repo.runUntil(() => repo.ghCalls().length > before + 1);
+
+  expect(run.exitCode, run.stdout).toBe(12);
+  expect(repo.ticket()).toMatchObject({ labels: ["ready-for-agent"], comments: [] });
+});
+
+test("doesn't count an attempt that is interrupted and only then runs out of time", async () => {
+  const repo = targetRepo({
+    config: { timeLimitMinutes: 0.1 },
+    scenario: { agent: { ...good, hang: "implementation", ignoresTerm: true } },
+  });
+
+  const run = await repo.runUntil(hanging(repo));
+
+  expect(run.exitCode, run.stdout).toBe(12);
+  expect(repo.failures()).toEqual([]);
+});
+
+test("names the finished work when interrupted twice while opening the pull request", async () => {
+  const repo = targetRepo({ scenario: { agent: good } });
+  // GitHub gets slow once the verdict is reached.
+  const pushed = () => Object.keys(repo.remoteBranches()).includes(branch);
+  repo.changeGitHub({ slow: true });
+
+  const run = await repo.runUntil(pushed, "SIGINT", 2);
+
+  expect(run.exitCode, run.stdout).toBe(12);
+  expect(run.stdout).toContain("Verdict: pass.");
+  expect(run.stdout).toContain(`Branch ${branch} is in ${repo.ownClone()}`);
+  expect(run.stdout).toContain("a pull request may have been opened");
+});
+
+test("counts no failed gate while the network is down", () => {
+  // Nothing listens on that port.
+  const repo = targetRepo({ config: { allowedHosts: ["127.0.0.1:1"] }, files: failingGate, scenario: { agent: good } });
+
+  const run = repo.run();
+
+  expect(run.exitCode, run.stdout).toBe(12);
+  expect(run.stdout).toContain("127.0.0.1:1 can't be reached");
+  expect(run.stdout).toContain(`Branch ${branch} is in`);
+  expectUntouched(repo);
+});

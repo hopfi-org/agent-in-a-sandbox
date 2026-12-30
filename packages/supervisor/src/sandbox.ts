@@ -28,6 +28,13 @@ export async function allowHosts(sbx: Sbx, log: EventLog, sandbox: string, hosts
   log.record("hosts.allowed", { sandbox, hosts: unique });
 }
 
+export interface Ended extends Finished {
+  /** The time limit was reached. */
+  timedOut: boolean;
+  /** The run was interrupted before the program ended, or before it started. */
+  interrupted: boolean;
+}
+
 /** Where a program in a sandbox leaves its process number. Git ignores its own folder. */
 const pidFile = ".git/autopilot.pid";
 
@@ -40,9 +47,10 @@ export async function execWithin(
   sbx: Sbx,
   { sandbox, seconds, program }: { sandbox: string; seconds: number; program: string[] },
   options: Options = {},
-): Promise<Finished & { timedOut: boolean }> {
-  const notStarted = { exitCode: null, stdout: "", stderr: "" };
-  if (sbx.interruption.aborted) return { ...notStarted, stderr: "The run was interrupted.", timedOut: false };
+): Promise<Ended> {
+  const notStarted = { exitCode: null, stdout: "", stderr: "", timedOut: false, interrupted: false };
+  const isInterrupted = () => sbx.interrupted.aborted;
+  if (isInterrupted()) return { ...notStarted, interrupted: true };
   // Rounded to 0, it would mean no limit for `timeout`.
   if (seconds < 0.001) return { ...notStarted, timedOut: true };
 
@@ -51,7 +59,7 @@ export async function execWithin(
   const stop = () => {
     stopping = stopProgram(sbx, sandbox, () => ended);
   };
-  sbx.interruption.addEventListener("abort", stop, { once: true });
+  sbx.interrupted.addEventListener("abort", stop, { once: true });
   const interactive = options.input === undefined ? [] : ["-i"];
   const limited = ["timeout", "--kill-after=30", seconds.toFixed(3), ...program];
   const started = performance.now();
@@ -62,10 +70,12 @@ export async function execWithin(
     );
     // `timeout` exits with 124, or 137 if it had to kill, but a program can do so by itself too.
     const reached = performance.now() - started >= seconds * 1000;
-    return { ...run, timedOut: reached && (run.exitCode === 124 || run.exitCode === 137) };
+    const interrupted = isInterrupted();
+    // Slow to stop, an interrupted program can get past the limit. That isn't its fault.
+    return { ...run, interrupted, timedOut: !interrupted && reached && (run.exitCode === 124 || run.exitCode === 137) };
   } finally {
     ended = true;
-    sbx.interruption.removeEventListener("abort", stop);
+    sbx.interrupted.removeEventListener("abort", stop);
     await stopping;
   }
 }

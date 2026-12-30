@@ -5,13 +5,13 @@ import { execute, type Finished, type Options } from "./process.ts";
 export class Sbx {
   private readonly log: EventLog;
   /** Aborted when the run is interrupted. Calls still work then, to clean up. */
-  readonly interruption: AbortSignal;
-  /** The sandboxes that were made and not deleted. */
+  readonly interrupted: AbortSignal;
+  /** The sandboxes that may exist: from just before they are made until they are deleted. */
   readonly sandboxes = new Set<string>();
 
-  constructor(log: EventLog, interruption: AbortSignal) {
+  constructor(log: EventLog, interrupted: AbortSignal) {
     this.log = log;
-    this.interruption = interruption;
+    this.interrupted = interrupted;
   }
 
   async call(args: string[], options: Options = {}): Promise<Finished> {

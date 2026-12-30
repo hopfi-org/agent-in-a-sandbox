@@ -1,4 +1,5 @@
 import type { EventLog } from "./event-log.ts";
+import { interruptedText } from "./interruption.ts";
 import { agentFiles } from "./kit.ts";
 import type { Runner, Step, StepResult } from "./runner.ts";
 import { execWithin } from "./sandbox.ts";
@@ -64,7 +65,7 @@ export function claudeRunner(sbx: Sbx, log: EventLog): Runner {
     const died = `Claude Code exited with ${String(finished.exitCode)}`;
     const failed = (reason: string) => ({ ok: false, reason, timedOut: finished.timedOut }) as const;
     if (finished.timedOut) return failed("Claude Code was stopped at the time limit.");
-    if (sbx.interruption.aborted && finished.exitCode !== 0) return failed("The run was interrupted.");
+    if (finished.interrupted && finished.exitCode !== 0) return failed(interruptedText);
     // It can also be rejected and go on, if the user pays for more.
     if (quota?.status === "rejected" && (result?.is_error || finished.exitCode !== 0)) return failed(outOfQuota(quota.resetsAt));
     if (result?.is_error) return failed(`Claude Code reported an error: ${result.result ?? died}`);

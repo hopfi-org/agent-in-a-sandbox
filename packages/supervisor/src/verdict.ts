@@ -4,7 +4,9 @@ import type { AttemptInput } from "./attempt.ts";
 import { readChanges, type Change } from "./changes.ts";
 import { configFileName } from "./config.ts";
 import { git } from "./git.ts";
-import { allowHosts, createSandbox, execWithin, removeSandbox, sandboxName } from "./sandbox.ts";
+import { interruptedText } from "./interruption.ts";
+import { findUnreachable } from "./network.ts";
+import { allowHosts, createSandbox, execWithin, removeSandbox, sandboxName, type Ended } from "./sandbox.ts";
 
 export interface Verdict {
   passed: boolean;
@@ -134,7 +136,7 @@ async function runGate(
 ): Promise<{ exitCode: number; timedOut: boolean; output: string; keptSandbox?: string }> {
   const sandbox = sandboxName(`ticket-${String(ticket.number)}-verdict`);
   await createSandbox(sbx, log, { name: sandbox, agent: "shell", clone });
-  let gate: Awaited<ReturnType<typeof execWithin>>;
+  let gate: Ended;
   let removed: boolean;
   try {
     await allowHosts(sbx, log, sandbox, config.allowedHosts);
@@ -147,12 +149,17 @@ async function runGate(
     gate = await execWithin(sbx, { sandbox, seconds: config.timeLimitMinutes * 60, program });
     log.record("gate.finished", { exitCode: gate.exitCode, output: gate.stdout });
     // Whatever made it fail, the interruption comes first: the work mustn't be blamed.
-    if (gate.exitCode !== 0) sbx.interruption.throwIfAborted();
+    if (gate.exitCode !== 0 && gate.interrupted) throw new Error(interruptedText);
     if (gate.exitCode === null) throw new Error(`The gate could not be run: ${gate.stderr.trim()}`);
     // Without its sandbox, the gate ends too. That says nothing about the work.
     if (gate.exitCode !== 0) {
       const probe = await sbx.call(["exec", sandbox, "sh", "-c", ":"]);
       if (probe.exitCode !== 0) throw new Error(`The verdict's sandbox was lost: ${probe.stderr.trim()}`);
+      // The gate may have needed a host that nobody could reach. That can't be told from its exit code.
+      const unreachable = await findUnreachable(config.allowedHosts);
+      if (unreachable.length > 0) {
+        throw new Error(`The gate failed, but that may be the network: ${unreachable.join(", ")} can't be reached.`);
+      }
     }
   } finally {
     removed = await removeSandbox(sbx, log, sandbox);

@@ -139,7 +139,7 @@ export function targetRepo(
       return spawn(process.execPath, [cli, ...args], { cwd: checkout, env, stdio: "ignore" });
     },
     /** Starts a run and, once it is ready for that, interrupts it as a terminal does: with its whole process group. */
-    async runUntil(ready: () => boolean, signal: NodeJS.Signals = "SIGINT", times = 1) {
+    async runUntil(ready: () => boolean, signal: NodeJS.Signals = "SIGINT", times = 1, apart = 500) {
       const child = spawn(process.execPath, [cli, "run", "3"], { cwd: checkout, env, detached: true });
       const output = { stdout: "", stderr: "" };
       child.stdout.setEncoding("utf8").on("data", (chunk: string) => (output.stdout += chunk));
@@ -151,7 +151,7 @@ export function targetRepo(
           if (!ready()) throw new Error(`The run never got there: ${output.stdout}${output.stderr}`);
         }, 20_000);
         for (let i = 0; i < times; i++) {
-          if (i > 0) await setTimeout(500);
+          if (i > 0) await setTimeout(apart);
           process.kill(group, signal);
         }
         const patience = AbortSignal.timeout(20_000);
