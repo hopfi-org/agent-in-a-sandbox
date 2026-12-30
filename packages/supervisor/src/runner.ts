@@ -6,11 +6,13 @@ export interface Step {
   prompt: string;
   /** The JSON schema of the structured result, if one is wanted. */
   resultSchema?: object;
+  /** How long it may take, in seconds. */
+  seconds: number;
 }
 
 export type StepResult =
   | { ok: true; text: string; structured: unknown }
-  | { ok: false; reason: string };
+  | { ok: false; reason: string; timedOut: boolean };
 
 /** The means by which the supervisor drives a particular agent program. */
 export interface Runner {

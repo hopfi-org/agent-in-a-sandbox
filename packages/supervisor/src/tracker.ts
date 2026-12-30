@@ -40,7 +40,7 @@ export interface TrackedTicket extends TrackedText {
   title: string;
   labels: string[];
   /** Every time a label was applied, oldest first. */
-  labelled: { label: string; by: Login | null }[];
+  labelled: { id: string; label: string; by: Login | null }[];
   blockers: { number: number; open: boolean }[];
   comments: (TrackedText & { url: string; author: string })[];
 }

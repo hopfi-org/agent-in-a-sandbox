@@ -1,6 +1,7 @@
 import type { EventLog } from "./event-log.ts";
 import { agentFiles } from "./kit.ts";
 import type { Runner, Step, StepResult } from "./runner.ts";
+import { execWithin } from "./sandbox.ts";
 import type { Sbx } from "./sbx.ts";
 
 /** What the agent may do and how it is set up, the same for every step. */
@@ -31,7 +32,7 @@ interface Event {
 
 /** The unmodified Claude Code command-line program, in non-interactive mode. */
 export function claudeRunner(sbx: Sbx, log: EventLog): Runner {
-  async function run({ name: step, sandbox, model, prompt, resultSchema }: Step): Promise<StepResult> {
+  async function run({ name: step, sandbox, model, prompt, resultSchema, seconds }: Step): Promise<StepResult> {
     const schema = resultSchema === undefined ? [] : ["--json-schema", JSON.stringify(resultSchema)];
     let result: Event | undefined;
     const onLine = (line: string) => {
@@ -52,16 +53,16 @@ export function claudeRunner(sbx: Sbx, log: EventLog): Runner {
 
     log.record("agent.started", { step, model });
     // The prompt goes in on standard input: a ticket can be too long for an argument.
-    const finished = await sbx.call(
-      ["exec", "-i", sandbox, "claude", "--print", "--model", model, ...options, ...schema],
-      { input: prompt, onLine },
-    );
+    const program = ["claude", "--print", "--model", model, ...options, ...schema];
+    const finished = await execWithin(sbx, { sandbox, seconds, program }, { input: prompt, onLine });
     log.record("agent.finished", { step, exitCode: finished.exitCode, stderr: finished.stderr });
 
     const died = `Claude Code exited with ${String(finished.exitCode)}`;
-    if (result?.is_error) return { ok: false, reason: `Claude Code reported an error: ${result.result ?? died}` };
-    if (finished.exitCode !== 0) return { ok: false, reason: `${died}: ${finished.stderr.trim()}` };
-    if (result === undefined) return { ok: false, reason: `${died} without a result.` };
+    const failed = (reason: string) => ({ ok: false, reason, timedOut: finished.timedOut }) as const;
+    if (finished.timedOut) return failed("Claude Code was stopped at the time limit.");
+    if (result?.is_error) return failed(`Claude Code reported an error: ${result.result ?? died}`);
+    if (finished.exitCode !== 0) return failed(`${died}: ${finished.stderr.trim()}`);
+    if (result === undefined) return failed(`${died} without a result.`);
     return { ok: true, text: result.result ?? "", structured: result.structured_output };
   }
 

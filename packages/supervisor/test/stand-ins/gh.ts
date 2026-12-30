@@ -48,7 +48,7 @@ export interface GitHub {
    * or it is there but the answer gets lost, or the event log can't be written
    * any more.
    */
-  trouble?: "refused" | "answer lost" | "log broken";
+  trouble?: "refused" | "answer lost" | "log broken" | undefined;
   /** Label changes that fail. */
   labelsLocked?: ("POST" | "DELETE")[];
   /** Opened by someone else after the first look at the open ones. */
@@ -133,7 +133,7 @@ if (args[0] === "repo" && args[1] === "view") {
           author: issue.author,
           userContentEdits: onePage(issue.editors.map((editor) => ({ editor }))),
           labels: { nodes: issue.labels.map((name) => ({ name })) },
-          timelineItems: { nodes: issue.labeled.map((e) => ({ label: { name: e.label }, actor: e.actor })) },
+          timelineItems: { nodes: issue.labeled.map((e, i) => ({ id: `LE_${String(i)}`, label: { name: e.label }, actor: e.actor })) },
           blockedBy: onePage(issue.blockedBy),
           comments: {
             pageInfo: { hasNextPage: to < issue.comments.length, endCursor: String(to) },

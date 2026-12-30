@@ -2,6 +2,7 @@ import type { PassedAttempt } from "./attempt.ts";
 import { isTest, type Change } from "./changes.ts";
 import type { EventLog } from "./event-log.ts";
 import { git } from "./git.ts";
+import { code } from "./markdown.ts";
 import type { Outcome } from "./outcome.ts";
 import { blockedLabel, expectNoPullRequest } from "./ticket.ts";
 import type { PullRequestDraft, Tracker } from "./tracker.ts";
@@ -91,15 +92,4 @@ function list(items: readonly string[]): string {
   }
   if (lines.length < items.length) lines.push(`- … and ${String(items.length - lines.length)} more`);
   return lines.join("\n");
-}
-
-/**
- * Text the agent chose, as a code span: in the description it can't mention
- * anyone, close other tickets or pass for a part of the description.
- */
-function code(text: string): string {
-  const line = text.replace(/\s+/g, " ");
-  const longest = Math.max(0, ...(line.match(/`+/g) ?? []).map((run) => run.length));
-  const fence = "`".repeat(longest + 1);
-  return longest === 0 ? `${fence}${line}${fence}` : `${fence} ${line} ${fence}`;
 }
