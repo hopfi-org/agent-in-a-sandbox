@@ -1,0 +1,99 @@
+/**
+ * Stands in for GitHub's `gh`. It answers only the reads the supervisor needs,
+ * in the shapes that `gh` 2.83 and GitHub's GraphQL API returned when tried.
+ * Anything else, a write included, fails.
+ */
+import { appendFileSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+export interface Actor {
+  __typename: "User" | "Bot";
+  login: string;
+}
+
+export interface Issue {
+  state: "OPEN" | "CLOSED";
+  body: string;
+  author: Actor | null;
+  /** Who edited the body, after it was written. */
+  editors: (Actor | null)[];
+  labels: string[];
+  /** Every time a label was applied, oldest first. */
+  labeled: { label: string; actor: Actor | null }[];
+  blockedBy: { number: number; state: "OPEN" | "CLOSED" }[];
+  comments: { author: Actor | null; editor?: Actor; body: string }[];
+}
+
+export interface GitHub {
+  issues: Record<number, Issue>;
+  /** Permission by login. Anyone else can only read, as on a public repo. */
+  permissions: Record<string, "admin" | "write" | "read" | "none">;
+  signedIn?: boolean;
+}
+
+/** Small, so that reading more than one page is exercised. */
+const commentsPerPage = 2;
+
+const state = process.env["STANDIN_GH"] ?? "";
+const args = process.argv.slice(2);
+const github = JSON.parse(readFileSync(join(state, "github.json"), "utf8")) as GitHub;
+appendFileSync(join(state, "calls.jsonl"), `${JSON.stringify(args)}\n`);
+
+const print = (value: unknown) => {
+  console.log(JSON.stringify(value));
+};
+
+function fail(message: string): never {
+  console.error(message);
+  process.exit(1);
+}
+
+/** The value of a `-f name=value` or `-F name=value` argument. */
+const field = (name: string) => args.find((a) => a.startsWith(`${name}=`))?.slice(name.length + 1);
+
+const permission = /^repos\/owner\/repo\/collaborators\/([^/]+)\/permission$/.exec(args[1] ?? "");
+
+if (github.signedIn === false) fail("To get started with GitHub CLI, please run:  gh auth login");
+
+if (args[0] === "repo" && args[1] === "view") {
+  print({ nameWithOwner: "owner/repo" });
+} else if (args[0] === "api" && args[1] === "graphql" && field("query")?.startsWith("query")) {
+  const number = Number(field("number"));
+  const issue = github.issues[number];
+  if (!issue) {
+    print({ data: { repository: { issue: null } } });
+    fail(`gh: Could not resolve to an Issue with the number of ${String(number)}.`);
+  }
+  const from = Number(field("cursor") ?? 0);
+  const to = from + commentsPerPage;
+  const onePage = <T>(nodes: T[]) => ({ pageInfo: { hasNextPage: false }, nodes });
+  print({
+    data: {
+      repository: {
+        issue: {
+          state: issue.state,
+          body: issue.body,
+          author: issue.author,
+          userContentEdits: onePage(issue.editors.map((editor) => ({ editor }))),
+          labels: { nodes: issue.labels.map((name) => ({ name })) },
+          timelineItems: { nodes: issue.labeled.map((e) => ({ label: { name: e.label }, actor: e.actor })) },
+          blockedBy: onePage(issue.blockedBy),
+          comments: {
+            pageInfo: { hasNextPage: to < issue.comments.length, endCursor: String(to) },
+            nodes: issue.comments.slice(from, to).map((c, i) => ({
+              url: `https://github.com/owner/repo/issues/${String(number)}#issuecomment-${String(from + i + 1)}`,
+              body: c.body,
+              author: c.author,
+              editor: c.editor ?? null,
+              lastEditedAt: c.editor ? "2026-12-30T12:00:00Z" : null,
+            })),
+          },
+        },
+      },
+    },
+  });
+} else if (args[0] === "api" && args.length === 2 && permission) {
+  print({ permission: github.permissions[permission[1] ?? ""] ?? "read" });
+} else {
+  fail(`stand-in: unknown command ${args.join(" ")}`);
+}

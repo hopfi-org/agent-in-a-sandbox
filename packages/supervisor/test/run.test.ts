@@ -256,11 +256,13 @@ test("logs each step of the run and its outcome, outside the target repo", () =>
   const run = repo.run();
 
   const [events = []] = repo.logs();
-  expect(events.map((event) => event["type"]).filter((type) => type !== "sbx")).toEqual([
+  expect(events.map((event) => event["type"]).filter((type) => type !== "sbx" && type !== "gh")).toEqual([
     "run.started",
     "setup.checked",
+    "ticket.accepted",
     "clone.updated",
     "sandbox.created",
+    "attempt.started",
     "hosts.allowed",
     "command.finished",
     "commits.fetched",

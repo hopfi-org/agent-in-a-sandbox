@@ -5,6 +5,7 @@ import type { EventLog } from "./event-log.ts";
 import { git } from "./git.ts";
 import type { Outcome } from "./outcome.ts";
 import type { Sbx } from "./sbx.ts";
+import type { Ticket } from "./ticket.ts";
 
 const kit = join(import.meta.dirname, "../../../sandbox/kit");
 /** The hosts the runner needs to reach its model. */
@@ -20,7 +21,7 @@ const unfetched = (branch: string) =>
   `git rev-list HEAD --branches --glob=refs/stash --not --remotes refs/heads/${branch}`;
 
 interface AttemptInput {
-  ticket: number;
+  ticket: Ticket;
   clone: string;
   config: Config;
   sbx: Sbx;
@@ -40,16 +41,17 @@ async function nextBranch(clone: string, ticket: number): Promise<{ number: numb
  * nothing in it that the host doesn't have.
  */
 export async function runAttempt({ ticket, clone, config, sbx, log }: AttemptInput): Promise<Outcome> {
-  const { number, branch } = await nextBranch(clone, ticket);
+  const { number, branch } = await nextBranch(clone, ticket.number);
   const base = await git(clone, "rev-parse", "HEAD");
   // The random part keeps clear of a sandbox kept from an earlier run.
-  const sandbox = `autopilot-ticket-${String(ticket)}-${String(number)}-${randomBytes(3).toString("hex")}`;
+  const sandbox = `autopilot-ticket-${String(ticket.number)}-${String(number)}-${randomBytes(3).toString("hex")}`;
 
   await sbx.callOrThrow(
     ["create", "--clone", "--name", sandbox, "--kit", kit, "--skills", "off", "--static-mcp", "none", "claude", "."],
     { cwd: clone },
   );
   log.record("sandbox.created", { sandbox });
+  log.record("attempt.started", { branch, ticket });
 
   let mayHoldWork = false;
   let commandExitCode: number | null;
@@ -60,7 +62,7 @@ export async function runAttempt({ ticket, clone, config, sbx, log }: AttemptInp
     await sbx.callOrThrow(["exec", sandbox, "git", "checkout", "--quiet", "-b", branch]);
 
     mayHoldWork = true;
-    const command = await sbx.call(["exec", sandbox, "sh", "-c", placeholder(ticket)]);
+    const command = await sbx.call(["exec", sandbox, "sh", "-c", placeholder(ticket.number)]);
     commandExitCode = command.exitCode;
     log.record("command.finished", { exitCode: command.exitCode, stdout: command.stdout, stderr: command.stderr });
 

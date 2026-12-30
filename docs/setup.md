@@ -66,3 +66,16 @@ Type `/login`, choose your Claude subscription, finish in the browser, then type
 ```
 sbx rm claude-login
 ```
+
+## 4. Sign in to GitHub
+
+Autopilot reads tickets with GitHub's `gh` tool, using your login. The login stays on your Mac.
+
+```
+brew install gh
+gh auth login
+```
+
+**Check it:** `gh auth status` should show you as logged in.
+
+Don't store a GitHub secret in `sbx`: sandboxes could use it, so Autopilot refuses to run. Remove one with `sbx secret rm github`.

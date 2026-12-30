@@ -1,8 +1,10 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { GitHub } from "./stand-ins/gh.ts";
 import type { Scenario } from "./stand-ins/sbx.ts";
 import { cli, emptyDirectory } from "./autopilot.ts";
+import { gitHubWith } from "./tickets.ts";
 
 export function git(cwd: string, ...args: string[]) {
   return execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@localhost", ...args], {
@@ -16,16 +18,20 @@ const which = (program: string) => execFileSync("which", [program], { encoding: 
 
 /**
  * A target repo as a developer has it: a checkout of a remote repository, both
- * real, next to a stand-in `sbx` and an empty Autopilot home.
+ * real, next to stand-ins for `sbx` and `gh` and an empty Autopilot home. Unless
+ * told otherwise, GitHub has a ticket #3 that is ready to be worked on.
  */
-export function targetRepo(options: { config?: object; scenario?: Scenario; sbxInstalled?: boolean } = {}) {
+export function targetRepo(
+  options: { config?: object; scenario?: Scenario; github?: GitHub; sbxInstalled?: boolean; ghInstalled?: boolean } = {},
+) {
   const root = emptyDirectory();
   const remote = join(root, "remote.git");
   const checkout = join(root, "checkout");
   const home = join(root, "home");
   const standIn = join(root, "sbx-state");
   const bin = join(root, "bin");
-  for (const directory of [standIn, bin]) mkdirSync(directory);
+  const gitHubStandIn = join(root, "gh-state");
+  for (const directory of [standIn, gitHubStandIn, bin]) mkdirSync(directory);
 
   git(root, "init", "--quiet", "--bare", "--initial-branch=main", remote);
   git(root, "clone", "--quiet", remote, checkout);
@@ -38,16 +44,20 @@ export function targetRepo(options: { config?: object; scenario?: Scenario; sbxI
   // Only these programs are on the PATH, so that no real `sbx` can be reached.
   for (const program of ["git", "sh", "ps"]) symlinkSync(which(program), join(bin, program));
   symlinkSync(process.execPath, join(bin, "node"));
-  if (options.sbxInstalled !== false) {
-    const script = join(import.meta.dirname, "stand-ins/sbx.ts");
-    writeFileSync(join(bin, "sbx"), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
-    chmodSync(join(bin, "sbx"), 0o755);
+  function standInFor(program: string) {
+    const script = join(import.meta.dirname, `stand-ins/${program}.ts`);
+    writeFileSync(join(bin, program), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
+    chmodSync(join(bin, program), 0o755);
   }
+  if (options.sbxInstalled !== false) standInFor("sbx");
+  if (options.ghInstalled !== false) standInFor("gh");
+  writeFileSync(join(gitHubStandIn, "github.json"), JSON.stringify(options.github ?? gitHubWith()));
 
   const env = {
     PATH: bin,
     AUTOPILOT_HOME: home,
     STANDIN_SBX: standIn,
+    STANDIN_GH: gitHubStandIn,
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_CONFIG_NOSYSTEM: "1",
   };
@@ -83,6 +93,7 @@ export function targetRepo(options: { config?: object; scenario?: Scenario; sbxI
     start(args: string[] = ["run", "3"]) {
       return spawn(process.execPath, [cli, ...args], { cwd: checkout, env, stdio: "ignore" });
     },
+    ghCalls: () => lines(join(gitHubStandIn, "calls.jsonl")).map((line) => JSON.parse(line) as string[]),
     /** Every `sbx` call so far, as its list of arguments. */
     sbxCalls: () => lines(join(standIn, "calls.jsonl")).map((line) => JSON.parse(line) as string[]),
     sandboxes: () => (existsSync(join(standIn, "sandboxes")) ? readdirSync(join(standIn, "sandboxes")) : []),
