@@ -132,7 +132,8 @@ export async function githubTracker(url: string, log: EventLog): Promise<Tracker
       labels: issue.labels.nodes.map((label) => label.name),
       labelled: issue.timelineItems.nodes.map((event) => ({
         id: event.id,
-        label: event.label.name, by: loginOf(event.actor),
+        label: event.label.name,
+        by: loginOf(event.actor),
       })),
       blockers: issue.blockedBy.nodes.map((b) => ({ number: b.number, open: b.state !== "CLOSED" })),
       comments: comments.map((comment) => ({
@@ -190,5 +191,14 @@ export async function githubTracker(url: string, log: EventLog): Promise<Tracker
     }
   }
 
-  return { readTicket, canWrite, listOpenPullRequests, openDraftPullRequest, comment, addLabel, removeLabel };
+  return {
+    repo: `${host}/${repo.nameWithOwner}`,
+    readTicket,
+    canWrite,
+    listOpenPullRequests,
+    openDraftPullRequest,
+    comment,
+    addLabel,
+    removeLabel,
+  };
 }

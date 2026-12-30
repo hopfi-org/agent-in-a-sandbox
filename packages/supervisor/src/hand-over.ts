@@ -1,12 +1,22 @@
 import { blockedLabel, expectNoPullRequest, readyLabel } from "./ticket.ts";
 import type { Tracker } from "./tracker.ts";
 
+export interface HandOverInput {
+  tracker: Tracker;
+  ticket: number;
+  /** The approval that the attempts were made under. */
+  approvalId: string;
+}
+
 /**
- * Hands a ticket to a human: the comment is on it once, and it is no longer
- * ready. Returns what to tell the user. It throws if the comment isn't there.
+ * Hands a ticket to a human: the comment is on it once for this approval, and
+ * it is no longer ready. Returns what to tell the user. It throws if the
+ * comment isn't there.
  */
-export async function handOver(tracker: Tracker, ticket: number, comment: string): Promise<string> {
+export async function handOver({ tracker, ticket, approvalId }: HandOverInput, text: string): Promise<string> {
   await expectNoPullRequest(tracker, ticket);
+  // Doesn't show on GitHub. It tells this comment from one that reads the same.
+  const comment = `${text}\n<!-- Autopilot, for ${approvalId} -->\n`;
   const url = (await findComment(tracker, ticket, comment)) ?? (await post(tracker, ticket, comment));
 
   // Each label is tried, whatever becomes of the other: without the old one, no run starts again.
@@ -29,7 +39,7 @@ async function post(tracker: Tracker, ticket: number, body: string): Promise<str
   }
 }
 
-/** The URL of the comment that says exactly this. Each names an attempt's branch, so there is no other. */
+/** The URL of the comment that says exactly this, if there is one. */
 async function findComment(tracker: Tracker, ticket: number, body: string): Promise<string | undefined> {
   const lines = (text: string) => text.replaceAll("\r\n", "\n").trim();
   const found = await tracker.readTicket(ticket);

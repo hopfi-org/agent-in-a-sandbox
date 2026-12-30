@@ -1,5 +1,7 @@
 /** What the supervisor needs from an issue tracker. */
 export interface Tracker {
+  /** The target repo, as `host/owner/name`. */
+  repo: string;
   /** The ticket with this number, or null if there is none. */
   readTicket(number: number): Promise<TrackedTicket | null>;
   /** Whether this person has write access to the target repo. */

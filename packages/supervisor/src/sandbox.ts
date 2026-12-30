@@ -35,8 +35,8 @@ export async function execWithin(
   { sandbox, seconds, program }: { sandbox: string; seconds: number; program: string[] },
   options: Options = {},
 ): Promise<Finished & { timedOut: boolean }> {
-  // For `timeout`, 0 would mean no limit.
-  if (seconds <= 0) return { exitCode: null, stdout: "", stderr: "", timedOut: true };
+  // Rounded to 0, it would mean no limit for `timeout`.
+  if (seconds < 0.001) return { exitCode: null, stdout: "", stderr: "", timedOut: true };
   const interactive = options.input === undefined ? [] : ["-i"];
   const started = performance.now();
   const run = await sbx.call(

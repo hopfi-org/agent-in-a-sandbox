@@ -18,7 +18,7 @@ export interface Assignment {
   /** The branch in the sandbox that holds an earlier attempt's work, if there is any. */
   earlierBranch: string | undefined;
   /** The failed attempt to learn from, if there is any. */
-  failure: Failure | undefined;
+  lastFailure: Failure | undefined;
 }
 
 export type AgentResult =
@@ -27,7 +27,7 @@ export type AgentResult =
   /** The time limit was reached. */
   | { kind: "timed out" }
   /** The agent program didn't do its part, whatever the cause. */
-  | { kind: "failed"; reason: string };
+  | { kind: "broke off"; reason: string };
 
 /** Has an agent plan the ticket and then carry the plan out, both in one sandbox. */
 export async function runAgent(runner: Runner, sandbox: string, assignment: Assignment, config: Config): Promise<AgentResult> {
@@ -42,8 +42,8 @@ export async function runAgent(runner: Runner, sandbox: string, assignment: Assi
     prompt: planningPrompt(assignment),
   });
   if (!planning.ok && planning.timedOut) return { kind: "timed out" };
-  if (!planning.ok) return { kind: "failed", reason: `The planning step failed. ${planning.reason}` };
-  if (planning.text.trim() === "") return { kind: "failed", reason: "The planning step returned no plan." };
+  if (!planning.ok) return { kind: "broke off", reason: `The planning step failed. ${planning.reason}` };
+  if (planning.text.trim() === "") return { kind: "broke off", reason: "The planning step returned no plan." };
 
   const implementation = await runner.run({
     name: "implementation",
@@ -54,7 +54,7 @@ export async function runAgent(runner: Runner, sandbox: string, assignment: Assi
     resultSchema,
   });
   if (!implementation.ok && implementation.timedOut) return { kind: "timed out" };
-  if (!implementation.ok) return { kind: "failed", reason: `The implementation step failed. ${implementation.reason}` };
+  if (!implementation.ok) return { kind: "broke off", reason: `The implementation step failed. ${implementation.reason}` };
   return readResult(implementation.structured);
 }
 
@@ -65,7 +65,7 @@ function readResult(result: unknown): AgentResult {
     return { kind: "question", question: question.trim() };
   }
   const got = result === undefined ? "nothing" : JSON.stringify(result);
-  return { kind: "failed", reason: `The agent returned an invalid result: ${got}.` };
+  return { kind: "broke off", reason: `The agent returned an invalid result: ${got}.` };
 }
 
 function assignmentText({ ticket: { number, body, comments }, earlierBranch }: Assignment): string {
@@ -83,15 +83,15 @@ function assignmentText({ ticket: { number, body, comments }, earlierBranch }: A
 }
 
 /** What went wrong before, for the planning step to begin with. */
-function failureText({ failure }: Assignment): string {
-  if (failure === undefined) return "";
-  const output = failure.gateOutput?.trim() ?? "";
+function failureText({ lastFailure }: Assignment): string {
+  if (lastFailure === undefined) return "";
+  const output = lastFailure.gateOutput?.trim() ?? "";
   const printed = output === "" ? "" : ` This is the end of what the gate printed:\n\n${codeBlock(output)}`;
   return `
 
-# The last attempt failed
+# The last failed attempt
 
-Begin by finding out why, and plan so that it doesn't happen again. The attempt on \`${failure.branch}\` ended with: ${failure.reason}${printed}`;
+Begin by finding out why, and plan so that it doesn't happen again. The attempt on \`${lastFailure.branch}\` ended with: ${lastFailure.reason}${printed}`;
 }
 
 const planningPrompt = (assignment: Assignment) =>

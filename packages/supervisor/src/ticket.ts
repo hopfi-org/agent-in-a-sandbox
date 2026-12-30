@@ -39,8 +39,8 @@ export type Acceptance =
       accepted: true;
       title: string;
       ticket: Ticket;
-      /** Which application of the label made the ticket ready. Another one is a new approval. */
-      approval: string;
+      /** Identifies the time the label was last applied. Applying it again is a new approval. */
+      approvalId: string;
     }
   | { accepted: false; reason: string };
 
@@ -56,11 +56,11 @@ export async function acceptTicket(tracker: Tracker, number: number, log: EventL
   };
 
   const problems: string[] = [];
-  const approval = tracked.labelled.findLast((event) => event.label === readyLabel);
+  const lastLabelled = tracked.labelled.findLast((event) => event.label === readyLabel);
   if (!tracked.open) problems.push("it is closed");
   if (!tracked.labels.includes(readyLabel)) problems.push(`it doesn't have the label ${readyLabel}`);
   else {
-    const by = approval?.by ?? null;
+    const by = lastLabelled?.by ?? null;
     if (!(await isCollaborator(by))) {
       problems.push(`${readyLabel} was applied by ${by ?? "unknown"}, who doesn't have write access`);
     }
@@ -75,7 +75,7 @@ export async function acceptTicket(tracker: Tracker, number: number, log: EventL
     if (!sections.has(heading.toLowerCase())) problems.push(`it lacks the heading "${heading}"`);
   }
 
-  if (problems.length > 0 || !approval) {
+  if (problems.length > 0 || !lastLabelled) {
     return { accepted: false, reason: `Ticket #${String(number)} was refused: ${problems.join("; ")}.` };
   }
 
@@ -86,7 +86,7 @@ export async function acceptTicket(tracker: Tracker, number: number, log: EventL
   }
   const allowedProtectedPaths = listedPaths(sections.get(pathsHeading.toLowerCase()) ?? []);
   const ticket = { number, body: tracked.body, comments, allowedProtectedPaths };
-  return { accepted: true, title: tracked.title, ticket, approval: approval.id };
+  return { accepted: true, title: tracked.title, ticket, approvalId: lastLabelled.id };
 }
 
 /**

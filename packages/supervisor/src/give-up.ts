@@ -1,29 +1,24 @@
 import type { Failure } from "./failures.ts";
-import { handOver } from "./hand-over.ts";
+import { handOver, type HandOverInput } from "./hand-over.ts";
 import { code, codeBlock, withoutMentions } from "./markdown.ts";
 import type { Outcome } from "./outcome.ts";
 import { readyLabel } from "./ticket.ts";
-import type { Tracker } from "./tracker.ts";
 
 /** Explains on the ticket why its attempts failed and hands it to a human. */
-export async function giveUp(
-  tracker: Tracker,
-  ticket: number,
-  failures: [Failure, ...Failure[]],
-  report: string,
-): Promise<Outcome> {
-  const last = failures.at(-1) ?? failures[0];
-  const posted = await handOver(tracker, ticket, summaryOf(failures, last)).catch(
+export async function giveUp(input: HandOverInput & { failures: Failure[]; report: string }): Promise<Outcome> {
+  const { failures, report } = input;
+  const reason = failures.at(-1)?.reason ?? "";
+  const posted = await handOver(input, summaryOf(failures)).catch(
     (error: unknown) => `The summary could not be posted on the ticket: ${(error as Error).message}`,
   );
   const allowance = `No attempts are left until ${readyLabel} is applied again.`;
-  return { kind: "failure", message: [last.reason, report, allowance, posted].filter((line) => line !== "").join("\n") };
+  return { kind: "failure", message: [reason, report, allowance, posted].filter((line) => line !== "").join("\n") };
 }
 
 /** The same failures always give the same text, which is how a posted summary is recognised. */
-function summaryOf(failures: Failure[], last: Failure): string {
+function summaryOf(failures: Failure[]): string {
   const list = failures.map(({ branch, reason }) => `- ${code(branch)}: ${withoutMentions(shorten(reason))}`);
-  const output = last.gateOutput?.trim() ?? "";
+  const output = failures.at(-1)?.gateOutput?.trim() ?? "";
   const attempts = failures.length === 1 ? "1 failed attempt" : `${String(failures.length)} failed attempts`;
   return [
     `Autopilot gave up on this ticket after ${attempts}:`,

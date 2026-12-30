@@ -1,10 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { runAttempt } from "./attempt.ts";
 import { configFileName, parseConfig, type Overrides } from "./config.ts";
 import { EventLog } from "./event-log.ts";
-import { Failures, type Failure } from "./failures.ts";
+import { Failures } from "./failures.ts";
 import { git } from "./git.ts";
 import { githubTracker } from "./github.ts";
 import { giveUp } from "./give-up.ts";
@@ -60,38 +60,39 @@ async function perform(
 
     const origin = await findOrigin(checkout);
     const tracker = await githubTracker(origin, log);
+    let report = "";
     for (;;) {
       // Read anew each time: an attempt takes long enough for people to change the ticket or `main`.
       const acceptance = await acceptTicket(tracker, number, log);
       if (!acceptance.accepted) return { kind: "stopped early", message: acceptance.reason };
-      const { ticket, title, approval } = acceptance;
-      log.record("ticket.accepted", { approval });
+      const { ticket, title, approvalId } = acceptance;
+      log.record("ticket.accepted", { approvalId });
 
       const { path: clone, base } = await updateOwnClone(home, origin);
       log.record("clone.updated", { clone, base });
       const config = parseConfig(await git(clone, "show", `${base}:${configFileName}`), overrides);
       const limit = config.failedAttemptLimit;
 
-      const failures = new Failures(join(home, "failures", basename(clone), `ticket-${String(number)}.jsonl`));
-      const [first, ...others] = failures.all().filter((failure) => failure.approval === approval);
-      // An earlier run used them up, but couldn't hand the ticket over.
-      if (first && others.length + 1 >= limit) return await giveUp(tracker, number, [first, ...others], "");
+      // The repo's name on GitHub, because its URL can be written in several ways.
+      const failures = new Failures(join(home, "failures", tracker.repo, `ticket-${String(number)}.json`));
+      const counted = failures.under(approvalId);
+      // An earlier run may have used them up without being able to hand the ticket over.
+      if (counted.length >= limit) return await giveUp({ tracker, ticket: number, approvalId, failures: counted, report });
 
-      const lastFailure = failures.all().at(-1);
-      const attempt = await runAttempt({ ticket, clone, config, sbx, log, lastFailure });
-      if (attempt.kind === "asking") return await postQuestion(tracker, number, attempt);
+      const attempt = await runAttempt({ ticket, clone, config, sbx, log, lastFailure: failures.latest() });
+      if (attempt.kind === "asking") return await postQuestion({ tracker, ticket: number, approvalId, attempt });
       if (attempt.kind === "passed") {
         return await openPullRequest({ tracker, ticket: { number, title }, clone, attempt, log });
       }
       if (attempt.kind !== "failed") return attempt;
 
-      const { branch, reason, gateOutput, report } = attempt;
-      const failure = { approval, branch, reason, ...(gateOutput !== undefined && { gateOutput }) };
-      failures.record(failure);
-      const counted: [Failure, ...Failure[]] = first ? [first, ...others, failure] : [failure];
-      log.record("attempt.failed", { branch, reason, count: counted.length, limit });
-      if (counted.length >= limit) return await giveUp(tracker, number, counted, report);
-      console.log(`Failed attempt ${String(counted.length)} of ${String(limit)}: ${reason}\n${report}`);
+      const { failure } = attempt;
+      ({ report } = attempt);
+      const count = counted.length + 1;
+      // Said at once: whatever happens next, the run may end for another reason.
+      console.log(`Failed attempt ${String(count)} of ${String(limit)}: ${failure.reason}\n${report}`);
+      failures.record(approvalId, failure);
+      log.record("attempt.failed", { branch: failure.branch, reason: failure.reason, count, limit });
     }
   } finally {
     release();
