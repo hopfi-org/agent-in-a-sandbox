@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { once } from "node:events";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { runAttempt } from "./attempt.ts";
@@ -8,9 +9,11 @@ import { Failures } from "./failures.ts";
 import { git } from "./git.ts";
 import { githubTracker } from "./github.ts";
 import { giveUp } from "./give-up.ts";
+import { listenForInterruption } from "./interruption.ts";
 import { acquireLock } from "./lock.ts";
 import { exitCodes, type Outcome } from "./outcome.ts";
 import { findOrigin, updateOwnClone } from "./own-clone.ts";
+import { killAll } from "./process.ts";
 import { openPullRequest } from "./pull-request.ts";
 import { postQuestion } from "./question.ts";
 import { Sbx } from "./sbx.ts";
@@ -22,12 +25,17 @@ export async function run(ticket: number, checkout: string, overrides: Overrides
   const home = resolve(process.env["AUTOPILOT_HOME"] ?? join(homedir(), ".autopilot"));
   let log: EventLog | undefined;
   let outcome: Outcome;
+  const interruption = listenForInterruption();
   try {
     const started = new Date().toISOString().replaceAll(":", "-");
     const name = `${started}-ticket-${String(ticket)}-${randomBytes(2).toString("hex")}.jsonl`;
     log = new EventLog(join(home, "logs", name));
     log.record("run.started", { ticket, checkout, overrides });
-    outcome = await perform(ticket, checkout, overrides, home, log);
+    const sbx = new Sbx(log, interruption.signal);
+    outcome = await Promise.race([
+      perform({ number: ticket, checkout, overrides, home, log, sbx }),
+      once(interruption.insisted, "abort").then(() => abandon(sbx)),
+    ]);
   } catch (error) {
     outcome = { kind: "stopped early", message: (error as Error).message };
   }
@@ -40,20 +48,33 @@ export async function run(ticket: number, checkout: string, overrides: Overrides
   } catch (error) {
     console.error(`The event log could not be written: ${(error as Error).message}`);
   }
+  interruption.ignore();
+  // What was abandoned would otherwise go on in the background.
+  if (interruption.insisted.aborted) process.exit(exitCodes[outcome.kind]);
   return exitCodes[outcome.kind];
 }
 
-async function perform(
-  number: number,
-  checkout: string,
-  overrides: Overrides,
-  home: string,
-  log: EventLog,
-): Promise<Outcome> {
+/** Ends the run without waiting for anything. What was going on in a sandbox stays there. */
+function abandon(sbx: Sbx): Outcome {
+  killAll();
+  const names = [...sbx.sandboxes].join(", ");
+  const left = names === "" ? "" : ` This may still be running, and may hold work: ${names}. Look with \`sbx ls\`.`;
+  return { kind: "stopped early", message: `The run was interrupted twice, so nothing was cleaned up or checked on GitHub.${left}` };
+}
+
+interface RunInput {
+  number: number;
+  checkout: string;
+  overrides: Overrides;
+  home: string;
+  log: EventLog;
+  sbx: Sbx;
+}
+
+async function perform({ number, checkout, overrides, home, log, sbx }: RunInput): Promise<Outcome> {
   const release = acquireLock(join(home, "run.lock"));
   if (!release) return { kind: "stopped early", message: "Another run is active." };
   try {
-    const sbx = new Sbx(log);
     const problem = await findSetupProblem(sbx);
     if (problem !== null) return { kind: "stopped early", message: problem };
     log.record("setup.checked");
@@ -62,6 +83,7 @@ async function perform(
     const tracker = await githubTracker(origin, log);
     let report = "";
     for (;;) {
+      sbx.interruption.throwIfAborted();
       // Read anew each time: an attempt takes long enough for people to change the ticket or `main`.
       const acceptance = await acceptTicket(tracker, number, log);
       if (!acceptance.accepted) return { kind: "stopped early", message: acceptance.reason };
@@ -80,6 +102,11 @@ async function perform(
       if (counted.length >= limit) return await giveUp({ tracker, ticket: number, approvalId, failures: counted, report });
 
       const attempt = await runAttempt({ ticket, clone, config, sbx, log, lastFailure: failures.latest() });
+      // Too late to stop the attempt, but in time to leave GitHub alone.
+      if (sbx.interruption.aborted && (attempt.kind === "asking" || attempt.kind === "passed")) {
+        const result = attempt.kind === "passed" ? "Verdict: pass." : `The agent has a question: ${attempt.question}`;
+        return { kind: "stopped early", message: `The run was interrupted. ${result}\n${attempt.report}` };
+      }
       if (attempt.kind === "asking") return await postQuestion({ tracker, ticket: number, approvalId, attempt });
       if (attempt.kind === "passed") {
         return await openPullRequest({ tracker, ticket: { number, title }, clone, attempt, log });

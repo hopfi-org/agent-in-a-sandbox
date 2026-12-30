@@ -1,0 +1,154 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test } from "vitest";
+import { git, targetRepo } from "./target-repo.ts";
+import { gitHubWith } from "./tickets.ts";
+
+type Options = NonNullable<Parameters<typeof targetRepo>[0]>;
+type Repo = ReturnType<typeof targetRepo>;
+
+const branch = "autopilot/ticket-3-attempt-1";
+const good = { work: "echo fine > feature.txt" };
+
+/** Nothing was posted, counted or taken from the ticket. */
+function expectUntouched(repo: Repo) {
+  expect(repo.ticket()).toMatchObject({ labels: ["ready-for-agent"], comments: [] });
+  expect(repo.pullRequests()).toEqual([]);
+  expect(repo.failures()).toEqual([]);
+}
+
+function expectRunsAgain(repo: Repo) {
+  repo.scenario({ agent: good });
+  const run = repo.run();
+  expect(run.exitCode, run.stdout).toBe(0);
+}
+
+test.each(["planning", "implementation"] as const)(
+  "ends with the reset time when the quota is used up while %s",
+  (step) => {
+    const repo = targetRepo({ scenario: { agent: { ...good, quota: step } } });
+
+    const run = repo.run(["run", "3"], { TZ: "UTC" });
+
+    expect(run.exitCode, run.stdout).toBe(12);
+    expect(run.stdout).toContain("The Claude quota is used up. It resets on 30 Dec 2026, 22:50");
+    expect(repo.sandboxes()).toEqual([]);
+    expectUntouched(repo);
+    // What was committed before is on the host.
+    if (step === "implementation") expect(git(repo.ownClone(), "show", `${branch}:feature.txt`)).toBe("fine");
+    expectRunsAgain(repo);
+  },
+);
+
+test("takes a warning about the quota for no more than that", () => {
+  const repo = targetRepo({ scenario: { agent: { ...good, quotaWarning: true } } });
+
+  expect(repo.run().exitCode).toBe(0);
+});
+
+const hanging = (repo: Repo) => () => existsSync(join(repo.sbxState, "hanging"));
+
+test.each([
+  ["planning", "SIGINT"],
+  ["implementation", "SIGINT"],
+  ["implementation", "SIGTERM"],
+  ["implementation", "SIGHUP"],
+] as const)("stops the agent and keeps its commits when interrupted while %s by %s", async (step, signal) => {
+  const repo = targetRepo({ scenario: { agent: { ...good, hang: step } } });
+
+  const run = await repo.runUntil(hanging(repo), signal);
+
+  expect(run.exitCode, run.stdout).toBe(12);
+  expect(run.stdout).toContain("Stopped early: The run was interrupted.");
+  expect(repo.agentCalls()).toHaveLength(step === "planning" ? 1 : 2);
+  // The agent is gone, not just left alone.
+  const agent = Number(readFileSync(join(repo.sbxState, "hanging"), "utf8"));
+  expect(() => process.kill(agent, 0)).toThrow();
+  if (step === "implementation") expect(git(repo.ownClone(), "show", `${branch}:feature.txt`)).toBe("fine");
+  expect(repo.sandboxes()).toEqual([]);
+  expectUntouched(repo);
+  expectRunsAgain(repo);
+});
+
+/** A gate that never ends, and says when it has begun. */
+const endless = (options: Options = {}) =>
+  targetRepo({
+    ...options,
+    files: { "gate.sh": `#!/bin/sh\necho $$ > "$STANDIN_SBX/hanging"\nwhile :; do :; done\n` },
+    scenario: { agent: good, ...options.scenario },
+  });
+
+test("reaches no verdict when interrupted during it, and keeps the work", async () => {
+  const repo = endless();
+
+  const run = await repo.runUntil(hanging(repo));
+
+  expect(run.exitCode, run.stdout).toBe(12);
+  expect(run.stdout).toContain("The run was interrupted.");
+  expect(run.stdout).toContain(`Branch ${branch} is in ${repo.ownClone()}`);
+  expect(git(repo.ownClone(), "show", `${branch}:feature.txt`)).toBe("fine");
+  expect(repo.sandboxes()).toEqual([]);
+  expectUntouched(repo);
+});
+
+test("keeps the sandbox and names it when interrupted work can't be fetched", async () => {
+  const repo = targetRepo({ scenario: { agent: { ...good, hang: "implementation" }, breakRemote: true } });
+
+  const run = await repo.runUntil(hanging(repo));
+
+  expect(run.exitCode, run.stdout).toBe(12);
+  expect(run.stdout).toContain("The run was interrupted.");
+  expect(run.stdout).toContain(`The sandbox ${String(repo.sandboxes()[0])} is kept`);
+  expectUntouched(repo);
+});
+
+test("finishes creating the sandbox, deletes it and starts no agent when interrupted before", async () => {
+  const repo = targetRepo({ scenario: { slowCreate: true } });
+
+  const run = await repo.runUntil(() => repo.sbxCalls().some(([command]) => command === "create"));
+
+  expect(run.exitCode, run.stdout).toBe(12);
+  expect(run.stdout).toContain("The run was interrupted.");
+  expect(repo.agentCalls()).toEqual([]);
+  expect(repo.sandboxes()).toEqual([]);
+  expectUntouched(repo);
+});
+
+test("quits at once when interrupted twice, and still says how it ended", async () => {
+  const repo = targetRepo({ scenario: { agent: { ...good, hang: "implementation" }, unstoppable: true } });
+
+  const run = await repo.runUntil(hanging(repo), "SIGINT", 2);
+
+  expect(run.exitCode, run.stdout).toBe(12);
+  expect(run.stdout.match(/Stopped early/g)).toHaveLength(1);
+  expect(run.stdout).toContain(String(repo.sandboxes()[0]));
+  expectUntouched(repo);
+});
+
+test.each([
+  ["the target repo can't be fetched", (repo: Repo) => git(repo.checkout, "remote", "set-url", "origin", "/nowhere")],
+  ["GitHub can't be read", (repo: Repo) => { repo.changeGitHub({ signedIn: false }); }],
+  ["the attempt's sandbox can't be made", (repo: Repo) => { repo.scenario({ fail: ["create"] }); }],
+  ["the verdict's sandbox can't be made", (repo: Repo) => { repo.scenario({ agent: good, fail: ["create:shell"] }); }],
+] as const)("ends with a reason and counts nothing when %s", (_case, breakIt) => {
+  const repo = targetRepo();
+  breakIt(repo);
+
+  const run = repo.run();
+
+  expect(run.exitCode, run.stdout).toBe(12);
+  expect(run.stdout).toMatch(/Stopped early: \S+/);
+  expectUntouched(repo);
+});
+
+test("keeps the work and names its branch when GitHub fails after a passing verdict", () => {
+  const repo = targetRepo({ scenario: { agent: good }, github: { ...gitHubWith(), trouble: "refused" } });
+
+  const run = repo.run();
+
+  expect(run.exitCode, run.stdout).toBe(12);
+  expect(run.stdout).toContain(`Branch ${branch} is in ${repo.ownClone()}`);
+  expectUntouched(repo);
+  repo.changeGitHub({ trouble: undefined });
+  expectRunsAgain(repo);
+});

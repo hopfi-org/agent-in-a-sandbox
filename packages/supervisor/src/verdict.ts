@@ -146,6 +146,8 @@ async function runGate(
     const program = ["sh", "-c", `exec "./$0" 2>&1`, config.gate];
     gate = await execWithin(sbx, { sandbox, seconds: config.timeLimitMinutes * 60, program });
     log.record("gate.finished", { exitCode: gate.exitCode, output: gate.stdout });
+    // Whatever made it fail, the interruption comes first: the work mustn't be blamed.
+    if (gate.exitCode !== 0) sbx.interruption.throwIfAborted();
     if (gate.exitCode === null) throw new Error(`The gate could not be run: ${gate.stderr.trim()}`);
     // Without its sandbox, the gate ends too. That says nothing about the work.
     if (gate.exitCode !== 0) {

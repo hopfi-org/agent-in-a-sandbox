@@ -17,10 +17,28 @@ export interface Options {
   onLine?: (line: string) => void;
 }
 
+/** The programs that are running, each the leader of its own process group. */
+const running = new Set<number>();
+
+/** Ends every program that is still running, for when nobody will wait for it. */
+export function killAll(): void {
+  for (const pid of running) {
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {
+      // It has just ended by itself.
+    }
+  }
+}
+
 export function execute(program: string, args: string[], options: Options = {}): Promise<Finished> {
   const { cwd, env, input, onLine } = options;
   return new Promise((resolve, reject) => {
-    const child = spawn(program, args, { cwd, env, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
+    const stdio = [input === undefined ? "ignore" : "pipe", "pipe", "pipe"] as const;
+    // In a process group of its own, so that Ctrl-C reaches us alone and nothing is cut off halfway.
+    const child = spawn(program, args, { cwd, env, stdio: [...stdio], detached: true });
+    const { pid } = child;
+    if (pid !== undefined) running.add(pid);
     const output = { stdout: "", stderr: "" };
     let pending = "";
     let failed: Error | undefined;
@@ -45,6 +63,7 @@ export function execute(program: string, args: string[], options: Options = {}):
       resolve({ exitCode: null, stdout: "", stderr: error.message });
     });
     child.on("close", (exitCode) => {
+      if (pid !== undefined) running.delete(pid);
       tell(pending);
       if (failed) reject(failed);
       else resolve({ exitCode, ...output });
