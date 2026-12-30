@@ -1,7 +1,7 @@
 import type { Actor, GitHub, Issue } from "./stand-ins/gh.ts";
 
 export const user = (login: string): Actor => ({ __typename: "User", login });
-export const maintainer = user("maintainer");
+export const collaborator = user("collaborator");
 export const outsider = user("outsider");
 
 export const ticketBody = `## What to build
@@ -30,10 +30,10 @@ export function readyIssue(changes: Partial<Issue> = {}): Issue {
   return {
     state: "OPEN",
     body: ticketBody,
-    author: maintainer,
+    author: collaborator,
     editors: [],
     labels: ["ready-for-agent"],
-    labeled: [{ label: "ready-for-agent", actor: maintainer }],
+    labeled: [{ label: "ready-for-agent", actor: collaborator }],
     blockedBy: [],
     comments: [],
     ...changes,
@@ -41,5 +41,5 @@ export function readyIssue(changes: Partial<Issue> = {}): Issue {
 }
 
 export function gitHubWith(changes: Partial<Issue> = {}): GitHub {
-  return { issues: { 3: readyIssue(changes) }, permissions: { maintainer: "admin", writer: "write" } };
+  return { issues: { 3: readyIssue(changes) }, permissions: { collaborator: "admin", writer: "write" } };
 }

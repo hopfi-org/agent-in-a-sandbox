@@ -250,6 +250,15 @@ test("still ends with an outcome when the event log can't be written", () => {
   expect(run.stdout).toContain("Stopped early");
 });
 
+test("still reports the outcome when the event log stops working", () => {
+  const repo = targetRepo({ scenario: { breakLog: true } });
+
+  const run = repo.run();
+
+  expect(run.stdout).toContain("Stopped early");
+  expect(run.exitCode, run.stderr).toBe(12);
+});
+
 test("logs each step of the run and its outcome, outside the target repo", () => {
   const repo = targetRepo();
 

@@ -5,7 +5,7 @@
  * missing sandbox exits 125, and `rm` also removes the Git remote.
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 
@@ -21,6 +21,8 @@ export interface Scenario {
   fail?: string[];
   /** Makes the sandbox's commits impossible to fetch. */
   breakRemote?: boolean;
+  /** Once the sandbox is deleted, the event log can't be written any more. */
+  breakLog?: boolean;
   /** `exec` waits until this file exists. */
   waitFor?: string;
 }
@@ -98,6 +100,13 @@ switch (subcommand) {
   case "rm": {
     const name = args.at(-1) ?? "";
     rmSync(sandbox(name), { recursive: true, force: true });
+    if (scenario.breakLog) {
+      const logs = join(process.env["AUTOPILOT_HOME"] ?? "", "logs");
+      for (const file of readdirSync(logs)) {
+        rmSync(join(logs, file));
+        mkdirSync(join(logs, file));
+      }
+    }
     const source = readFileSync(join(state, "sources"), "utf8")
       .split("\n")
       .map((line) => line.split("\t"))

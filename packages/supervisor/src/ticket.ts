@@ -1,5 +1,5 @@
 import type { EventLog } from "./event-log.ts";
-import type { Person, TrackedText, Tracker } from "./tracker.ts";
+import type { Login, TrackedText, Tracker } from "./tracker.ts";
 
 const readyLabel = "ready-for-agent";
 const pathsHeading = "Allowed protected paths";
@@ -20,7 +20,7 @@ export async function acceptTicket(tracker: Tracker, number: number, log: EventL
   const tracked = await tracker.readTicket(number);
   if (tracked === null) return { accepted: false, reason: `There is no ticket #${String(number)}.` };
 
-  const isCollaborator = async (person: Person) => person !== null && (await tracker.canWrite(person));
+  const isCollaborator = async (login: Login | null) => login !== null && (await tracker.canWrite(login));
   const byCollaborators = async ({ writers }: TrackedText) => {
     for (const writer of writers) if (!(await isCollaborator(writer))) return false;
     return true;
@@ -36,8 +36,8 @@ export async function acceptTicket(tracker: Tracker, number: number, log: EventL
     }
   }
   if (!(await byCollaborators(tracked))) problems.push("its body was written or edited by someone without write access");
-  const open = tracked.blockers.filter((blocker) => blocker.open);
-  if (open.length > 0) problems.push(`it is blocked by ${open.map((b) => `#${String(b.number)}`).join(", ")}`);
+  const openBlockers = tracked.blockers.filter((blocker) => blocker.open);
+  if (openBlockers.length > 0) problems.push(`it is blocked by ${openBlockers.map((b) => `#${String(b.number)}`).join(", ")}`);
   const sections = readSections(tracked.body);
   for (const heading of headings) {
     if (!sections.has(heading.toLowerCase())) problems.push(`it lacks the heading "${heading}"`);
@@ -56,31 +56,45 @@ export async function acceptTicket(tracker: Tracker, number: number, log: EventL
   return { accepted: true, ticket: { number, body: tracked.body, comments, allowedProtectedPaths } };
 }
 
-/** The lines under each heading of a Markdown text. Code blocks hold no headings. */
+/**
+ * The lines under each heading of a Markdown text. Code blocks and comments are
+ * left out: they are examples and notes, and comments don't even show.
+ */
 function readSections(markdown: string): Map<string, string[]> {
   const sections = new Map<string, string[]>();
   let current: string[] = [];
-  let fence: string | undefined;
-  for (const line of markdown.split(/\r?\n/)) {
-    const mark = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
-    if (mark !== undefined) {
-      if (fence === undefined) fence = mark;
-      else if (mark.startsWith(fence)) fence = undefined;
-    }
-    const heading = fence === undefined ? /^ {0,3}#{1,6}\s+(.*?)\s*$/.exec(line)?.[1] : undefined;
+  for (const line of withoutHidden(markdown)) {
+    const heading = /^ {0,3}#{1,6}\s+(.*?)\s*$/.exec(line)?.[1];
     if (heading === undefined) current.push(line);
     else sections.set(heading.toLowerCase(), (current = []));
   }
   return sections;
 }
 
+/** The lines of a Markdown text without its fenced code blocks and HTML comments. */
+function withoutHidden(markdown: string): string[] {
+  let fence: string | undefined;
+  const unfenced = markdown.split(/\r?\n/).filter((line) => {
+    const mark = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (fence === undefined) return (fence = mark) === undefined;
+    if (mark?.startsWith(fence)) fence = undefined;
+    return false;
+  });
+  // A code span that holds `<!--` is matched first and kept.
+  return unfenced
+    .join("\n")
+    .replace(/(`[^`\n]*`)|<!--[\s\S]*?(?:-->|$)/g, (_match, code: string | undefined) => code ?? "")
+    .split("\n");
+}
+
 /**
- * The paths a ticket allows: the names in code spans that start a list item.
- * Paths mentioned in the reason that follows don't count.
+ * The paths a ticket allows: the names in code spans that start an item of the
+ * list. Paths mentioned in the reason that follows don't count.
  */
 function listedPaths(lines: string[]): string[] {
   return lines.flatMap((line) => {
-    const names = /^\s*[-*+]\s+((?:`[^`]+`(?:\s*(?:,|and)\s*)?)+)/.exec(line)?.[1] ?? "";
+    // Indented four spaces or more, it would be a code block.
+    const names = /^ {0,3}[-*+]\s+((?:`[^`]+`(?:\s*,\s*(?:and\s+)?|\s+and\s+)?)+)/.exec(line)?.[1] ?? "";
     return [...names.matchAll(/`([^`]+)`/g)].map((match) => match[1] ?? "");
   });
 }
