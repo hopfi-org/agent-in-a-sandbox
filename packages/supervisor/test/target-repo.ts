@@ -27,6 +27,10 @@ export function targetRepo(
     config?: object;
     /** Further files on main, by path. */
     files?: Record<string, string>;
+    /** Symbolic links on main: path to target. */
+    links?: Record<string, string>;
+    /** False to leave out `gate.sh`, so that it can be a link. */
+    keepGate?: boolean;
     scenario?: Scenario;
     github?: GitHub;
     sbxInstalled?: boolean;
@@ -47,9 +51,13 @@ export function targetRepo(
   git(checkout, "checkout", "--quiet", "-B", "main");
   writeFileSync(join(checkout, "autopilot.config.json"), JSON.stringify({ gate: "gate.sh", ...options.config }));
   // Unless a test brings its own, the gate passes everything.
-  for (const [path, text] of Object.entries({ "gate.sh": "#!/bin/sh\n", ...options.files })) {
+  for (const [path, text] of Object.entries({ ...(options.keepGate !== false && { "gate.sh": "#!/bin/sh\n" }), ...options.files })) {
     mkdirSync(dirname(join(checkout, path)), { recursive: true });
     writeFileSync(join(checkout, path), text, { mode: 0o755 });
+  }
+  for (const [path, target] of Object.entries(options.links ?? {})) {
+    mkdirSync(dirname(join(checkout, path)), { recursive: true });
+    symlinkSync(target, join(checkout, path));
   }
   git(checkout, "add", "--all");
   git(checkout, "commit", "--quiet", "--message", "first");

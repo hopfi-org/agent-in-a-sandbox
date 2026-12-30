@@ -13,7 +13,7 @@ import { reachVerdict, type Verdict } from "./verdict.ts";
 const unfetched = (branch: string) =>
   `git rev-list HEAD --branches --glob=refs/stash --not --remotes refs/heads/${branch}`;
 
-interface AttemptInput {
+export interface AttemptInput {
   ticket: Ticket;
   clone: string;
   config: Config;
@@ -87,6 +87,7 @@ export async function runAttempt({ ticket, clone, config, sbx, log }: AttemptInp
   } catch (error) {
     return { kind: "stopped early", message: `${(error as Error).message}\n${work}` };
   }
-  if (!verdict.passed) return { kind: "failure", message: `Verdict: fail. ${verdict.reason}\n${work}` };
-  return { kind: "work fetched", message: `Verdict: pass. ${work}` };
+  const kept = verdict.keptSandbox === undefined ? "" : ` The sandbox ${verdict.keptSandbox} could not be deleted.`;
+  if (!verdict.passed) return { kind: "failure", message: `Verdict: fail. ${verdict.reason}\n${work}${kept}` };
+  return { kind: "work fetched", message: `Verdict: pass. ${work}${kept}` };
 }

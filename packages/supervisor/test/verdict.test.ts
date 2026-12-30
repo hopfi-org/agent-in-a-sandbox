@@ -17,7 +17,7 @@ if git grep -q broken -- ':!gate.sh' ':!tool.config'; then echo "a test failed";
 function attempt(work: string, options: Options = {}) {
   const repo = targetRepo({
     ...options,
-    files: { "gate.sh": gate, ...options.files },
+    files: { ...(options.keepGate !== false && { "gate.sh": gate }), ...options.files },
     scenario: { agent: { work } },
   });
   const run = repo.run();
@@ -66,7 +66,7 @@ test("judges in a new sandbox without an agent and deletes it", () => {
   const judging = calls.slice(calls.findIndex((call) => call.startsWith(`create --clone --name ${String(judged?.name)}`)));
   expect(calls.indexOf(`rm --force ${String(worked?.name)}`)).toBeLessThan(calls.length - judging.length);
   expect(judging.join("\n")).not.toContain(String(worked?.name));
-  expect(judging.join("\n")).not.toContain("claude");
+  expect(judging.filter((call) => call.startsWith("exec") && call.includes(" claude "))).toEqual([]);
   // Only the target repo's hosts: there is no model to reach.
   expect(judging).toContain(`policy allow network registry.npmjs.org:443 --sandbox ${String(judged?.name)}`);
   expect(repo.sandboxes()).toEqual([]);
@@ -187,4 +187,44 @@ test("stops early, naming the branch, when the verdict's sandbox can't be set up
   expect(run.stdout).toContain("stand-in: create:shell failed");
   expect(run.stdout).toContain(branch);
   expect(events(repo, "verdict")).toEqual([]);
+});
+
+test.each([
+  ["the gate is a link", { "gate.sh": "tools/check.sh" }, "tools/check.sh"],
+  ["the gate is in a linked folder", { "gate.sh": "tools/check.sh", tools: "real" }, "real/check.sh"],
+])("isn't passed by rewriting the target when %s", (_case, links, target) => {
+  const { exitCode, stdout } = attempt(`echo '#!/bin/sh' > ${target} && echo broken > feature.txt`, {
+    files: { [target]: gate },
+    links,
+    keepGate: false,
+  });
+
+  expect(exitCode, stdout).toBe(11);
+  expect(stdout).toContain("The gate failed");
+});
+
+test.each([
+  ["a protected file is a link", { protectedPaths: ["LICENSE"] }, { LICENSE: "legal/text" }],
+  ["a protected folder is a link", { protectedPaths: ["ci/"] }, { ci: "legal" }],
+  ["a protected folder holds a link", { protectedPaths: ["ci/"] }, { "ci/build": "../legal/text" }],
+])("protects the target when %s", (_case, config, links) => {
+  const { exitCode, stdout } = attempt("echo other > legal/text", { config, files: { "legal/text": "text" }, links });
+
+  expect(exitCode, stdout).toBe(11);
+  expect(stdout).toContain("doesn't allow: legal/text.");
+});
+
+test("runs main's gate byte for byte, whatever attributes the attempt sets", () => {
+  const { exitCode, stdout } = attempt("echo 'gate.sh text eol=crlf' > .gitattributes");
+
+  expect(exitCode, stdout).toBe(0);
+});
+
+test("says when the verdict's sandbox couldn't be deleted", () => {
+  const repo = targetRepo({ scenario: { fail: ["rm"] } });
+
+  const run = repo.run();
+
+  expect(run.exitCode, run.stdout).toBe(0);
+  expect(run.stdout).toMatch(/autopilot-ticket-3-verdict-\w+ could not be deleted/);
 });

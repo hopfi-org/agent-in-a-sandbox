@@ -22,6 +22,12 @@ interface Rule {
 }
 
 const isNonEmptyString = (value: unknown) => typeof value === "string" && value.trim() !== "";
+/** A plain path from the repo's root. Anything else would match no file, and protect nothing. */
+const isPath = (value: unknown) =>
+  typeof value === "string" &&
+  value.trim() !== "" &&
+  !/[*?]/.test(value) &&
+  value.replace(/\/$/, "").split("/").every((part) => !["", ".", ".."].includes(part));
 const isPositive = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value > 0;
 
 const nonEmptyString: Rule = { expected: "a non-empty string", accepts: isNonEmptyString };
@@ -30,12 +36,18 @@ const nonEmptyStringList: Rule = {
   accepts: (value) => Array.isArray(value) && value.every(isNonEmptyString),
 };
 
+const path: Rule = { expected: `a path from the repo's root, such as "scripts/gate.sh"`, accepts: isPath };
+const pathList: Rule = {
+  expected: `a list of paths from the repo's root, such as "ci/", without wildcards`,
+  accepts: (value) => Array.isArray(value) && value.every(isPath),
+};
+
 const rules: Record<keyof Config, Rule> = {
   planningModel: nonEmptyString,
   implementationModel: nonEmptyString,
-  gate: nonEmptyString,
-  protectedPaths: nonEmptyStringList,
-  gateFiles: nonEmptyStringList,
+  gate: path,
+  protectedPaths: pathList,
+  gateFiles: pathList,
   allowedHosts: nonEmptyStringList,
   mergePolicy: { expected: `"human"`, accepts: (value) => value === "human" },
   timeLimitMinutes: { expected: "a positive number", accepts: isPositive },

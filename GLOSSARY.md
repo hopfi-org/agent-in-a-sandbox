@@ -57,7 +57,7 @@ One try by one agent at one ticket, from a clean start to a verdict or a stop.
 _Avoid_: Run, session, iteration
 
 **Sandbox**:
-The isolated machine in which exactly one attempt takes place.
+The isolated machine in which exactly one attempt, or one verdict, takes place.
 _Avoid_: Container, VM, environment
 
 ### Trust
