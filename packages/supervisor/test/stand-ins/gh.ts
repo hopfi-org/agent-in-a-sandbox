@@ -1,7 +1,8 @@
 /**
  * Stands in for GitHub's `gh`. It answers only the reads the supervisor needs,
  * in the shapes that `gh` 2.83 and GitHub's APIs returned when tried. The only
- * write it knows is opening a pull request. Anything else fails.
+ * writes it knows are opening a pull request, commenting on a ticket and changing
+ * its labels. Anything else fails.
  */
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -43,10 +44,13 @@ export interface GitHub {
   /** Oldest first; they are numbered from 101. */
   pullRequests?: PullRequest[];
   /**
-   * What goes wrong when a pull request is opened: GitHub refuses it, or it is
-   * there but the answer gets lost, or the event log can't be written any more.
+   * What goes wrong when a pull request or a comment is made: GitHub refuses it,
+   * or it is there but the answer gets lost, or the event log can't be written
+   * any more.
    */
   trouble?: "refused" | "answer lost" | "log broken";
+  /** Label changes that fail. */
+  labelsLocked?: ("POST" | "DELETE")[];
   /** Opened by someone else after the first look at the open ones. */
   openedMeanwhile?: PullRequest;
   /** Permission by login. Anyone else can only read, as on a public repo. */
@@ -61,7 +65,8 @@ const commentsPerPage = 2;
 
 const state = process.env["STANDIN_GH"] ?? "";
 const args = process.argv.slice(2);
-const github = JSON.parse(readFileSync(join(state, "github.json"), "utf8")) as GitHub;
+const file = join(state, "github.json");
+const github = JSON.parse(readFileSync(file, "utf8")) as GitHub;
 appendFileSync(join(state, "calls.jsonl"), `${JSON.stringify(args)}\n`);
 
 const pullRequests = github.pullRequests ?? [];
@@ -77,11 +82,30 @@ function fail(message: string): never {
   process.exit(1);
 }
 
+/** Whoever is signed in to `gh`. */
+const me: Actor = { __typename: "User", login: "collaborator" };
+
+const save = (changes: Partial<GitHub>) => {
+  writeFileSync(file, JSON.stringify({ ...github, ...changes }));
+};
+
+/** The trouble that comes once something was made. */
+function afterwards() {
+  if (github.trouble === "answer lost") fail("stand-in: connection reset");
+  if (github.trouble !== "log broken") return;
+  const logs = join(process.env["AUTOPILOT_HOME"] ?? "", "logs");
+  for (const log of readdirSync(logs)) {
+    rmSync(join(logs, log));
+    mkdirSync(join(logs, log));
+  }
+}
+
 /** The value of a `-f name=value` or `-F name=value` argument. */
 const field = (name: string) => args.find((a) => a.startsWith(`${name}=`))?.slice(name.length + 1);
 
 const host = github.host ?? "github.com";
 const permission = /^repos\/owner\/repo\/collaborators\/([^/]+)\/permission$/.exec(args.at(-1) ?? "");
+const labels = /^repos\/owner\/repo\/issues\/(\d+)\/labels(?:\/(.+))?$/.exec(args.find((a) => a.startsWith("repos/")) ?? "");
 // `gh api` asks github.com unless told otherwise, wherever the repo is.
 if (args[0] === "api" && args[args.indexOf("--hostname") + 1] !== host) fail(`stand-in: wrong host for ${args.join(" ")}`);
 
@@ -134,7 +158,7 @@ if (args[0] === "repo" && args[1] === "view") {
   );
   if (github.openedMeanwhile) {
     const { openedMeanwhile, ...rest } = github;
-    writeFileSync(join(state, "github.json"), JSON.stringify({ ...rest, pullRequests: [...pullRequests, openedMeanwhile] }));
+    writeFileSync(file, JSON.stringify({ ...rest, pullRequests: [...pullRequests, openedMeanwhile] }));
   }
   // One pull request per page, so that reading more than one page is exercised.
   print(open.length === 0 ? [[]] : open.map((pull) => [pull]));
@@ -152,16 +176,33 @@ if (args[0] === "repo" && args[1] === "view") {
     title: option("--title"),
     body: readFileSync(0, "utf8"),
   };
-  writeFileSync(join(state, "github.json"), JSON.stringify({ ...github, pullRequests: [...pullRequests, opened] }));
-  if (github.trouble === "answer lost") fail("stand-in: connection reset");
-  if (github.trouble === "log broken") {
-    const logs = join(process.env["AUTOPILOT_HOME"] ?? "", "logs");
-    for (const file of readdirSync(logs)) {
-      rmSync(join(logs, file));
-      mkdirSync(join(logs, file));
-    }
-  }
+  save({ pullRequests: [...pullRequests, opened] });
+  afterwards();
   console.log(pullRequestUrl(pullRequests.length));
+} else if (args[0] === "issue" && args[1] === "comment" && option("--repo") === `${host}/owner/repo` && option("--body-file") === "-") {
+  if (github.trouble === "refused") fail("GraphQL: stand-in refuses (addComment)");
+  const number = Number(args[2]);
+  const issue = github.issues[number] ?? fail("GraphQL: Could not resolve to an issue or pull request");
+  const body = readFileSync(0, "utf8");
+  const comments = [...issue.comments, { author: me, body }];
+  save({ issues: { ...github.issues, [number]: { ...issue, comments } } });
+  afterwards();
+  console.log(`https://${host}/owner/repo/issues/${String(number)}#issuecomment-${String(comments.length)}`);
+} else if (args[0] === "api" && labels) {
+  if (github.labelsLocked?.some((method) => method === option("--method"))) fail("gh: stand-in locks labels (HTTP 403)");
+  const number = Number(labels[1]);
+  const issue = github.issues[number] ?? fail("gh: Not Found (HTTP 404)");
+  const change = (changes: Partial<Issue>) => {
+    save({ issues: { ...github.issues, [number]: { ...issue, ...changes } } });
+    print((changes.labels ?? []).map((name) => ({ name })));
+  };
+  const added = field("labels[]");
+  if (option("--method") === "POST" && added !== undefined && labels[2] === undefined) {
+    change({ labels: [...new Set([...issue.labels, added])], labeled: [...issue.labeled, { label: added, actor: me }] });
+  } else if (option("--method") === "DELETE" && labels[2] !== undefined) {
+    if (!issue.labels.includes(labels[2])) fail("gh: Label does not exist (HTTP 404)");
+    change({ labels: issue.labels.filter((name) => name !== labels[2]) });
+  } else fail(`stand-in: unknown command ${args.join(" ")}`);
 } else {
   fail(`stand-in: unknown command ${args.join(" ")}`);
 }

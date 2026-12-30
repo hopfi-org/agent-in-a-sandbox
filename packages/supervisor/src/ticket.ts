@@ -1,7 +1,10 @@
 import type { EventLog } from "./event-log.ts";
 import type { Login, OpenPullRequest, TrackedText, Tracker } from "./tracker.ts";
 
-const readyLabel = "ready-for-agent";
+/** An attempt may start. */
+export const readyLabel = "ready-for-agent";
+/** An attempt stopped and needs a human. */
+export const blockedLabel = "blocked-needs-human";
 const pathsHeading = "Allowed protected paths";
 const headings = ["What to build", "Acceptance criteria", "Test seams", "Invariants", pathsHeading];
 
@@ -12,8 +15,14 @@ export const branchPrefix = (ticket: number) => `autopilot/ticket-${String(ticke
 export const attemptNumber = (branch: string) => Number(/^autopilot\/ticket-\d+-attempt-(\d+)$/.exec(branch)?.[1] ?? 0);
 
 /** The open pull requests from attempts at this ticket. */
-export async function findPullRequests(tracker: Tracker, ticket: number): Promise<OpenPullRequest[]> {
+async function findPullRequests(tracker: Tracker, ticket: number): Promise<OpenPullRequest[]> {
   return (await tracker.listOpenPullRequests()).filter(({ branch }) => branch.startsWith(branchPrefix(ticket)));
+}
+
+/** Throws if there is one after all: an attempt takes long enough for someone else to have finished another. */
+export async function expectNoPullRequest(tracker: Tracker, ticket: number): Promise<void> {
+  const [other] = await findPullRequests(tracker, ticket);
+  if (other) throw new Error(`The ticket already has an open pull request: ${other.url}`);
 }
 
 /** The text of a ticket that an attempt may see: collaborators' words only. */

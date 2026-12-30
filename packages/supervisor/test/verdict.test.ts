@@ -172,7 +172,7 @@ test("removes a gate file that main doesn't have", () => {
 test("reaches no verdict on a question", () => {
   const repo = targetRepo({ scenario: { agent: { result: { status: "question", question: "Which?" } } } });
 
-  expect(repo.run().exitCode).toBe(12);
+  expect(repo.run().exitCode).toBe(10);
 
   expect(events(repo, "verdict")).toEqual([]);
   expect(repo.sbxCalls().filter(([command]) => command === "create")).toHaveLength(1);

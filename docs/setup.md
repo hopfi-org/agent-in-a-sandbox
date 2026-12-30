@@ -81,4 +81,10 @@ The last command lets Git push over HTTPS with the same login. Skip it if you us
 
 **Check it:** `gh auth status` should show you as logged in, and `git push --dry-run origin HEAD:refs/heads/push-check` in the target repo should finish without asking for anything.
 
+In each target repo, create the label that Autopilot puts on a ticket when it has a question:
+
+```
+gh label create blocked-needs-human --description "An agent stopped and needs a human's answer" --color D93F0B
+```
+
 Don't store a GitHub secret in `sbx`: sandboxes could use it, so Autopilot refuses to run. Remove one with `sbx secret rm github`.

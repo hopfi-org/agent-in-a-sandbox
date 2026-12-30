@@ -70,6 +70,18 @@ export async function githubTracker(url: string, log: EventLog): Promise<Tracker
     return run;
   }
 
+  /** Changes something on GitHub and returns what `gh` printed. */
+  async function write(command: string[], input = ""): Promise<string> {
+    const run = await execute("gh", command, { input });
+    try {
+      log.record("gh", { command, exitCode: run.exitCode });
+    } catch {
+      // It is done: a log that can't be written mustn't hide that or stop what belongs to it.
+    }
+    if (run.exitCode !== 0) throw new Error(`GitHub could not be changed: ${run.stderr.trim()}`);
+    return run.stdout.trim();
+  }
+
   /** Null when what was asked for isn't there. */
   async function gh(args: string[], missing?: string): Promise<unknown> {
     const run = await call(args);
@@ -86,6 +98,7 @@ export async function githubTracker(url: string, log: EventLog): Promise<Tracker
   // Without this, `gh api` asks github.com, wherever the repo is.
   const { host } = new URL(repo.url);
   const api = ["api", "--hostname", host];
+  const inRepo = ["--repo", `${host}/${repo.nameWithOwner}`];
 
   async function readPage(number: number, cursor?: string): Promise<Issue | null> {
     const fields = ["-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${String(number)}`];
@@ -151,16 +164,28 @@ export async function githubTracker(url: string, log: EventLog): Promise<Tracker
   }
 
   async function openDraftPullRequest(draft: PullRequestDraft): Promise<string> {
-    const to = ["--repo", `${host}/${repo.nameWithOwner}`, "--base", "main", "--head", draft.branch];
+    const to = [...inRepo, "--base", "main", "--head", draft.branch];
     // The description goes in on standard input: it can be too long for an argument.
     const text = ["--title", draft.title, "--body-file", "-"];
-    const command = ["pr", "create", "--draft", ...to, ...text];
-    // Logged beforehand: once it is open, a log that can't be written mustn't hide it.
-    log.record("gh", { command });
-    const run = await execute("gh", command, { input: draft.body });
-    if (run.exitCode !== 0) throw new Error(`gh could not open it: ${run.stderr.trim()}`);
-    return run.stdout.trim();
+    return write(["pr", "create", "--draft", ...to, ...text], draft.body);
   }
 
-  return { readTicket, canWrite, listOpenPullRequests, openDraftPullRequest };
+  const comment = (ticket: number, body: string) =>
+    write(["issue", "comment", String(ticket), ...inRepo, "--body-file", "-"], body);
+
+  const labelsOf = (ticket: number) => `repos/${owner}/${name}/issues/${String(ticket)}/labels`;
+
+  async function addLabel(ticket: number, label: string): Promise<void> {
+    await write([...api, "--method", "POST", labelsOf(ticket), "-f", `labels[]=${label}`]);
+  }
+
+  async function removeLabel(ticket: number, label: string): Promise<void> {
+    try {
+      await write([...api, "--method", "DELETE", `${labelsOf(ticket)}/${label}`]);
+    } catch (error) {
+      if (!(error as Error).message.includes("Label does not exist")) throw error;
+    }
+  }
+
+  return { readTicket, canWrite, listOpenPullRequests, openDraftPullRequest, comment, addLabel, removeLabel };
 }

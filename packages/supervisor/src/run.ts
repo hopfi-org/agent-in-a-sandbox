@@ -10,6 +10,7 @@ import { acquireLock } from "./lock.ts";
 import { exitCodes, type Outcome } from "./outcome.ts";
 import { findOrigin, updateOwnClone } from "./own-clone.ts";
 import { openPullRequest } from "./pull-request.ts";
+import { postQuestion } from "./question.ts";
 import { Sbx } from "./sbx.ts";
 import { findSetupProblem } from "./setup.ts";
 import { acceptTicket } from "./ticket.ts";
@@ -65,6 +66,7 @@ async function perform(
     log.record("clone.updated", { clone, base });
     const config = parseConfig(await git(clone, "show", `${base}:${configFileName}`), overrides);
     const attempt = await runAttempt({ ticket: acceptance.ticket, clone, config, sbx, log });
+    if (attempt.kind === "asking") return await postQuestion({ tracker, ticket: number, attempt });
     if (attempt.kind !== "passed") return attempt;
     const ticket = { number, title: acceptance.title };
     return await openPullRequest({ tracker, ticket, clone, attempt, log });

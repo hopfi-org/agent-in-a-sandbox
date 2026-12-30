@@ -202,6 +202,16 @@ test("keeps the sandbox when it holds commits that aren't on the attempt's branc
   expect(run.stdout).toContain(`The sandbox ${String(kept)} is kept`);
 });
 
+test("keeps the sandbox when it holds a stash", () => {
+  const work = "echo x > half && git add half && git stash --quiet && echo y > done";
+  const repo = targetRepo({ scenario: { agent: { work } } });
+
+  const run = repo.run();
+
+  expect(run.exitCode, run.stdout).toBe(12);
+  expect(repo.sandboxes()).toHaveLength(1);
+});
+
 test("gives the attempt after a kept sandbox its own branch name", () => {
   const repo = targetRepo({ scenario: { breakRemote: true } });
   repo.run();

@@ -161,13 +161,13 @@ test("doesn't start implementing when planning fails", () => {
   expect(repo.agentCalls()).toHaveLength(1);
 });
 
-test("stops early and prints the agent's question, keeping the commits so far", () => {
+test("prints the agent's question and keeps the commits so far", () => {
   const repo = targetRepo({ scenario: { agent: { result: { status: "question", question: "Which colour?" } } } });
 
   const run = repo.run();
 
-  expect(run.exitCode, run.stdout).toBe(12);
-  expect(run.stdout).toContain("Stopped early: The agent has a question: Which colour?");
+  expect(run.exitCode, run.stdout).toBe(10);
+  expect(run.stdout).toContain("Question: Which colour?");
   expect(git(repo.ownClone(), "log", "--format=%s", "main..autopilot/ticket-3-attempt-1")).toBe("Do the ticket");
   expect(repo.sandboxes()).toEqual([]);
 });
