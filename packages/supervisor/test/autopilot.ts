@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { onTestFinished } from "vitest";
 
-const cli = join(import.meta.dirname, "../src/cli.ts");
+export const cli = join(import.meta.dirname, "../src/cli.ts");
 
 /** Runs the real `autopilot` command and returns what a user would see. */
 export function autopilot(args: string[], cwd: string = emptyDirectory()) {

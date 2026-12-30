@@ -1,0 +1,31 @@
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
+import { git } from "./git.ts";
+
+/**
+ * Brings the supervisor's own clone of the target repo to the current tip of
+ * `main`. The user's checkout is only read, to learn where its `origin` is.
+ */
+export async function updateOwnClone(home: string, checkout: string): Promise<{ path: string; base: string }> {
+  const top = await git(checkout, "rev-parse", "--show-toplevel");
+  const origin = await git(top, "remote", "get-url", "origin");
+  const url = origin.includes(":") ? origin : resolve(top, origin);
+  const name = `${basename(url, ".git")}-${createHash("sha256").update(url).digest("hex").slice(0, 8)}`;
+  const path = join(home, "clones", name);
+
+  if (!existsSync(path)) {
+    mkdirSync(join(home, "clones"), { recursive: true });
+    // Cloned aside first, so that an interrupted clone isn't taken for a whole one.
+    const partial = `${path}.partial`;
+    rmSync(partial, { recursive: true, force: true });
+    await git(top, "clone", "--quiet", url, partial);
+    renameSync(partial, path);
+  }
+  // Left behind if a run was killed during a Git command. The run lock is ours.
+  rmSync(join(path, ".git/index.lock"), { force: true });
+  await git(path, "fetch", "--quiet", "--prune", "origin");
+  await git(path, "checkout", "--quiet", "--force", "-B", "main", "origin/main");
+  await git(path, "clean", "--quiet", "-fdx");
+  return { path, base: await git(path, "rev-parse", "HEAD") };
+}

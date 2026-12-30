@@ -1,0 +1,52 @@
+import { randomBytes } from "node:crypto";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { runAttempt } from "./attempt.ts";
+import { configFileName, parseConfig } from "./config.ts";
+import { EventLog } from "./event-log.ts";
+import { git } from "./git.ts";
+import { acquireLock } from "./lock.ts";
+import { exitCodes, type Outcome } from "./outcome.ts";
+import { updateOwnClone } from "./own-clone.ts";
+import { Sbx } from "./sbx.ts";
+import { findSetupProblem } from "./setup.ts";
+
+/** Takes one ticket through a run, reports its outcome and returns the exit code. */
+export async function run(ticket: number, checkout: string): Promise<number> {
+  const home = resolve(process.env["AUTOPILOT_HOME"] ?? join(homedir(), ".autopilot"));
+  const started = new Date().toISOString().replaceAll(":", "-");
+  const log = new EventLog(
+    join(home, "logs", `${started}-ticket-${String(ticket)}-${randomBytes(2).toString("hex")}.jsonl`),
+  );
+  log.record("run.started", { ticket, checkout });
+
+  let outcome: Outcome;
+  try {
+    outcome = await perform(ticket, checkout, home, log);
+  } catch (error) {
+    outcome = { kind: "stopped early", message: (error as Error).message };
+  }
+
+  log.record("run.outcome", { outcome: outcome.kind, message: outcome.message });
+  const title = outcome.kind.charAt(0).toUpperCase() + outcome.kind.slice(1);
+  console.log(`${title}: ${outcome.message}\nEvent log: ${log.path}`);
+  return exitCodes[outcome.kind];
+}
+
+async function perform(ticket: number, checkout: string, home: string, log: EventLog): Promise<Outcome> {
+  const release = await acquireLock(join(home, "run.lock"));
+  if (!release) return { kind: "stopped early", message: "Another run is active." };
+  try {
+    const sbx = new Sbx(log);
+    const problem = await findSetupProblem(sbx);
+    if (problem !== null) return { kind: "stopped early", message: problem };
+    log.record("setup.checked");
+
+    const { path: clone, base } = await updateOwnClone(home, checkout);
+    log.record("clone.updated", { clone, base });
+    const config = parseConfig(await git(clone, "show", `${base}:${configFileName}`));
+    return await runAttempt({ ticket, clone, config, sbx, log });
+  } finally {
+    release();
+  }
+}

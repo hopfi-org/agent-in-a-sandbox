@@ -1,0 +1,91 @@
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Scenario } from "./stand-ins/sbx.ts";
+import { cli, emptyDirectory } from "./autopilot.ts";
+
+export function git(cwd: string, ...args: string[]) {
+  return execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@localhost", ...args], {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+}
+
+const which = (program: string) => execFileSync("which", [program], { encoding: "utf8" }).trim();
+
+/**
+ * A target repo as a developer has it: a checkout of a remote repository, both
+ * real, next to a stand-in `sbx` and an empty Autopilot home.
+ */
+export function targetRepo(options: { config?: object; scenario?: Scenario; sbxInstalled?: boolean } = {}) {
+  const root = emptyDirectory();
+  const remote = join(root, "remote.git");
+  const checkout = join(root, "checkout");
+  const home = join(root, "home");
+  const standIn = join(root, "sbx-state");
+  const bin = join(root, "bin");
+  for (const directory of [standIn, bin]) mkdirSync(directory);
+
+  git(root, "init", "--quiet", "--bare", "--initial-branch=main", remote);
+  git(root, "clone", "--quiet", remote, checkout);
+  git(checkout, "checkout", "--quiet", "-B", "main");
+  writeFileSync(join(checkout, "autopilot.config.json"), JSON.stringify({ gate: "gate.sh", ...options.config }));
+  git(checkout, "add", "--all");
+  git(checkout, "commit", "--quiet", "--message", "first");
+  git(checkout, "push", "--quiet", "origin", "main");
+
+  // Only these programs are on the PATH, so that no real `sbx` can be reached.
+  for (const program of ["git", "sh", "ps"]) symlinkSync(which(program), join(bin, program));
+  symlinkSync(process.execPath, join(bin, "node"));
+  if (options.sbxInstalled !== false) {
+    const script = join(import.meta.dirname, "stand-ins/sbx.ts");
+    writeFileSync(join(bin, "sbx"), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
+    chmodSync(join(bin, "sbx"), 0o755);
+  }
+
+  const env = {
+    PATH: bin,
+    AUTOPILOT_HOME: home,
+    STANDIN_SBX: standIn,
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+  };
+
+  function scenario(next: Scenario) {
+    writeFileSync(join(standIn, "scenario.json"), JSON.stringify(next));
+  }
+  scenario(options.scenario ?? {});
+
+  const lines = (path: string) => (existsSync(path) ? readFileSync(path, "utf8").trim().split("\n") : []);
+  const ownClone = () => {
+    const clones = join(home, "clones");
+    const [name] = readdirSync(clones);
+    return join(clones, String(name));
+  };
+
+  return {
+    remote,
+    checkout,
+    home,
+    scenario,
+    ownClone,
+    run(args: string[] = ["run", "3"], cwd = checkout) {
+      const run = spawnSync(process.execPath, [cli, ...args], { cwd, env, encoding: "utf8" });
+      return { exitCode: run.status, stdout: run.stdout, stderr: run.stderr };
+    },
+    start(args: string[] = ["run", "3"]) {
+      return spawn(process.execPath, [cli, ...args], { cwd: checkout, env, stdio: "ignore" });
+    },
+    /** Every `sbx` call so far, as its list of arguments. */
+    sbxCalls: () => lines(join(standIn, "calls.jsonl")).map((line) => JSON.parse(line) as string[]),
+    sandboxes: () => (existsSync(join(standIn, "sandboxes")) ? readdirSync(join(standIn, "sandboxes")) : []),
+    /** The events of each run's log, oldest run first. */
+    logs() {
+      const directory = join(home, "logs");
+      return readdirSync(directory)
+        .sort()
+        .map((file) => lines(join(directory, file)).map((line) => JSON.parse(line) as Record<string, unknown>));
+    },
+  };
+}
