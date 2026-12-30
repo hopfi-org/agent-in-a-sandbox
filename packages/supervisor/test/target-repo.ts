@@ -1,6 +1,6 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { Call } from "./stand-ins/claude.ts";
 import type { GitHub } from "./stand-ins/gh.ts";
 import type { Scenario } from "./stand-ins/sbx.ts";
@@ -23,7 +23,15 @@ const which = (program: string) => execFileSync("which", [program], { encoding: 
  * told otherwise, GitHub has a ticket #3 that is ready to be worked on.
  */
 export function targetRepo(
-  options: { config?: object; scenario?: Scenario; github?: GitHub; sbxInstalled?: boolean; ghInstalled?: boolean } = {},
+  options: {
+    config?: object;
+    /** Further files on main, by path. */
+    files?: Record<string, string>;
+    scenario?: Scenario;
+    github?: GitHub;
+    sbxInstalled?: boolean;
+    ghInstalled?: boolean;
+  } = {},
 ) {
   const root = emptyDirectory();
   const remote = join(root, "remote.git");
@@ -38,12 +46,17 @@ export function targetRepo(
   git(root, "clone", "--quiet", remote, checkout);
   git(checkout, "checkout", "--quiet", "-B", "main");
   writeFileSync(join(checkout, "autopilot.config.json"), JSON.stringify({ gate: "gate.sh", ...options.config }));
+  // Unless a test brings its own, the gate passes everything.
+  for (const [path, text] of Object.entries({ "gate.sh": "#!/bin/sh\n", ...options.files })) {
+    mkdirSync(dirname(join(checkout, path)), { recursive: true });
+    writeFileSync(join(checkout, path), text, { mode: 0o755 });
+  }
   git(checkout, "add", "--all");
   git(checkout, "commit", "--quiet", "--message", "first");
   git(checkout, "push", "--quiet", "origin", "main");
 
   // Only these programs are on the PATH, so that no real `sbx` can be reached.
-  for (const program of ["git", "sh", "ps"]) symlinkSync(which(program), join(bin, program));
+  for (const program of ["git", "sh", "ps", "mkdir", "rm"]) symlinkSync(which(program), join(bin, program));
   symlinkSync(process.execPath, join(bin, "node"));
   function standInFor(program: string) {
     const script = join(import.meta.dirname, `stand-ins/${program}.ts`);

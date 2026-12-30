@@ -64,8 +64,9 @@ test("creates a fresh sandbox in clone mode with the kit, no shared skills and n
 
   const created = repo.sbxCalls().filter(([command]) => command === "create");
 
-  expect(created).toHaveLength(2);
-  const [first, second] = created.map((args) => args.join(" "));
+  // Each run creates one sandbox for the attempt and one for the verdict.
+  expect(created).toHaveLength(4);
+  const [first, , second] = created.map((args) => args.join(" "));
   expect(first).toContain("--clone");
   expect(first).toMatch(/--kit \S+sandbox\/kit /);
   expect(first).toContain("--skills off --static-mcp none claude .");
@@ -79,9 +80,10 @@ test("allows the runner's host and main's additional hosts for this sandbox only
 
   repo.run();
 
-  const name = repo.sbxCalls().find(([command]) => command === "create")?.[3];
+  const [worked, judged] = repo.sbxCalls().filter(([command]) => command === "create").map((args) => args[3]);
   expect(repo.sbxCalls().filter(([command, second]) => command === "policy" && second !== "ls")).toEqual([
-    ["policy", "allow", "network", "api.anthropic.com:443,registry.npmjs.org:443", "--sandbox", name],
+    ["policy", "allow", "network", "api.anthropic.com:443,registry.npmjs.org:443", "--sandbox", worked],
+    ["policy", "allow", "network", "registry.npmjs.org:443", "--sandbox", judged],
   ]);
 });
 
@@ -265,6 +267,10 @@ test("logs each step of the run and its outcome, outside the target repo", () =>
     "agent.finished",
     "commits.fetched",
     "sandbox.deleted",
+    "sandbox.created",
+    "gate.finished",
+    "sandbox.deleted",
+    "verdict",
     "run.outcome",
   ]);
   expect(events.at(-1)).toMatchObject({ outcome: "work fetched" });

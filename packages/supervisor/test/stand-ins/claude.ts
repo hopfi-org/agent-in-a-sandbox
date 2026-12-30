@@ -16,6 +16,8 @@ export interface Agent {
   crash?: "planning" | "implementation";
   /** The step whose result event reports an error. */
   error?: "planning" | "implementation";
+  /** Shell commands that make the changes to commit, in place of the usual one. */
+  work?: string;
   /** Commit nothing. */
   idle?: boolean;
 }
@@ -52,8 +54,13 @@ function bash(program: string, ...rest: string[]) {
 if (step === "implementation" && !agent.idle) {
   const settings = JSON.parse(option("--settings") ?? "{}") as { attribution?: { commit?: string } };
   const trailer = settings.attribution?.commit === "" ? [] : ["-m", "Co-Authored-By: Claude <noreply@anthropic.com>"];
-  writeFileSync("work.txt", `${prompt}\n`, { flag: "a" });
-  bash("git", "add", "work.txt");
+  if (agent.work === undefined) {
+    writeFileSync("work.txt", `${prompt}\n`, { flag: "a" });
+    bash("git", "add", "work.txt");
+  } else {
+    bash("sh", "-ec", agent.work);
+    bash("git", "add", "--all");
+  }
   bash("git", "commit", "--quiet", "-m", "Do the ticket", ...trailer);
 }
 

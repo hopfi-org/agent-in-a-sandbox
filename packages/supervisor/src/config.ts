@@ -5,6 +5,8 @@ export interface Config {
   implementationModel: string;
   gate: string;
   protectedPaths: string[];
+  /** Files the gate reads its settings from. The verdict takes them from `main`. */
+  gateFiles: string[];
   allowedHosts: string[];
   mergePolicy: "human";
   timeLimitMinutes: number;
@@ -33,6 +35,7 @@ const rules: Record<keyof Config, Rule> = {
   implementationModel: nonEmptyString,
   gate: nonEmptyString,
   protectedPaths: nonEmptyStringList,
+  gateFiles: nonEmptyStringList,
   allowedHosts: nonEmptyStringList,
   mergePolicy: { expected: `"human"`, accepts: (value) => value === "human" },
   timeLimitMinutes: { expected: "a positive number", accepts: isPositive },
@@ -68,6 +71,7 @@ export function parseConfig(source: string, overrides: Overrides = {}): Config {
     implementationModel,
     gate: settings.gate,
     protectedPaths: settings.protectedPaths ?? [],
+    gateFiles: settings.gateFiles ?? [],
     allowedHosts: settings.allowedHosts ?? [],
     mergePolicy: settings.mergePolicy ?? "human",
     timeLimitMinutes: settings.timeLimitMinutes ?? 60,

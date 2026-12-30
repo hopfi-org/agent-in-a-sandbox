@@ -1,13 +1,13 @@
-import { randomBytes } from "node:crypto";
 import { runAgent, type AgentResult } from "./agent.ts";
 import { claudeRunner } from "./claude.ts";
 import type { Config } from "./config.ts";
 import type { EventLog } from "./event-log.ts";
 import { git } from "./git.ts";
-import { kit } from "./kit.ts";
 import type { Outcome } from "./outcome.ts";
+import { allowHosts, createSandbox, removeSandbox, sandboxName } from "./sandbox.ts";
 import type { Sbx } from "./sbx.ts";
 import type { Ticket } from "./ticket.ts";
+import { reachVerdict, type Verdict } from "./verdict.ts";
 
 /** Lists the commits in the sandbox that are neither on the branch nor from the host. */
 const unfetched = (branch: string) =>
@@ -36,23 +36,16 @@ async function nextBranch(clone: string, ticket: number): Promise<{ number: numb
 export async function runAttempt({ ticket, clone, config, sbx, log }: AttemptInput): Promise<Outcome> {
   const { number, branch } = await nextBranch(clone, ticket.number);
   const base = await git(clone, "rev-parse", "HEAD");
-  // The random part keeps clear of a sandbox kept from an earlier run.
-  const sandbox = `autopilot-ticket-${String(ticket.number)}-${String(number)}-${randomBytes(3).toString("hex")}`;
+  const sandbox = sandboxName(`ticket-${String(ticket.number)}-${String(number)}`);
 
-  await sbx.callOrThrow(
-    ["create", "--clone", "--name", sandbox, "--kit", kit, "--skills", "off", "--static-mcp", "none", "claude", "."],
-    { cwd: clone },
-  );
-  log.record("sandbox.created", { sandbox });
+  await createSandbox(sbx, log, { name: sandbox, agent: "claude", clone });
   log.record("attempt.started", { branch, ticket });
 
   const runner = claudeRunner(sbx, log);
   let mayHoldWork = false;
   let result: AgentResult;
   try {
-    const hosts = [...new Set([...runner.hosts, ...config.allowedHosts])];
-    await sbx.callOrThrow(["policy", "allow", "network", hosts.join(","), "--sandbox", sandbox]);
-    log.record("hosts.allowed", { hosts });
+    await allowHosts(sbx, log, sandbox, [...runner.hosts, ...config.allowedHosts]);
     await sbx.callOrThrow(["exec", sandbox, "git", "checkout", "--quiet", "-b", branch]);
 
     // The sandbox has no identity of its own to commit with.
@@ -70,7 +63,7 @@ export async function runAttempt({ ticket, clone, config, sbx, log }: AttemptInp
   } catch (error) {
     const reason = (error as Error).message;
     // Before the command starts, the sandbox holds no work.
-    if (!mayHoldWork) await remove(sbx, log, sandbox);
+    if (!mayHoldWork) await removeSandbox(sbx, log, sandbox);
     else {
       log.record("sandbox.kept", { sandbox });
       // Takes the branch name, so that the next attempt doesn't get the same one.
@@ -80,18 +73,20 @@ export async function runAttempt({ ticket, clone, config, sbx, log }: AttemptInp
     return { kind: "stopped early", message: `${reason}${kept}` };
   }
 
-  const left = (await remove(sbx, log, sandbox)) ? "" : ` The sandbox ${sandbox} could not be deleted.`;
+  const left = (await removeSandbox(sbx, log, sandbox)) ? "" : ` The sandbox ${sandbox} could not be deleted.`;
   const work = `Branch ${branch} is in ${clone}.${left}`;
   if (result.kind === "failed") return { kind: "failure", message: `${result.reason}\n${work}` };
   // Until the question can be posted on the ticket, it is only printed.
   if (result.kind === "question") {
     return { kind: "stopped early", message: `The agent has a question: ${result.question}\n${work}` };
   }
-  return { kind: "work fetched", message: work };
-}
 
-async function remove(sbx: Sbx, log: EventLog, sandbox: string): Promise<boolean> {
-  const removed = (await sbx.call(["rm", "--force", sandbox])).exitCode === 0;
-  log.record(removed ? "sandbox.deleted" : "sandbox.kept", { sandbox });
-  return removed;
+  let verdict: Verdict;
+  try {
+    verdict = await reachVerdict({ ticket, clone, base, branch, config, sbx, log });
+  } catch (error) {
+    return { kind: "stopped early", message: `${(error as Error).message}\n${work}` };
+  }
+  if (!verdict.passed) return { kind: "failure", message: `Verdict: fail. ${verdict.reason}\n${work}` };
+  return { kind: "work fetched", message: `Verdict: pass. ${work}` };
 }
