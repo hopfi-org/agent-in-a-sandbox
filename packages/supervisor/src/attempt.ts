@@ -2,6 +2,7 @@ import { runAgent, type AgentResult } from "./agent.ts";
 import { claudeRunner } from "./claude.ts";
 import type { Config } from "./config.ts";
 import type { EventLog } from "./event-log.ts";
+import type { Failure } from "./failures.ts";
 import { git } from "./git.ts";
 import type { Outcome } from "./outcome.ts";
 import { allowHosts, createSandbox, removeSandbox, sandboxName } from "./sandbox.ts";
@@ -24,6 +25,11 @@ export interface AttemptInput {
   log: EventLog;
 }
 
+interface AttemptOptions extends AttemptInput {
+  /** The ticket's last failed attempt, if there is any. */
+  lastFailure: Failure | undefined;
+}
+
 interface EndedAttempt {
   branch: string;
   /** Where the work is, and what couldn't be cleaned up. */
@@ -41,6 +47,14 @@ export interface PassedAttempt extends EndedAttempt {
 export interface AskingAttempt extends EndedAttempt {
   kind: "asking";
   question: string;
+}
+
+/** An attempt that counts as failed: its verdict is a fail, or it reached the time limit. */
+export interface FailedAttempt {
+  kind: "failed";
+  failure: Failure;
+  /** Where the work is, and what couldn't be cleaned up. */
+  report: string;
 }
 
 /** The branches of a ticket's attempts, in the clone and on GitHub, by number. */
@@ -82,7 +96,8 @@ export async function runAttempt({
   config,
   sbx,
   log,
-}: AttemptInput): Promise<PassedAttempt | AskingAttempt | Outcome> {
+  lastFailure,
+}: AttemptOptions): Promise<PassedAttempt | AskingAttempt | FailedAttempt | Outcome> {
   const base = await git(clone, "rev-parse", "HEAD");
   const { number, branch } = await nextBranch(clone, ticket.number);
   const earlier = await findEarlierWork(clone, ticket.number, base);
@@ -94,6 +109,10 @@ export async function runAttempt({
   const runner = claudeRunner(sbx, log);
   let mayHoldWork = false;
   let result: AgentResult | undefined;
+  const outOfTime = {
+    branch,
+    reason: `The agent was stopped at the time limit of ${String(config.timeLimitMinutes)} minutes.`,
+  };
   try {
     await allowHosts(sbx, log, sandbox, [...runner.hosts, ...config.allowedHosts]);
     await sbx.callOrThrow(["exec", sandbox, "git", "checkout", "--quiet", "-b", branch]);
@@ -109,7 +128,7 @@ export async function runAttempt({
     }
 
     mayHoldWork = true;
-    result = await runAgent(runner, sandbox, { ticket, earlierBranch: earlier?.name }, config);
+    result = await runAgent(runner, sandbox, { ticket, earlierBranch: earlier?.name, lastFailure }, config);
     await git(clone, "fetch", "--quiet", "--no-tags", `sandbox-${sandbox}`, `refs/heads/${branch}:refs/heads/${branch}`);
     log.record("commits.fetched", { branch });
     // Work can also sit on another branch, a detached HEAD or a stash.
@@ -125,13 +144,18 @@ export async function runAttempt({
       await git(clone, "branch", branch, base).catch(() => undefined);
     }
     const kept = mayHoldWork ? ` The sandbox ${sandbox} is kept, so that its work can be rescued.` : "";
+    if (result?.kind === "timed out") {
+      return { kind: "failed", failure: outOfTime, report: `${reason}${kept}` };
+    }
     const question = result?.kind === "question" ? `\nThe agent has a question: ${result.question}` : "";
     return { kind: "stopped early", message: `${reason}${kept}${question}` };
   }
 
   const left = (await removeSandbox(sbx, log, sandbox)) ? "" : ` The sandbox ${sandbox} could not be deleted.`;
   const work = `Branch ${branch} is in ${clone}.${left}`;
-  if (result.kind === "failed") return { kind: "failure", message: `${result.reason}\n${work}` };
+  if (result.kind === "timed out") return { kind: "failed", failure: outOfTime, report: work };
+  // It can be the network or the quota as well as the agent, so it doesn't count as a failed attempt.
+  if (result.kind === "broke off") return { kind: "stopped early", message: `${result.reason}\n${work}` };
   if (result.kind === "question") return { kind: "asking", question: result.question, branch, report: work };
 
   let verdict: Verdict;
@@ -141,6 +165,9 @@ export async function runAttempt({
     return { kind: "stopped early", message: `${(error as Error).message}\n${work}` };
   }
   const kept = verdict.keptSandbox === undefined ? "" : ` The sandbox ${verdict.keptSandbox} could not be deleted.`;
-  if (!verdict.passed) return { kind: "failure", message: `Verdict: fail. ${verdict.reason}\n${work}${kept}` };
-  return { kind: "passed", base, branch, verdict, report: `${work}${kept}` };
+  const report = `${work}${kept}`;
+  if (verdict.passed) return { kind: "passed", base, branch, verdict, report };
+  const { gateOutput } = verdict;
+  const reason = `Verdict: fail. ${verdict.reason}`;
+  return { kind: "failed", failure: { branch, reason, ...(gateOutput !== undefined && { gateOutput }) }, report };
 }

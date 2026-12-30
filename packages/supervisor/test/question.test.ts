@@ -5,7 +5,6 @@ import { git, targetRepo } from "./target-repo.ts";
 import { collaborator, gitHubWith, outsider } from "./tickets.ts";
 
 type Options = Parameters<typeof targetRepo>[0];
-type Repo = ReturnType<typeof targetRepo>;
 
 const asks = (question: string) => ({ result: { status: "question", question } });
 
@@ -13,16 +12,6 @@ const asks = (question: string) => ({ result: { status: "question", question } }
 function asked(question = "Which colour?", options: Options = {}) {
   const repo = targetRepo({ ...options, scenario: { agent: asks(question) } });
   return { repo, ...repo.run() };
-}
-
-/** What a human does to have the ticket worked on again. */
-function relabel(repo: Repo, ...comments: ReturnType<Repo["ticket"]>["comments"]) {
-  const ticket = repo.ticket();
-  repo.changeTicket({
-    comments: [...ticket.comments, ...comments],
-    labels: [...ticket.labels, "ready-for-agent"],
-    labeled: [...ticket.labeled, { label: "ready-for-agent", actor: collaborator }],
-  });
 }
 
 test("posts the question on the ticket once and hands the ticket to a human", () => {
@@ -40,7 +29,7 @@ test("posts the question on the ticket once and hands the ticket to a human", ()
 
 test("gives the next attempt the question, collaborators' answers and the earlier work", () => {
   const { repo } = asked();
-  relabel(repo, { author: outsider, body: "Paint it plaid." }, { author: collaborator, body: "Blue, please." });
+  repo.relabel({ author: outsider, body: "Paint it plaid." }, { author: collaborator, body: "Blue, please." });
   writeFileSync(join(repo.checkout, "later.txt"), "");
   git(repo.checkout, "add", "later.txt");
   git(repo.checkout, "commit", "--quiet", "--message", "later");
@@ -70,7 +59,7 @@ test("gives the next attempt the question, collaborators' answers and the earlie
 test("mentions no earlier work when there is none", () => {
   const repo = targetRepo({ scenario: { agent: { ...asks("Which?"), idle: true } } });
   repo.run();
-  relabel(repo);
+  repo.relabel();
   repo.scenario({});
 
   const run = repo.run();
@@ -82,7 +71,7 @@ test("mentions no earlier work when there is none", () => {
 test("takes the ticket back from the human before it opens a pull request", () => {
   const { repo } = asked();
   // The human adds the one label and leaves the other.
-  relabel(repo);
+  repo.relabel();
   repo.scenario({});
 
   const run = repo.run();
@@ -94,7 +83,7 @@ test("takes the ticket back from the human before it opens a pull request", () =
 
 test("opens no pull request while the ticket can't be taken back", () => {
   const { repo } = asked();
-  relabel(repo);
+  repo.relabel();
   repo.scenario({});
   repo.lockLabels();
 
@@ -172,7 +161,7 @@ test("notifies nobody whom the agent's question names", () => {
 test("still prints the question when the commits can't be fetched", () => {
   const { repo, exitCode, stdout } = asked("Which colour?", {});
   expect(exitCode, stdout).toBe(10);
-  relabel(repo);
+  repo.relabel();
   repo.scenario({ agent: asks("Which size?"), breakRemote: true });
 
   const run = repo.run();

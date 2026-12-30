@@ -17,6 +17,10 @@ export interface Scenario {
   githubSecret?: boolean;
   /** How the agent behaves. */
   agent?: Agent;
+  /** How it behaves in each attempt since the target repo was made, where that differs. */
+  agents?: Agent[];
+  /** The verdict's sandbox is gone when the gate runs. */
+  loseVerdict?: boolean;
   /** The agent also leaves a commit that isn't on the attempt's branch. */
   strayCommit?: boolean;
   globalAllow?: string[];
@@ -92,7 +96,12 @@ switch (subcommand) {
   case "exec": {
     // Only with `-i` does the program in the sandbox get our input.
     const interactive = second === "-i";
-    const [name = "", program = "", ...rest] = args.slice(interactive ? 2 : 1);
+    const [name = "", ...given] = args.slice(interactive ? 2 : 1);
+    // Like `timeout` in the sandbox, which the host may not have.
+    const limited = given[0] === "timeout";
+    const seconds = limited ? Number(given[2]) : undefined;
+    const [program = "", ...rest] = limited ? given.slice(3) : given;
+    if (scenario.loseVerdict && limited && program !== "claude") rmSync(sandbox(name), { recursive: true });
     if (!existsSync(sandbox(name))) fail(125, `error: sandbox '${name}' not found`);
     const deadline = Date.now() + 40_000;
     while (scenario.waitFor !== undefined && !existsSync(scenario.waitFor) && Date.now() < deadline) await setTimeout(20);
@@ -101,7 +110,9 @@ switch (subcommand) {
       ? [process.execPath, [join(import.meta.dirname, "claude.ts"), ...rest]]
       : [program, rest];
     const stdio = [interactive ? "inherit" : "ignore", "inherit", "inherit"] as const;
-    process.exitCode = spawnSync(real, realArgs, { cwd: sandbox(name), stdio: [...stdio] }).status ?? 1;
+    const limit = seconds === undefined ? {} : { timeout: seconds * 1000, killSignal: "SIGKILL" as const };
+    const ended = spawnSync(real, realArgs, { cwd: sandbox(name), stdio: [...stdio], ...limit });
+    process.exitCode = ended.status ?? (limited ? 124 : 1);
     if (scenario.strayCommit && claude) {
       const here = (...command: string[]) => git("-C", sandbox(name), ...command);
       here("checkout", "--quiet", "-b", "elsewhere");

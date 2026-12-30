@@ -17,6 +17,8 @@ if git grep -q broken -- ':!gate.sh' ':!tool.config'; then echo "a test failed";
 function attempt(work: string, options: Options = {}) {
   const repo = targetRepo({
     ...options,
+    // One attempt is enough to see a verdict.
+    config: { failedAttemptLimit: 1, ...options.config },
     files: { ...(options.keepGate !== false && { "gate.sh": gate }), ...options.files },
     scenario: { agent: { work } },
   });
@@ -73,7 +75,7 @@ test("judges in a new sandbox without an agent and deletes it", () => {
 });
 
 test("fails an attempt without commits, without running the gate", () => {
-  const repo = targetRepo({ scenario: { agent: { idle: true } } });
+  const repo = targetRepo({ config: { failedAttemptLimit: 1 }, scenario: { agent: { idle: true } } });
 
   const run = repo.run();
 

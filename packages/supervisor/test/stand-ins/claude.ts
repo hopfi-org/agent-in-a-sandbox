@@ -6,6 +6,7 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout } from "node:timers/promises";
 
 export interface Agent {
   /** What the planning step answers. */
@@ -20,6 +21,8 @@ export interface Agent {
   work?: string;
   /** Commit nothing. */
   idle?: boolean;
+  /** The step that never finishes. What it had to commit is committed. */
+  hang?: "planning" | "implementation";
 }
 
 export interface Call {
@@ -32,7 +35,10 @@ const args = process.argv.slice(2);
 const prompt = readFileSync(0, "utf8");
 appendFileSync(join(state, "claude-calls.jsonl"), `${JSON.stringify({ args, prompt } satisfies Call)}\n`);
 
-const { agent = {} } = JSON.parse(readFileSync(join(state, "scenario.json"), "utf8")) as { agent?: Agent };
+const calls = readFileSync(join(state, "claude-calls.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as Call);
+const attempts = calls.filter((call) => !call.args.includes("--json-schema")).length;
+const scenario = JSON.parse(readFileSync(join(state, "scenario.json"), "utf8")) as { agent?: Agent; agents?: Agent[] };
+const agent = scenario.agents?.[attempts - 1] ?? scenario.agent ?? {};
 const option = (name: string) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
 const step = option("--json-schema") === undefined ? "planning" : "implementation";
 const emit = (event: object) => {
@@ -63,6 +69,8 @@ if (step === "implementation" && !agent.idle) {
   }
   bash("git", "commit", "--quiet", "-m", "Do the ticket", ...trailer);
 }
+
+if (agent.hang === step) await setTimeout(60_000);
 
 emit({ type: "rate_limit_event", rate_limit_info: { status: "allowed", resetsAt: 1798671000 } });
 const failed = agent.error === step;

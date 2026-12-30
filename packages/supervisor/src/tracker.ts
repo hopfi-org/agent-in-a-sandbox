@@ -1,5 +1,7 @@
 /** What the supervisor needs from an issue tracker. */
 export interface Tracker {
+  /** The target repo, as `host/owner/name`. */
+  repo: string;
   /** The ticket with this number, or null if there is none. */
   readTicket(number: number): Promise<TrackedTicket | null>;
   /** Whether this person has write access to the target repo. */
@@ -40,7 +42,7 @@ export interface TrackedTicket extends TrackedText {
   title: string;
   labels: string[];
   /** Every time a label was applied, oldest first. */
-  labelled: { label: string; by: Login | null }[];
+  labelled: { id: string; label: string; by: Login | null }[];
   blockers: { number: number; open: boolean }[];
   comments: (TrackedText & { url: string; author: string })[];
 }

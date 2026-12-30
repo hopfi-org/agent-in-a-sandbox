@@ -27,7 +27,7 @@ test("plans and then implements in the same sandbox, each with its configured mo
   expect(planning?.prompt).not.toContain("Change one thing");
   expect(implementation?.prompt).toContain("Change one thing, then another.");
   // Both steps run in the attempt's sandbox, not the verdict's.
-  const started = repo.sbxCalls().filter(([command, , , program]) => command === "exec" && program === "claude");
+  const started = repo.sbxCalls().filter((args) => args[0] === "exec" && args.includes("claude"));
   expect(new Set(started.map(([, , sandbox]) => sandbox)).size).toBe(1);
 });
 
@@ -147,8 +147,10 @@ test.each([
 
   const run = repo.run();
 
-  expect(run.exitCode, run.stdout).toBe(11);
-  expect(run.stdout).toContain("Failure: ");
+  // It could be the network or the quota, so it isn't held against the ticket.
+  expect(run.exitCode, run.stdout).toBe(12);
+  expect(run.stdout).toContain("Stopped early: ");
+  expect(repo.ticket()).toMatchObject({ labels: ["ready-for-agent"], comments: [] });
   expect(run.stdout).toContain(reason);
   expect(repo.sandboxes()).toEqual([]);
 });

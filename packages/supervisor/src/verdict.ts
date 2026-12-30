@@ -1,13 +1,16 @@
 import { posix } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import type { AttemptInput } from "./attempt.ts";
 import { readChanges, type Change } from "./changes.ts";
 import { configFileName } from "./config.ts";
 import { git } from "./git.ts";
-import { allowHosts, createSandbox, removeSandbox, sandboxName } from "./sandbox.ts";
+import { allowHosts, createSandbox, execWithin, removeSandbox, sandboxName } from "./sandbox.ts";
 
 export interface Verdict {
   passed: boolean;
   reason: string;
+  /** The end of what the gate printed, if it ran. */
+  gateOutput?: string;
   /** The commit that was judged. */
   tip: string;
   changes: Change[];
@@ -29,7 +32,8 @@ interface VerdictInput extends AttemptInput {
  */
 export async function reachVerdict(input: VerdictInput): Promise<Verdict> {
   const verdict = await judge(input);
-  input.log.record("verdict", { branch: input.branch, ...verdict });
+  // The log has all of the gate's output already.
+  input.log.record("verdict", { branch: input.branch, ...verdict, gateOutput: undefined });
   return verdict;
 }
 
@@ -54,10 +58,19 @@ async function judge(input: VerdictInput): Promise<Verdict> {
   }
 
   const fromMain = followLinks([config.gate, configFileName, ...config.gateFiles], links);
-  const { exitCode, keptSandbox } = await runGate(input, tip, fromMain);
-  const reason = exitCode === 0 ? "The gate passed." : `The gate failed with exit code ${String(exitCode)}.`;
-  return { passed: exitCode === 0, reason, ...judged, ...(keptSandbox !== undefined && { keptSandbox }) };
+  const { exitCode, timedOut, output, keptSandbox } = await runGate(input, tip, fromMain);
+  const passed = exitCode === 0;
+  const reason = timedOut
+    ? `The gate didn't finish within ${String(config.timeLimitMinutes)} minutes.`
+    : passed
+      ? "The gate passed."
+      : `The gate failed with exit code ${String(exitCode)}.`;
+  const gateOutput = stripVTControlCharacters(output).slice(-longestOutput);
+  return { passed, reason, gateOutput, ...judged, ...(keptSandbox !== undefined && { keptSandbox }) };
 }
+
+/** How much of the gate's output is worth reading. The errors are usually at its end. */
+const longestOutput = 20_000;
 
 const withoutSlash = (path: string) => path.replace(/\/$/, "");
 
@@ -118,10 +131,10 @@ async function runGate(
   { ticket, clone, base, config, sbx, log }: VerdictInput,
   tip: string,
   fromMain: string[],
-): Promise<{ exitCode: number; keptSandbox?: string }> {
+): Promise<{ exitCode: number; timedOut: boolean; output: string; keptSandbox?: string }> {
   const sandbox = sandboxName(`ticket-${String(ticket.number)}-verdict`);
   await createSandbox(sbx, log, { name: sandbox, agent: "shell", clone });
-  let exitCode: number;
+  let gate: Awaited<ReturnType<typeof execWithin>>;
   let removed: boolean;
   try {
     await allowHosts(sbx, log, sandbox, config.allowedHosts);
@@ -129,12 +142,19 @@ async function runGate(
     await sbx.callOrThrow(["exec", sandbox, "sh", "-c", restore, "sh", base, ...fromMain]);
 
     // One stream, so that the output reads in the order it was written.
-    const gate = await sbx.call(["exec", sandbox, "sh", "-c", `exec "./$0" 2>&1`, config.gate]);
+    // The work can make it run for ever, so it has a time limit of its own.
+    const program = ["sh", "-c", `exec "./$0" 2>&1`, config.gate];
+    gate = await execWithin(sbx, { sandbox, seconds: config.timeLimitMinutes * 60, program });
     log.record("gate.finished", { exitCode: gate.exitCode, output: gate.stdout });
     if (gate.exitCode === null) throw new Error(`The gate could not be run: ${gate.stderr.trim()}`);
-    exitCode = gate.exitCode;
+    // Without its sandbox, the gate ends too. That says nothing about the work.
+    if (gate.exitCode !== 0) {
+      const probe = await sbx.call(["exec", sandbox, "sh", "-c", ":"]);
+      if (probe.exitCode !== 0) throw new Error(`The verdict's sandbox was lost: ${probe.stderr.trim()}`);
+    }
   } finally {
     removed = await removeSandbox(sbx, log, sandbox);
   }
-  return { exitCode, ...(!removed && { keptSandbox: sandbox }) };
+  const { exitCode, timedOut, stdout: output } = gate;
+  return { exitCode, timedOut, output, ...(!removed && { keptSandbox: sandbox }) };
 }

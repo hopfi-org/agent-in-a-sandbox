@@ -4,8 +4,10 @@ import { join, resolve } from "node:path";
 import { runAttempt } from "./attempt.ts";
 import { configFileName, parseConfig, type Overrides } from "./config.ts";
 import { EventLog } from "./event-log.ts";
+import { Failures } from "./failures.ts";
 import { git } from "./git.ts";
 import { githubTracker } from "./github.ts";
+import { giveUp } from "./give-up.ts";
 import { acquireLock } from "./lock.ts";
 import { exitCodes, type Outcome } from "./outcome.ts";
 import { findOrigin, updateOwnClone } from "./own-clone.ts";
@@ -58,18 +60,40 @@ async function perform(
 
     const origin = await findOrigin(checkout);
     const tracker = await githubTracker(origin, log);
-    const acceptance = await acceptTicket(tracker, number, log);
-    if (!acceptance.accepted) return { kind: "stopped early", message: acceptance.reason };
-    log.record("ticket.accepted");
+    let report = "";
+    for (;;) {
+      // Read anew each time: an attempt takes long enough for people to change the ticket or `main`.
+      const acceptance = await acceptTicket(tracker, number, log);
+      if (!acceptance.accepted) return { kind: "stopped early", message: acceptance.reason };
+      const { ticket, title, approvalId } = acceptance;
+      log.record("ticket.accepted", { approvalId });
 
-    const { path: clone, base } = await updateOwnClone(home, origin);
-    log.record("clone.updated", { clone, base });
-    const config = parseConfig(await git(clone, "show", `${base}:${configFileName}`), overrides);
-    const attempt = await runAttempt({ ticket: acceptance.ticket, clone, config, sbx, log });
-    if (attempt.kind === "asking") return await postQuestion({ tracker, ticket: number, attempt });
-    if (attempt.kind !== "passed") return attempt;
-    const ticket = { number, title: acceptance.title };
-    return await openPullRequest({ tracker, ticket, clone, attempt, log });
+      const { path: clone, base } = await updateOwnClone(home, origin);
+      log.record("clone.updated", { clone, base });
+      const config = parseConfig(await git(clone, "show", `${base}:${configFileName}`), overrides);
+      const limit = config.failedAttemptLimit;
+
+      // The repo's name on GitHub, because its URL can be written in several ways.
+      const failures = new Failures(join(home, "failures", tracker.repo, `ticket-${String(number)}.json`));
+      const counted = failures.under(approvalId);
+      // An earlier run may have used them up without being able to hand the ticket over.
+      if (counted.length >= limit) return await giveUp({ tracker, ticket: number, approvalId, failures: counted, report });
+
+      const attempt = await runAttempt({ ticket, clone, config, sbx, log, lastFailure: failures.latest() });
+      if (attempt.kind === "asking") return await postQuestion({ tracker, ticket: number, approvalId, attempt });
+      if (attempt.kind === "passed") {
+        return await openPullRequest({ tracker, ticket: { number, title }, clone, attempt, log });
+      }
+      if (attempt.kind !== "failed") return attempt;
+
+      const { failure } = attempt;
+      ({ report } = attempt);
+      const count = counted.length + 1;
+      // Said at once: whatever happens next, the run may end for another reason.
+      console.log(`Failed attempt ${String(count)} of ${String(limit)}: ${failure.reason}\n${report}`);
+      failures.record(approvalId, failure);
+      log.record("attempt.failed", { branch: failure.branch, reason: failure.reason, count, limit });
+    }
   } finally {
     release();
   }

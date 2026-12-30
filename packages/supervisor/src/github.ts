@@ -12,7 +12,7 @@ const query = `query($owner: String!, $name: String!, $number: Int!, $cursor: St
       userContentEdits(first: 100) { pageInfo { hasNextPage } nodes { editor { __typename login } } }
       labels(first: 100) { nodes { name } }
       timelineItems(last: 100, itemTypes: [LABELED_EVENT]) {
-        nodes { ... on LabeledEvent { label { name } actor { __typename login } } }
+        nodes { ... on LabeledEvent { id label { name } actor { __typename login } } }
       }
       blockedBy(first: 100) { pageInfo { hasNextPage } nodes { number state } }
       comments(first: 100, after: $cursor) {
@@ -42,7 +42,7 @@ interface Issue {
   author: Actor;
   userContentEdits: Page<{ editor: Actor }>;
   labels: { nodes: { name: string }[] };
-  timelineItems: { nodes: { label: { name: string }; actor: Actor }[] };
+  timelineItems: { nodes: { id: string; label: { name: string }; actor: Actor }[] };
   blockedBy: Page<{ number: number; state: string }>;
   comments: Page<{ url: string; body: string; author: Actor; userContentEdits: Page<{ editor: Actor }> }>;
 }
@@ -130,7 +130,11 @@ export async function githubTracker(url: string, log: EventLog): Promise<Tracker
       body: issue.body,
       writers: writersOf(issue),
       labels: issue.labels.nodes.map((label) => label.name),
-      labelled: issue.timelineItems.nodes.map((event) => ({ label: event.label.name, by: loginOf(event.actor) })),
+      labelled: issue.timelineItems.nodes.map((event) => ({
+        id: event.id,
+        label: event.label.name,
+        by: loginOf(event.actor),
+      })),
       blockers: issue.blockedBy.nodes.map((b) => ({ number: b.number, open: b.state !== "CLOSED" })),
       comments: comments.map((comment) => ({
         url: comment.url,
@@ -187,5 +191,14 @@ export async function githubTracker(url: string, log: EventLog): Promise<Tracker
     }
   }
 
-  return { readTicket, canWrite, listOpenPullRequests, openDraftPullRequest, comment, addLabel, removeLabel };
+  return {
+    repo: `${host}/${repo.nameWithOwner}`,
+    readTicket,
+    canWrite,
+    listOpenPullRequests,
+    openDraftPullRequest,
+    comment,
+    addLabel,
+    removeLabel,
+  };
 }

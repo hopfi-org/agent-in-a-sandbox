@@ -5,7 +5,7 @@ import type { Call } from "./stand-ins/claude.ts";
 import type { GitHub, Issue, PullRequest } from "./stand-ins/gh.ts";
 import type { Scenario } from "./stand-ins/sbx.ts";
 import { cli, emptyDirectory } from "./autopilot.ts";
-import { gitHubWith } from "./tickets.ts";
+import { collaborator, gitHubWith } from "./tickets.ts";
 
 export function git(cwd: string, ...args: string[]) {
   return execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@localhost", ...args], {
@@ -146,6 +146,22 @@ export function targetRepo(
     changeTicket(changes: Partial<Issue>) {
       changeGitHub({ issues: { 3: { ...ticket(), ...changes } } });
     },
+    /** A collaborator applies `ready-for-agent` again, after these comments. */
+    relabel(...comments: Issue["comments"]) {
+      const { labels, labeled, comments: earlier } = ticket();
+      changeGitHub({
+        issues: {
+          3: {
+            ...ticket(),
+            comments: [...earlier, ...comments],
+            labels: [...new Set([...labels, "ready-for-agent"])],
+            labeled: [...labeled, { label: "ready-for-agent", actor: collaborator }],
+          },
+        },
+      });
+    },
+    /** What GitHub does from now on. */
+    changeGitHub,
     /** From now on GitHub refuses to change labels. */
     lockLabels() {
       changeGitHub({ labelsLocked: ["POST", "DELETE"] });

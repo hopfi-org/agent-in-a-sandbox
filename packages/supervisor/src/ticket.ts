@@ -35,7 +35,13 @@ export interface Ticket {
 
 /** The title is for the pull request only: nobody checks who wrote it, so no attempt sees it. */
 export type Acceptance =
-  | { accepted: true; title: string; ticket: Ticket }
+  | {
+      accepted: true;
+      title: string;
+      ticket: Ticket;
+      /** Identifies the time the label was last applied. Applying it again is a new approval. */
+      approvalId: string;
+    }
   | { accepted: false; reason: string };
 
 /** Decides whether a ticket may be worked on. It changes nothing. */
@@ -50,10 +56,11 @@ export async function acceptTicket(tracker: Tracker, number: number, log: EventL
   };
 
   const problems: string[] = [];
+  const lastLabelled = tracked.labelled.findLast((event) => event.label === readyLabel);
   if (!tracked.open) problems.push("it is closed");
   if (!tracked.labels.includes(readyLabel)) problems.push(`it doesn't have the label ${readyLabel}`);
   else {
-    const by = tracked.labelled.findLast((event) => event.label === readyLabel)?.by ?? null;
+    const by = lastLabelled?.by ?? null;
     if (!(await isCollaborator(by))) {
       problems.push(`${readyLabel} was applied by ${by ?? "unknown"}, who doesn't have write access`);
     }
@@ -68,7 +75,7 @@ export async function acceptTicket(tracker: Tracker, number: number, log: EventL
     if (!sections.has(heading.toLowerCase())) problems.push(`it lacks the heading "${heading}"`);
   }
 
-  if (problems.length > 0) {
+  if (problems.length > 0 || !lastLabelled) {
     return { accepted: false, reason: `Ticket #${String(number)} was refused: ${problems.join("; ")}.` };
   }
 
@@ -78,7 +85,8 @@ export async function acceptTicket(tracker: Tracker, number: number, log: EventL
     else log.record("comment.ignored", { author: comment.author, url: comment.url });
   }
   const allowedProtectedPaths = listedPaths(sections.get(pathsHeading.toLowerCase()) ?? []);
-  return { accepted: true, title: tracked.title, ticket: { number, body: tracked.body, comments, allowedProtectedPaths } };
+  const ticket = { number, body: tracked.body, comments, allowedProtectedPaths };
+  return { accepted: true, title: tracked.title, ticket, approvalId: lastLabelled.id };
 }
 
 /**

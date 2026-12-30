@@ -1,5 +1,7 @@
 import type { Config } from "./config.ts";
+import type { Failure } from "./failures.ts";
 import { agentFiles } from "./kit.ts";
+import { codeBlock } from "./markdown.ts";
 import type { Runner } from "./runner.ts";
 import type { Ticket } from "./ticket.ts";
 
@@ -15,32 +17,44 @@ export interface Assignment {
   ticket: Ticket;
   /** The branch in the sandbox that holds an earlier attempt's work, if there is any. */
   earlierBranch: string | undefined;
+  /** The failed attempt to learn from, if there is any. */
+  lastFailure: Failure | undefined;
 }
 
 export type AgentResult =
   | { kind: "finished" }
   | { kind: "question"; question: string }
-  | { kind: "failed"; reason: string };
+  /** The time limit was reached. */
+  | { kind: "timed out" }
+  /** The agent program didn't do its part, whatever the cause. */
+  | { kind: "broke off"; reason: string };
 
 /** Has an agent plan the ticket and then carry the plan out, both in one sandbox. */
 export async function runAgent(runner: Runner, sandbox: string, assignment: Assignment, config: Config): Promise<AgentResult> {
+  const deadline = performance.now() + config.timeLimitMinutes * 60_000;
+  const secondsLeft = () => (deadline - performance.now()) / 1000;
+
   const planning = await runner.run({
     name: "planning",
     sandbox,
+    seconds: secondsLeft(),
     model: config.planningModel,
     prompt: planningPrompt(assignment),
   });
-  if (!planning.ok) return { kind: "failed", reason: `The planning step failed. ${planning.reason}` };
-  if (planning.text.trim() === "") return { kind: "failed", reason: "The planning step returned no plan." };
+  if (!planning.ok && planning.timedOut) return { kind: "timed out" };
+  if (!planning.ok) return { kind: "broke off", reason: `The planning step failed. ${planning.reason}` };
+  if (planning.text.trim() === "") return { kind: "broke off", reason: "The planning step returned no plan." };
 
   const implementation = await runner.run({
     name: "implementation",
     sandbox,
+    seconds: secondsLeft(),
     model: config.implementationModel,
     prompt: implementationPrompt(assignment, planning.text),
     resultSchema,
   });
-  if (!implementation.ok) return { kind: "failed", reason: `The implementation step failed. ${implementation.reason}` };
+  if (!implementation.ok && implementation.timedOut) return { kind: "timed out" };
+  if (!implementation.ok) return { kind: "broke off", reason: `The implementation step failed. ${implementation.reason}` };
   return readResult(implementation.structured);
 }
 
@@ -51,7 +65,7 @@ function readResult(result: unknown): AgentResult {
     return { kind: "question", question: question.trim() };
   }
   const got = result === undefined ? "nothing" : JSON.stringify(result);
-  return { kind: "failed", reason: `The agent returned an invalid result: ${got}.` };
+  return { kind: "broke off", reason: `The agent returned an invalid result: ${got}.` };
 }
 
 function assignmentText({ ticket: { number, body, comments }, earlierBranch }: Assignment): string {
@@ -68,12 +82,24 @@ function assignmentText({ ticket: { number, body, comments }, earlierBranch }: A
   return parts.join("\n\n");
 }
 
+/** What went wrong before, for the planning step to begin with. */
+function failureText({ lastFailure }: Assignment): string {
+  if (lastFailure === undefined) return "";
+  const output = lastFailure.gateOutput?.trim() ?? "";
+  const printed = output === "" ? "" : ` This is the end of what the gate printed:\n\n${codeBlock(output)}`;
+  return `
+
+# The last failed attempt
+
+Begin by finding out why, and plan so that it doesn't happen again. The attempt on \`${lastFailure.branch}\` ended with: ${lastFailure.reason}${printed}`;
+}
+
 const planningPrompt = (assignment: Assignment) =>
   `Plan how to do the ticket below. Read what you need in the repository, but change nothing. ` +
   `Answer with the plan alone: it is carried out in a later step, which hasn't seen what you read. ` +
   `Its test seams are already agreed. If the ticket leaves something open that would change what is built, say so.
 
-${assignmentText(assignment)}`;
+${assignmentText(assignment)}${failureText(assignment)}`;
 
 const implementationPrompt = (assignment: Assignment, plan: string) =>
   `Do the ticket below. First read ${agentFiles}/skills/implement/SKILL.md and follow it. ` +
