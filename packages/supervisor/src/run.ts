@@ -5,11 +5,13 @@ import { runAttempt } from "./attempt.ts";
 import { configFileName, parseConfig } from "./config.ts";
 import { EventLog } from "./event-log.ts";
 import { git } from "./git.ts";
+import { githubTracker } from "./github.ts";
 import { acquireLock } from "./lock.ts";
 import { exitCodes, type Outcome } from "./outcome.ts";
-import { updateOwnClone } from "./own-clone.ts";
+import { findOrigin, updateOwnClone } from "./own-clone.ts";
 import { Sbx } from "./sbx.ts";
 import { findSetupProblem } from "./setup.ts";
+import { acceptTicket } from "./ticket.ts";
 
 /** Takes one ticket through a run, reports its outcome and returns the exit code. */
 export async function run(ticket: number, checkout: string): Promise<number> {
@@ -32,7 +34,7 @@ export async function run(ticket: number, checkout: string): Promise<number> {
   return exitCodes[outcome.kind];
 }
 
-async function perform(ticket: number, checkout: string, home: string, log: EventLog): Promise<Outcome> {
+async function perform(number: number, checkout: string, home: string, log: EventLog): Promise<Outcome> {
   const release = acquireLock(join(home, "run.lock"));
   if (!release) return { kind: "stopped early", message: "Another run is active." };
   try {
@@ -41,10 +43,15 @@ async function perform(ticket: number, checkout: string, home: string, log: Even
     if (problem !== null) return { kind: "stopped early", message: problem };
     log.record("setup.checked");
 
-    const { path: clone, base } = await updateOwnClone(home, checkout);
+    const origin = await findOrigin(checkout);
+    const acceptance = await acceptTicket(await githubTracker(origin, log), number, log);
+    if (!acceptance.accepted) return { kind: "stopped early", message: acceptance.reason };
+    log.record("ticket.accepted");
+
+    const { path: clone, base } = await updateOwnClone(home, origin);
     log.record("clone.updated", { clone, base });
     const config = parseConfig(await git(clone, "show", `${base}:${configFileName}`));
-    return await runAttempt({ ticket, clone, config, sbx, log });
+    return await runAttempt({ ticket: acceptance.ticket, clone, config, sbx, log });
   } finally {
     release();
   }
