@@ -36,6 +36,18 @@ _Avoid_: Self-hosting, bootstrapping
 A unit of work small enough for one agent to finish in one attempt, with its blocking tickets declared.
 _Avoid_: Task, job, story
 
+**Spec**:
+The agreed description of a feature, from which its tickets are cut.
+_Avoid_: PRD, requirements document
+
+**Test seam**:
+A public boundary at which a ticket's behaviour is tested, agreed with a human before work starts.
+_Avoid_: Test point, interface
+
+**Invariant**:
+A statement about a feature that must hold in every state, precise enough that a concrete situation could break it.
+_Avoid_: Rule, property, constraint
+
 **Frontier**:
 The tickets that are ready for an agent and whose blocking tickets are all done.
 _Avoid_: Queue, backlog

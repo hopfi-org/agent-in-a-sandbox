@@ -2,7 +2,7 @@
 
 Autopilot takes tickets that a human has approved and turns them into pull requests without supervision. This page lists the steps to get there, in order. Terms are defined in [GLOSSARY.md](../GLOSSARY.md); the reasons behind the main decisions are in [adr/](adr/).
 
-**Status (2026-12-30):** the [sandbox trial](research/2026-12-30-sandbox-trial.md) confirmed the Stage 0 design. Next up are the [adapted planning skills](#before-stage-0).
+**Status (2026-12-30):** the [sandbox trial](research/2026-12-30-sandbox-trial.md) confirmed the Stage 0 design. The planning skills are adapted; next up is the Stage 0 spec.
 
 ## How it works
 
@@ -60,9 +60,9 @@ Each target repo has an `autopilot.config.json`. The user can override the model
 
 **Sandbox trial: done.** Login, isolation, returning commits, startup time, Bash-only operation and network limits all work as the decisions assume. The [trial notes](research/2026-12-30-sandbox-trial.md) list what Stage 0 must handle.
 
-**Adapted planning skills.** Change `to-spec` and `to-tickets` so that every ticket has fixed, visible sections for test seams, invariants and allowed protected paths. Parent and blocking links use GitHub's own sub-issues and dependencies.
+**Adapted planning skills: done.** With the repo's own `to-spec` and `to-tickets`, every ticket has fixed, visible sections for test seams, invariants and allowed protected paths. Parent and blocking links use GitHub's own sub-issues and dependencies.
 
-Then write the Stage 0 spec and tickets with those skills.
+**Next:** write the Stage 0 spec and tickets with those skills.
 
 ## Stage 0: one ticket, end to end
 
