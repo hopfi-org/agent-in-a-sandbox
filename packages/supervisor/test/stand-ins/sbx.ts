@@ -8,13 +8,16 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
+import type { Agent } from "./claude.ts";
 
 export interface Scenario {
   signedIn?: boolean;
   claudeSecret?: string | null;
   /** A GitHub secret is stored too. */
   githubSecret?: boolean;
-  /** The command also leaves a commit that isn't on the attempt's branch. */
+  /** How the agent behaves. */
+  agent?: Agent;
+  /** The agent also leaves a commit that isn't on the attempt's branch. */
   strayCommit?: boolean;
   globalAllow?: string[];
   /** Subcommands that fail, such as "create" or "policy allow". */
@@ -85,13 +88,20 @@ switch (subcommand) {
   case "policy allow":
     break;
   case "exec": {
-    const [, name = "", program = "", ...rest] = args;
+    // Only with `-i` does the program in the sandbox get our input.
+    const interactive = second === "-i";
+    const [name = "", program = "", ...rest] = args.slice(interactive ? 2 : 1);
     if (!existsSync(sandbox(name))) fail(125, `error: sandbox '${name}' not found`);
     const deadline = Date.now() + 40_000;
     while (scenario.waitFor !== undefined && !existsSync(scenario.waitFor) && Date.now() < deadline) await setTimeout(20);
-    process.exitCode = spawnSync(program, rest, { cwd: sandbox(name), stdio: "inherit" }).status ?? 1;
-    if (scenario.strayCommit && program === "sh" && rest.join(" ").includes("git add")) {
-      const here = (...command: string[]) => git("-C", sandbox(name), "-c", "user.name=A", "-c", "user.email=a@b", ...command);
+    const claude = program === "claude";
+    const [real, realArgs] = claude
+      ? [process.execPath, [join(import.meta.dirname, "claude.ts"), ...rest]]
+      : [program, rest];
+    const stdio = [interactive ? "inherit" : "ignore", "inherit", "inherit"] as const;
+    process.exitCode = spawnSync(real, realArgs, { cwd: sandbox(name), stdio: [...stdio] }).status ?? 1;
+    if (scenario.strayCommit && claude) {
+      const here = (...command: string[]) => git("-C", sandbox(name), ...command);
       here("checkout", "--quiet", "-b", "elsewhere");
       here("commit", "--quiet", "--allow-empty", "--message", "stray");
     }

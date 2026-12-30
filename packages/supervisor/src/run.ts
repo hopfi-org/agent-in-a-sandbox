@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { runAttempt } from "./attempt.ts";
-import { configFileName, parseConfig } from "./config.ts";
+import { configFileName, parseConfig, type Overrides } from "./config.ts";
 import { EventLog } from "./event-log.ts";
 import { git } from "./git.ts";
 import { githubTracker } from "./github.ts";
@@ -14,7 +14,7 @@ import { findSetupProblem } from "./setup.ts";
 import { acceptTicket } from "./ticket.ts";
 
 /** Takes one ticket through a run, reports its outcome and returns the exit code. */
-export async function run(ticket: number, checkout: string): Promise<number> {
+export async function run(ticket: number, checkout: string, overrides: Overrides): Promise<number> {
   const home = resolve(process.env["AUTOPILOT_HOME"] ?? join(homedir(), ".autopilot"));
   let log: EventLog | undefined;
   let outcome: Outcome;
@@ -22,8 +22,8 @@ export async function run(ticket: number, checkout: string): Promise<number> {
     const started = new Date().toISOString().replaceAll(":", "-");
     const name = `${started}-ticket-${String(ticket)}-${randomBytes(2).toString("hex")}.jsonl`;
     log = new EventLog(join(home, "logs", name));
-    log.record("run.started", { ticket, checkout });
-    outcome = await perform(ticket, checkout, home, log);
+    log.record("run.started", { ticket, checkout, overrides });
+    outcome = await perform(ticket, checkout, overrides, home, log);
   } catch (error) {
     outcome = { kind: "stopped early", message: (error as Error).message };
   }
@@ -39,7 +39,13 @@ export async function run(ticket: number, checkout: string): Promise<number> {
   return exitCodes[outcome.kind];
 }
 
-async function perform(number: number, checkout: string, home: string, log: EventLog): Promise<Outcome> {
+async function perform(
+  number: number,
+  checkout: string,
+  overrides: Overrides,
+  home: string,
+  log: EventLog,
+): Promise<Outcome> {
   const release = acquireLock(join(home, "run.lock"));
   if (!release) return { kind: "stopped early", message: "Another run is active." };
   try {
@@ -55,7 +61,7 @@ async function perform(number: number, checkout: string, home: string, log: Even
 
     const { path: clone, base } = await updateOwnClone(home, origin);
     log.record("clone.updated", { clone, base });
-    const config = parseConfig(await git(clone, "show", `${base}:${configFileName}`));
+    const config = parseConfig(await git(clone, "show", `${base}:${configFileName}`), overrides);
     return await runAttempt({ ticket: acceptance.ticket, clone, config, sbx, log });
   } finally {
     release();

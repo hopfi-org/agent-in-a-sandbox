@@ -1,5 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
+import { runAgent, type AgentResult } from "./agent.ts";
+import { claudeRunner } from "./claude.ts";
 import type { Config } from "./config.ts";
 import type { EventLog } from "./event-log.ts";
 import { git } from "./git.ts";
@@ -8,14 +10,6 @@ import type { Sbx } from "./sbx.ts";
 import type { Ticket } from "./ticket.ts";
 
 const kit = join(import.meta.dirname, "../../../sandbox/kit");
-/** The hosts the runner needs to reach its model. */
-const runnerHosts = ["api.anthropic.com:443"];
-
-/** Stands in for the agent: it shows that Node is there and makes one commit. */
-const placeholder = (ticket: number) =>
-  `node --version > autopilot-placeholder.txt && git add autopilot-placeholder.txt && ` +
-  `git -c user.name=Autopilot -c user.email=autopilot@localhost commit --quiet -m "Placeholder for ticket #${String(ticket)}"`;
-
 /** Lists the commits in the sandbox that are neither on the branch nor from the host. */
 const unfetched = (branch: string) =>
   `git rev-list HEAD --branches --glob=refs/stash --not --remotes refs/heads/${branch}`;
@@ -53,19 +47,22 @@ export async function runAttempt({ ticket, clone, config, sbx, log }: AttemptInp
   log.record("sandbox.created", { sandbox });
   log.record("attempt.started", { branch, ticket });
 
+  const runner = claudeRunner(sbx, log);
   let mayHoldWork = false;
-  let commandExitCode: number | null;
+  let result: AgentResult;
   try {
-    const hosts = [...new Set([...runnerHosts, ...config.allowedHosts])];
+    const hosts = [...new Set([...runner.hosts, ...config.allowedHosts])];
     await sbx.callOrThrow(["policy", "allow", "network", hosts.join(","), "--sandbox", sandbox]);
     log.record("hosts.allowed", { hosts });
     await sbx.callOrThrow(["exec", sandbox, "git", "checkout", "--quiet", "-b", branch]);
 
-    mayHoldWork = true;
-    const command = await sbx.call(["exec", sandbox, "sh", "-c", placeholder(ticket.number)]);
-    commandExitCode = command.exitCode;
-    log.record("command.finished", { exitCode: command.exitCode, stdout: command.stdout, stderr: command.stderr });
+    // The sandbox has no identity of its own to commit with.
+    for (const [setting, value] of [["user.name", "Autopilot"], ["user.email", "autopilot@localhost"]] as const) {
+      await sbx.callOrThrow(["exec", sandbox, "git", "config", setting, value]);
+    }
 
+    mayHoldWork = true;
+    result = await runAgent(runner, sandbox, ticket, config);
     await git(clone, "fetch", "--quiet", "--no-tags", `sandbox-${sandbox}`, `refs/heads/${branch}:refs/heads/${branch}`);
     log.record("commits.fetched", { branch });
     // Work can also sit on another branch, a detached HEAD or a stash.
@@ -85,10 +82,13 @@ export async function runAttempt({ ticket, clone, config, sbx, log }: AttemptInp
   }
 
   const left = (await remove(sbx, log, sandbox)) ? "" : ` The sandbox ${sandbox} could not be deleted.`;
-  if (commandExitCode !== 0) {
-    return { kind: "failure", message: `The command exited with ${String(commandExitCode)}.${left}` };
+  if (result.kind === "failed") return { kind: "failure", message: `${result.reason}${left}` };
+  const work = `Branch ${branch} is in ${clone}.${left}`;
+  // Until the question can be posted on the ticket, it is only printed.
+  if (result.kind === "question") {
+    return { kind: "stopped early", message: `The agent has a question: ${result.question}\n${work}` };
   }
-  return { kind: "work fetched", message: `Branch ${branch} is in ${clone}.${left}` };
+  return { kind: "work fetched", message: work };
 }
 
 async function remove(sbx: Sbx, log: EventLog, sandbox: string): Promise<boolean> {

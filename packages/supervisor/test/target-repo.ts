@@ -1,6 +1,7 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { Call } from "./stand-ins/claude.ts";
 import type { GitHub } from "./stand-ins/gh.ts";
 import type { Scenario } from "./stand-ins/sbx.ts";
 import { cli, emptyDirectory } from "./autopilot.ts";
@@ -93,6 +94,8 @@ export function targetRepo(
     start(args: string[] = ["run", "3"]) {
       return spawn(process.execPath, [cli, ...args], { cwd: checkout, env, stdio: "ignore" });
     },
+    /** Every start of the agent so far: its arguments and what it was told. */
+    agentCalls: () => lines(join(standIn, "claude-calls.jsonl")).map((line) => JSON.parse(line) as Call),
     ghCalls: () => lines(join(gitHubStandIn, "calls.jsonl")).map((line) => JSON.parse(line) as string[]),
     /** Every `sbx` call so far, as its list of arguments. */
     sbxCalls: () => lines(join(standIn, "calls.jsonl")).map((line) => JSON.parse(line) as string[]),

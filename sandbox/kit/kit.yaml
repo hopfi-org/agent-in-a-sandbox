@@ -1,12 +1,14 @@
 # syntax=docker/sandbox-kit:3
-# Adds what Autopilot needs to the standard Claude sandbox: Node, which it lacks.
+# Adds what Autopilot needs to the standard Claude sandbox: Node, which it lacks,
+# and the agent's system prompt and skills, as plain files.
 schemaVersion: "3"
 kind: mixin
 displayName: Autopilot
-description: Node.js for Autopilot's sandboxes
+description: Node.js, system prompt and skills for Autopilot's sandboxes
 
 build: |
   FROM node:24.24.0-trixie-slim AS node
 
   FROM scratch
   COPY --from=node /usr/local/ /usr/local/
+  COPY files/ /usr/local/share/autopilot/

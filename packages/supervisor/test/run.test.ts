@@ -5,7 +5,7 @@ import { expect, test, vi } from "vitest";
 import { emptyDirectory } from "./autopilot.ts";
 import { git, targetRepo } from "./target-repo.ts";
 
-test("brings the placeholder's commit to the host on its own branch and deletes the sandbox", () => {
+test("brings the agent's commits to the host on the attempt's branch and deletes the sandbox", () => {
   const repo = targetRepo();
 
   const run = repo.run();
@@ -14,8 +14,9 @@ test("brings the placeholder's commit to the host on its own branch and deletes 
   expect(run.stdout).toContain("Work fetched");
   expect(run.stdout).toContain("autopilot/ticket-3-attempt-1");
   const clone = repo.ownClone();
-  expect(git(clone, "log", "--format=%s", "main..autopilot/ticket-3-attempt-1")).toBe("Placeholder for ticket #3");
-  expect(git(clone, "show", "autopilot/ticket-3-attempt-1:autopilot-placeholder.txt")).toMatch(/^v\d+\./);
+  expect(git(clone, "log", "--format=%s", "main..autopilot/ticket-3-attempt-1")).toBe("Do the ticket");
+  // The agent committed what it was told, so the ticket's text reached the work.
+  expect(git(clone, "show", "autopilot/ticket-3-attempt-1:work.txt")).toContain("A thing.");
   expect(repo.sandboxes()).toEqual([]);
 });
 
@@ -52,7 +53,7 @@ test("starts every run from the current tip of main, with its own branch", () =>
 
   expect(run.exitCode).toBe(0);
   expect(git(repo.ownClone(), "log", "--format=%s", "autopilot/ticket-3-attempt-2")).toBe(
-    "Placeholder for ticket #3\nlater\nfirst",
+    "Do the ticket\nlater\nfirst",
   );
 });
 
@@ -137,21 +138,6 @@ test("still reports the fetched work when the sandbox can't be deleted", () => {
 
   expect(run.exitCode).toBe(0);
   expect(run.stdout).toContain("could not be deleted");
-});
-
-test("reports a failure when the command in the sandbox fails", () => {
-  // Git refuses to add an ignored file, so the placeholder fails.
-  const repo = targetRepo();
-  writeFileSync(join(repo.checkout, ".gitignore"), "autopilot-placeholder.txt\n");
-  git(repo.checkout, "add", ".gitignore");
-  git(repo.checkout, "commit", "--quiet", "--message", "ignore");
-  git(repo.checkout, "push", "--quiet", "origin", "main");
-
-  const run = repo.run();
-
-  expect(run.exitCode).toBe(11);
-  expect(run.stdout).toContain("Failure: The command exited with 1");
-  expect(repo.sandboxes()).toEqual([]);
 });
 
 test("stops early when the configuration on main is invalid", () => {
@@ -265,7 +251,7 @@ test("logs each step of the run and its outcome, outside the target repo", () =>
   const run = repo.run();
 
   const [events = []] = repo.logs();
-  expect(events.map((event) => event["type"]).filter((type) => type !== "sbx" && type !== "gh")).toEqual([
+  expect(events.map((event) => event["type"]).filter((type) => !["sbx", "gh", "agent.event", "agent.command", "agent.usage", "agent.quota"].includes(String(type)))).toEqual([
     "run.started",
     "setup.checked",
     "ticket.accepted",
@@ -273,7 +259,10 @@ test("logs each step of the run and its outcome, outside the target repo", () =>
     "sandbox.created",
     "attempt.started",
     "hosts.allowed",
-    "command.finished",
+    "agent.started",
+    "agent.finished",
+    "agent.started",
+    "agent.finished",
     "commits.fetched",
     "sandbox.deleted",
     "run.outcome",
