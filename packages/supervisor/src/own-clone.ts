@@ -10,6 +10,10 @@ import { git } from "./git.ts";
 export async function updateOwnClone(home: string, checkout: string): Promise<{ path: string; base: string }> {
   const top = await git(checkout, "rev-parse", "--show-toplevel");
   const origin = await git(top, "remote", "get-url", "origin");
+  // The clone keeps its URL, and every sandbox can read the clone's configuration.
+  if (/^https?:\/\/[^/]*@/i.test(origin)) {
+    throw new Error("The URL of `origin` contains a credential. Remove it and let Git's credential helper supply it.");
+  }
   const url = origin.includes(":") ? origin : resolve(top, origin);
   const name = `${basename(url, ".git")}-${createHash("sha256").update(url).digest("hex").slice(0, 8)}`;
   const path = join(home, "clones", name);

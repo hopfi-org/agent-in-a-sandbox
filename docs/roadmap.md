@@ -53,6 +53,7 @@ Each target repo has an `autopilot.config.json`. The user can override the model
 | Implementation model | Writes the code and tests | Sonnet |
 | Gate | The one script that must succeed | None, required |
 | Protected paths | What an attempt may not change | None |
+| Allowed hosts | Hosts a sandbox may reach besides those the runner needs | None |
 | Merge policy | `human` or `auto` | `human` |
 | Time limit | Longest an attempt may take | 60 minutes |
 | Attempt limit | Failed attempts before a human is asked | 2 |

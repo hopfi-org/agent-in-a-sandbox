@@ -1,42 +1,35 @@
-import { linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
-import { execute } from "./process.ts";
-
-interface Holder {
-  pid: number;
-  /** When that process started, so that a reused process ID isn't taken for it. */
-  started: string;
-}
-
-async function startTime(pid: number): Promise<string> {
-  return (await execute("ps", ["-o", "lstart=", "-p", String(pid)])).stdout.trim();
-}
+import { DatabaseSync } from "node:sqlite";
 
 /**
- * Takes the lock, or returns null if a live process holds it. The lock of a
- * process that has gone is taken over.
+ * Takes the lock, or returns null if a live process holds it. It is a lock on a
+ * SQLite file, which the operating system drops when its holder dies, however it
+ * dies, so there is never a stale lock to judge.
  */
-export async function acquireLock(path: string): Promise<(() => void) | null> {
+export function acquireLock(path: string): (() => void) | null {
   mkdirSync(dirname(path), { recursive: true });
-  // Written aside and then linked, so that the lock never exists without its holder.
-  const draft = `${path}.${String(process.pid)}`;
-  writeFileSync(draft, JSON.stringify({ pid: process.pid, started: await startTime(process.pid) }));
   try {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        linkSync(draft, path);
-        return () => {
-          rmSync(path, { force: true });
-        };
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      }
-      const holder = JSON.parse(readFileSync(path, "utf8")) as Holder;
-      if (holder.started !== "" && (await startTime(holder.pid)) === holder.started) return null;
-      rmSync(path, { force: true });
-    }
-    return null;
-  } finally {
-    rmSync(draft, { force: true });
+    return lock(path);
+  } catch (error) {
+    if (isBusy(error)) return null;
+    // Anything else means the file isn't a database, so nobody can be holding it.
+    rmSync(path, { force: true });
+    return lock(path);
   }
 }
+
+function lock(path: string): () => void {
+  const database = new DatabaseSync(path);
+  try {
+    database.exec("BEGIN EXCLUSIVE");
+  } catch (error) {
+    database.close();
+    throw error;
+  }
+  return () => {
+    database.close();
+  };
+}
+
+const isBusy = (error: unknown) => (error as { errcode?: number }).errcode === 5;

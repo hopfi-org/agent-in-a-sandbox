@@ -16,7 +16,7 @@ export class Sbx {
   }
 
   /** Like `call`, but a failure throws with what `sbx` said. */
-  async expect(args: string[], options: { cwd?: string } = {}): Promise<string> {
+  async callOrThrow(args: string[], options: { cwd?: string } = {}): Promise<string> {
     const run = await this.call(args, options);
     if (run.exitCode !== 0) throw new Error(`sbx ${args.join(" ")} failed: ${run.stderr.trim()}`);
     return run.stdout;

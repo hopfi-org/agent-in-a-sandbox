@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 import { emptyDirectory } from "./autopilot.ts";
@@ -89,6 +89,8 @@ test.each([
   ["sbx is not signed in", { scenario: { signedIn: false } }, "Run `sbx login`"],
   ["no Claude login is stored", { scenario: { claudeSecret: null } }, "No Claude subscription login"],
   ["only an API key is stored", { scenario: { claudeSecret: "sk-ant-***" } }, "No Claude subscription login"],
+  ["sbx stores a GitHub secret", { scenario: { githubSecret: true } }, "sbx secret rm github"],
+  ["sbx can't list its secrets", { scenario: { fail: ["secret ls"] } }, "stand-in: secret ls failed"],
   ["the base policy allows hosts", { scenario: { globalAllow: ["example.com:443"] } }, "must block everything"],
 ])("stops before creating a sandbox when %s", (_case, options, reason) => {
   const repo = targetRepo(options);
@@ -171,7 +173,8 @@ test("refuses a second run while one is active", async () => {
     expect(repo.sandboxes()).toHaveLength(1);
   }, 20_000);
 
-  const second = repo.run();
+  // A different time zone and language must not make the lock look stale.
+  const second = repo.run(["run", "3"], { TZ: "Asia/Tokyo", LC_ALL: "de_DE.UTF-8" });
   writeFileSync(release, "");
 
   expect(second.exitCode).toBe(12);
@@ -196,6 +199,55 @@ test("runs again after a run that crashed", async () => {
   const run = repo.run();
 
   expect(run.exitCode, run.stdout).toBe(0);
+});
+
+test("keeps the sandbox when it holds commits that aren't on the attempt's branch", () => {
+  const repo = targetRepo({ scenario: { strayCommit: true } });
+
+  const run = repo.run();
+
+  expect(run.exitCode, run.stdout).toBe(12);
+  const [kept] = repo.sandboxes();
+  expect(run.stdout).toContain(`The sandbox ${String(kept)} is kept`);
+});
+
+test("gives the attempt after a kept sandbox its own branch name", () => {
+  const repo = targetRepo({ scenario: { breakRemote: true } });
+  repo.run();
+  repo.scenario({});
+
+  const run = repo.run();
+
+  expect(run.stdout).toContain("autopilot/ticket-3-attempt-2");
+});
+
+test("isn't blocked by a lock file that holds nothing", () => {
+  const repo = targetRepo();
+  mkdirSync(repo.home, { recursive: true });
+  writeFileSync(join(repo.home, "run.lock"), "");
+
+  expect(repo.run().exitCode).toBe(0);
+});
+
+test("refuses an origin URL with a credential in it, without repeating the credential", () => {
+  const repo = targetRepo();
+  git(repo.checkout, "remote", "set-url", "origin", "https://someone:hunter2@example.invalid/repo.git");
+
+  const run = repo.run();
+
+  expect(run.exitCode).toBe(12);
+  expect(run.stdout).toContain("contains a credential");
+  expect(run.stdout + JSON.stringify(repo.logs())).not.toContain("hunter2");
+});
+
+test("still ends with an outcome when the event log can't be written", () => {
+  const repo = targetRepo();
+  writeFileSync(repo.home, "a file where the folder should be");
+
+  const run = repo.run();
+
+  expect(run.exitCode).toBe(12);
+  expect(run.stdout).toContain("Stopped early");
 });
 
 test("logs each step of the run and its outcome, outside the target repo", () => {

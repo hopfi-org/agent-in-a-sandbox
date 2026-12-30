@@ -12,6 +12,10 @@ import { setTimeout } from "node:timers/promises";
 export interface Scenario {
   signedIn?: boolean;
   claudeSecret?: string | null;
+  /** A GitHub secret is stored too. */
+  githubSecret?: boolean;
+  /** The command also leaves a commit that isn't on the attempt's branch. */
+  strayCommit?: boolean;
   globalAllow?: string[];
   /** Subcommands that fail, such as "create" or "policy allow". */
   fail?: string[];
@@ -48,7 +52,13 @@ switch (subcommand) {
     break;
   case "secret ls": {
     const secret = scenario.claudeSecret === undefined ? "(oauth configured)" : scenario.claudeSecret;
-    print({ secrets: secret === null ? [] : [{ scope: "global", type: "service", name: "anthropic", secret }] });
+    const service = { scope: "global", type: "service" };
+    print({
+      secrets: [
+        ...(secret === null ? [] : [{ ...service, name: "anthropic", secret }]),
+        ...(scenario.githubSecret ? [{ ...service, name: "github", secret: "ghp_***" }] : []),
+      ],
+    });
     break;
   }
   case "policy ls": {
@@ -75,8 +85,14 @@ switch (subcommand) {
   case "exec": {
     const [, name = "", program = "", ...rest] = args;
     if (!existsSync(sandbox(name))) fail(125, `error: sandbox '${name}' not found`);
-    while (scenario.waitFor !== undefined && !existsSync(scenario.waitFor)) await setTimeout(20);
+    const deadline = Date.now() + 40_000;
+    while (scenario.waitFor !== undefined && !existsSync(scenario.waitFor) && Date.now() < deadline) await setTimeout(20);
     process.exitCode = spawnSync(program, rest, { cwd: sandbox(name), stdio: "inherit" }).status ?? 1;
+    if (scenario.strayCommit && program === "sh" && rest.join(" ").includes("git add")) {
+      const here = (...command: string[]) => git("-C", sandbox(name), "-c", "user.name=A", "-c", "user.email=a@b", ...command);
+      here("checkout", "--quiet", "-b", "elsewhere");
+      here("commit", "--quiet", "--allow-empty", "--message", "stray");
+    }
     break;
   }
   case "rm": {
