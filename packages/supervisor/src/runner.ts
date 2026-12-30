@@ -16,7 +16,5 @@ export type StepResult =
 export interface Runner {
   /** The hosts the program needs to reach its model. */
   hosts: string[];
-  /** Where the sandbox kit puts the agent's files. */
-  files: string;
   run(step: Step): Promise<StepResult>;
 }

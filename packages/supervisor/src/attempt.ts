@@ -1,15 +1,14 @@
 import { randomBytes } from "node:crypto";
-import { join } from "node:path";
 import { runAgent, type AgentResult } from "./agent.ts";
 import { claudeRunner } from "./claude.ts";
 import type { Config } from "./config.ts";
 import type { EventLog } from "./event-log.ts";
 import { git } from "./git.ts";
+import { kit } from "./kit.ts";
 import type { Outcome } from "./outcome.ts";
 import type { Sbx } from "./sbx.ts";
 import type { Ticket } from "./ticket.ts";
 
-const kit = join(import.meta.dirname, "../../../sandbox/kit");
 /** Lists the commits in the sandbox that are neither on the branch nor from the host. */
 const unfetched = (branch: string) =>
   `git rev-list HEAD --branches --glob=refs/stash --not --remotes refs/heads/${branch}`;
@@ -82,8 +81,8 @@ export async function runAttempt({ ticket, clone, config, sbx, log }: AttemptInp
   }
 
   const left = (await remove(sbx, log, sandbox)) ? "" : ` The sandbox ${sandbox} could not be deleted.`;
-  if (result.kind === "failed") return { kind: "failure", message: `${result.reason}${left}` };
   const work = `Branch ${branch} is in ${clone}.${left}`;
+  if (result.kind === "failed") return { kind: "failure", message: `${result.reason}\n${work}` };
   // Until the question can be posted on the ticket, it is only printed.
   if (result.kind === "question") {
     return { kind: "stopped early", message: `The agent has a question: ${result.question}\n${work}` };

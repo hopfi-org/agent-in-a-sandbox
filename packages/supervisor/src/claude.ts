@@ -1,13 +1,12 @@
 import type { EventLog } from "./event-log.ts";
+import { agentFiles } from "./kit.ts";
 import type { Runner, Step, StepResult } from "./runner.ts";
 import type { Sbx } from "./sbx.ts";
-
-const files = "/usr/local/share/autopilot";
 
 /** What the agent may do and how it is set up, the same for every step. */
 const options = [
   ["--tools", "Bash"],
-  ["--system-prompt-file", `${files}/system-prompt.md`],
+  ["--system-prompt-file", `${agentFiles}/system-prompt.md`],
   ["--strict-mcp-config"],
   ["--disable-slash-commands"],
   // The target repo's own settings must not change how the agent runs.
@@ -66,7 +65,7 @@ export function claudeRunner(sbx: Sbx, log: EventLog): Runner {
     return { ok: true, text: result.result ?? "", structured: result.structured_output };
   }
 
-  return { hosts: ["api.anthropic.com:443"], files, run };
+  return { hosts: ["api.anthropic.com:443"], run };
 }
 
 function parse(line: string): Event | null {

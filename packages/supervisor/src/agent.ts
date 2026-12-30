@@ -1,4 +1,5 @@
 import type { Config } from "./config.ts";
+import { agentFiles } from "./kit.ts";
 import type { Runner } from "./runner.ts";
 import type { Ticket } from "./ticket.ts";
 
@@ -29,7 +30,7 @@ export async function runAgent(runner: Runner, sandbox: string, ticket: Ticket, 
     name: "implementation",
     sandbox,
     model: config.implementationModel,
-    prompt: implementationPrompt(runner.files, ticket, planning.text),
+    prompt: implementationPrompt(ticket, planning.text),
     resultSchema,
   });
   if (!implementation.ok) return { kind: "failed", reason: `The implementation step failed. ${implementation.reason}` };
@@ -53,13 +54,13 @@ function ticketText({ number, body, comments }: Ticket): string {
 
 const planningPrompt = (ticket: Ticket) =>
   `Plan how to do the ticket below. Read what you need in the repository, but change nothing. ` +
-  `Answer with the plan alone: another agent will carry it out without having seen what you read. ` +
+  `Answer with the plan alone: it is carried out in a later step, which hasn't seen what you read. ` +
   `Its test seams are already agreed. If the ticket leaves something open that would change what is built, say so.
 
 ${ticketText(ticket)}`;
 
-const implementationPrompt = (files: string, ticket: Ticket, plan: string) =>
-  `Do the ticket below. First read ${files}/skills/implement/SKILL.md and follow it.
+const implementationPrompt = (ticket: Ticket, plan: string) =>
+  `Do the ticket below. First read ${agentFiles}/skills/implement/SKILL.md and follow it.
 
 ${ticketText(ticket)}
 

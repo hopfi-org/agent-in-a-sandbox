@@ -188,3 +188,11 @@ test("logs the agent's events, commands, token use and quota state for each step
   ]);
   expect(of("agent.quota")[0]).toMatchObject({ quota: { status: "allowed", resetsAt: 1798671000 } });
 });
+
+test("says where the commits are when the agent's result is invalid", () => {
+  const repo = targetRepo({ scenario: { agent: { result: null } } });
+
+  const run = repo.run();
+
+  expect(run.stdout).toContain(`Branch autopilot/ticket-3-attempt-1 is in ${repo.ownClone()}`);
+});
