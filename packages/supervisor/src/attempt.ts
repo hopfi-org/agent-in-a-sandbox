@@ -31,16 +31,35 @@ export interface PassedAttempt {
   report: string;
 }
 
-async function nextBranch(clone: string, ticket: number): Promise<{ number: number; branch: string }> {
+/** An attempt that ended with a question. */
+export interface AskingAttempt {
+  kind: "asking";
+  question: string;
+  branch: string;
+  /** Where the work is, and what couldn't be cleaned up. */
+  report: string;
+}
+
+/** The number and branch of the next attempt, and the latest work of the ones before it, if any. */
+async function nextAttempt(clone: string, ticket: number, base: string) {
   const prefix = branchPrefix(ticket);
   // Branches on GitHub count too: the clone may be newer than they are.
-  const [here, onGitHub] = await Promise.all([
-    git(clone, "for-each-ref", "--format=%(refname:lstrip=2)", `refs/heads/${prefix}*`),
-    git(clone, "for-each-ref", "--format=%(refname:lstrip=3)", `refs/remotes/origin/${prefix}*`),
-  ]);
-  const numbers = [...here.split("\n"), ...onGitHub.split("\n")].map(attemptNumber);
-  const number = Math.max(0, ...numbers) + 1;
-  return { number, branch: `${prefix}${String(number)}` };
+  async function branches(...options: string[]) {
+    const [here, onGitHub] = await Promise.all([
+      git(clone, "for-each-ref", ...options, "--format=%(refname:lstrip=2) %(objectname)", `refs/heads/${prefix}*`),
+      git(clone, "for-each-ref", ...options, "--format=%(refname:lstrip=3) %(objectname)", `refs/remotes/origin/${prefix}*`),
+    ]);
+    return [...here.split("\n"), ...onGitHub.split("\n")]
+      .map((line) => line.split(" "))
+      .map(([branch = "", commit = ""]) => ({ branch, commit, number: attemptNumber(branch) }))
+      .filter((attempt) => attempt.number > 0)
+      .sort((a, b) => a.number - b.number);
+  }
+
+  const number = ((await branches()).at(-1)?.number ?? 0) + 1;
+  // A branch without commits of its own holds no work.
+  const earlier = (await branches(`--no-merged=${base}`)).at(-1);
+  return { number, branch: `${prefix}${String(number)}`, earlier };
 }
 
 /**
@@ -53,13 +72,14 @@ export async function runAttempt({
   config,
   sbx,
   log,
-}: AttemptInput): Promise<PassedAttempt | Outcome> {
-  const { number, branch } = await nextBranch(clone, ticket.number);
+}: AttemptInput): Promise<PassedAttempt | AskingAttempt | Outcome> {
   const base = await git(clone, "rev-parse", "HEAD");
+  const { number, branch, earlier } = await nextAttempt(clone, ticket.number, base);
+  const reference = earlier && `earlier/${earlier.branch}`;
   const sandbox = sandboxName(`ticket-${String(ticket.number)}-${String(number)}`);
 
   await createSandbox(sbx, log, { name: sandbox, agent: "claude", clone });
-  log.record("attempt.started", { branch, ticket });
+  log.record("attempt.started", { branch, ticket, reference });
 
   const runner = claudeRunner(sbx, log);
   let mayHoldWork = false;
@@ -68,13 +88,19 @@ export async function runAttempt({
     await allowHosts(sbx, log, sandbox, [...runner.hosts, ...config.allowedHosts]);
     await sbx.callOrThrow(["exec", sandbox, "git", "checkout", "--quiet", "-b", branch]);
 
+    // As a remote's branch, it doesn't count as this attempt's work.
+    if (earlier) {
+      const ref = `refs/remotes/${String(reference)}`;
+      await sbx.callOrThrow(["exec", sandbox, "git", "update-ref", ref, earlier.commit]);
+    }
+
     // The sandbox has no identity of its own to commit with.
     for (const [setting, value] of [["user.name", "Autopilot"], ["user.email", "autopilot@localhost"]] as const) {
       await sbx.callOrThrow(["exec", sandbox, "git", "config", setting, value]);
     }
 
     mayHoldWork = true;
-    result = await runAgent(runner, sandbox, ticket, config);
+    result = await runAgent(runner, sandbox, { ticket, reference }, config);
     await git(clone, "fetch", "--quiet", "--no-tags", `sandbox-${sandbox}`, `refs/heads/${branch}:refs/heads/${branch}`);
     log.record("commits.fetched", { branch });
     // Work can also sit on another branch, a detached HEAD or a stash.
@@ -96,10 +122,7 @@ export async function runAttempt({
   const left = (await removeSandbox(sbx, log, sandbox)) ? "" : ` The sandbox ${sandbox} could not be deleted.`;
   const work = `Branch ${branch} is in ${clone}.${left}`;
   if (result.kind === "failed") return { kind: "failure", message: `${result.reason}\n${work}` };
-  // Until the question can be posted on the ticket, it is only printed.
-  if (result.kind === "question") {
-    return { kind: "stopped early", message: `The agent has a question: ${result.question}\n${work}` };
-  }
+  if (result.kind === "question") return { kind: "asking", question: result.question, branch, report: work };
 
   let verdict: Verdict;
   try {

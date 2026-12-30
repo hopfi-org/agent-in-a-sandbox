@@ -3,7 +3,7 @@ import { isTest, type Change } from "./changes.ts";
 import type { EventLog } from "./event-log.ts";
 import { git } from "./git.ts";
 import type { Outcome } from "./outcome.ts";
-import { findPullRequests } from "./ticket.ts";
+import { blockedLabel, findPullRequests } from "./ticket.ts";
 import type { PullRequestDraft, Tracker } from "./tracker.ts";
 import type { Verdict } from "./verdict.ts";
 
@@ -26,6 +26,8 @@ export async function openPullRequest({ tracker, ticket, clone, attempt, log }: 
     // An attempt takes long enough for someone else to have finished one.
     const [other] = await findPullRequests(tracker, ticket.number);
     if (other) throw new Error(`The ticket already has one: ${other.url}`);
+    // A ticket with a pull request no longer waits for a human's answer.
+    await tracker.removeLabel(ticket.number, blockedLabel);
     // Exactly the commit that was judged, and to this branch alone.
     await git(clone, "push", "--quiet", "origin", `${tip}:refs/heads/${branch}`);
     pushed = true;

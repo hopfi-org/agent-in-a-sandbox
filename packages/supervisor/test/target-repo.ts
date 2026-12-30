@@ -2,7 +2,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Call } from "./stand-ins/claude.ts";
-import type { GitHub, PullRequest } from "./stand-ins/gh.ts";
+import type { GitHub, Issue, PullRequest } from "./stand-ins/gh.ts";
 import type { Scenario } from "./stand-ins/sbx.ts";
 import { cli, emptyDirectory } from "./autopilot.ts";
 import { gitHubWith } from "./tickets.ts";
@@ -94,6 +94,12 @@ export function targetRepo(
   const gitHub = () => JSON.parse(readFileSync(gitHubFile, "utf8")) as GitHub;
   const pullRequests = (): PullRequest[] => gitHub().pullRequests ?? [];
 
+  function ticket(): Issue {
+    const issue = gitHub().issues[3];
+    if (!issue) throw new Error("GitHub has no ticket #3.");
+    return issue;
+  }
+
   const lines = (path: string) => (existsSync(path) ? readFileSync(path, "utf8").trim().split("\n") : []);
   const ownClone = () => {
     const clones = join(home, "clones");
@@ -129,6 +135,16 @@ export function targetRepo(
     closePullRequests() {
       const closed = pullRequests().map((pull) => ({ ...pull, open: false }));
       writeFileSync(gitHubFile, JSON.stringify({ ...gitHub(), pullRequests: closed }));
+    },
+    /** Ticket #3 as it is on GitHub. */
+    ticket,
+    /** What people do to ticket #3. */
+    changeTicket(changes: Partial<Issue>) {
+      writeFileSync(gitHubFile, JSON.stringify({ ...gitHub(), issues: { 3: { ...ticket(), ...changes } } }));
+    },
+    /** From now on GitHub refuses to change labels. */
+    lockLabels() {
+      writeFileSync(gitHubFile, JSON.stringify({ ...gitHub(), labelsLocked: true }));
     },
     /** Every branch on GitHub and the commit it is at. */
     remoteBranches: () =>

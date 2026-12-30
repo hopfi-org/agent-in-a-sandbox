@@ -1,7 +1,10 @@
 import type { EventLog } from "./event-log.ts";
 import type { Login, OpenPullRequest, TrackedText, Tracker } from "./tracker.ts";
 
-const readyLabel = "ready-for-agent";
+/** An attempt may start. */
+export const readyLabel = "ready-for-agent";
+/** An attempt stopped and needs a human. */
+export const blockedLabel = "blocked-needs-human";
 const pathsHeading = "Allowed protected paths";
 const headings = ["What to build", "Acceptance criteria", "Test seams", "Invariants", pathsHeading];
 

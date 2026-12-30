@@ -8,6 +8,11 @@ export interface Tracker {
   listOpenPullRequests(): Promise<OpenPullRequest[]>;
   /** Opens a draft pull request from a pushed branch against `main` and returns its URL. */
   openDraftPullRequest(draft: PullRequestDraft): Promise<string>;
+  /** Comments on a ticket and returns the comment's URL. */
+  comment(ticket: number, body: string): Promise<string>;
+  addLabel(ticket: number, label: string): Promise<void>;
+  /** Removing a label that the ticket doesn't have is fine. */
+  removeLabel(ticket: number, label: string): Promise<void>;
 }
 
 export interface OpenPullRequest {

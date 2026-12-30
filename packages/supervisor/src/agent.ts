@@ -10,18 +10,25 @@ const resultSchema = {
   additionalProperties: false,
 };
 
+/** What an agent is given to work on. */
+export interface Assignment {
+  ticket: Ticket;
+  /** The branch in the sandbox that holds an earlier attempt's work, if there is any. */
+  reference: string | undefined;
+}
+
 export type AgentResult =
   | { kind: "finished" }
   | { kind: "question"; question: string }
   | { kind: "failed"; reason: string };
 
 /** Has an agent plan the ticket and then carry the plan out, both in one sandbox. */
-export async function runAgent(runner: Runner, sandbox: string, ticket: Ticket, config: Config): Promise<AgentResult> {
+export async function runAgent(runner: Runner, sandbox: string, work: Assignment, config: Config): Promise<AgentResult> {
   const planning = await runner.run({
     name: "planning",
     sandbox,
     model: config.planningModel,
-    prompt: planningPrompt(ticket),
+    prompt: planningPrompt(work),
   });
   if (!planning.ok) return { kind: "failed", reason: `The planning step failed. ${planning.reason}` };
   if (planning.text.trim() === "") return { kind: "failed", reason: "The planning step returned no plan." };
@@ -30,7 +37,7 @@ export async function runAgent(runner: Runner, sandbox: string, ticket: Ticket, 
     name: "implementation",
     sandbox,
     model: config.implementationModel,
-    prompt: implementationPrompt(ticket, planning.text),
+    prompt: implementationPrompt(work, planning.text),
     resultSchema,
   });
   if (!implementation.ok) return { kind: "failed", reason: `The implementation step failed. ${implementation.reason}` };
@@ -47,22 +54,31 @@ function readResult(result: unknown): AgentResult {
   return { kind: "failed", reason: `The agent returned an invalid result: ${got}.` };
 }
 
-function ticketText({ number, body, comments }: Ticket): string {
+function assignmentText({ ticket: { number, body, comments }, reference }: Assignment): string {
   const said = comments.map((comment) => `### ${comment.author} wrote\n\n${comment.body}`);
-  return [`# Ticket #${String(number)}`, body, ...(said.length > 0 ? ["## Comments", ...said] : [])].join("\n\n");
+  const parts = [`# Ticket #${String(number)}`, body, ...(said.length > 0 ? ["## Comments", ...said] : [])];
+  if (reference !== undefined) {
+    parts.push(
+      "# Earlier work",
+      `An earlier attempt at this ticket left its work on the branch \`${reference}\`. ` +
+        `It was never accepted, and your branch starts without it. Look at it with \`git log\` and \`git diff\` ` +
+        `and take over what is right, but don't merge it. Where a later comment disagrees with it, the comment counts.`,
+    );
+  }
+  return parts.join("\n\n");
 }
 
-const planningPrompt = (ticket: Ticket) =>
+const planningPrompt = (work: Assignment) =>
   `Plan how to do the ticket below. Read what you need in the repository, but change nothing. ` +
   `Answer with the plan alone: it is carried out in a later step, which hasn't seen what you read. ` +
   `Its test seams are already agreed. If the ticket leaves something open that would change what is built, say so.
 
-${ticketText(ticket)}`;
+${assignmentText(work)}`;
 
-const implementationPrompt = (ticket: Ticket, plan: string) =>
+const implementationPrompt = (work: Assignment, plan: string) =>
   `Do the ticket below. First read ${agentFiles}/skills/implement/SKILL.md and follow it.
 
-${ticketText(ticket)}
+${assignmentText(work)}
 
 # The plan
 
