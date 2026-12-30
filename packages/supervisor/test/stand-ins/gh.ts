@@ -49,8 +49,8 @@ export interface GitHub {
    * any more.
    */
   trouble?: "refused" | "answer lost" | "log broken";
-  /** Labels can't be changed. */
-  labelsLocked?: boolean;
+  /** Label changes that fail. */
+  labelsLocked?: ("POST" | "DELETE")[];
   /** Opened by someone else after the first look at the open ones. */
   openedMeanwhile?: PullRequest;
   /** Permission by login. Anyone else can only read, as on a public repo. */
@@ -81,6 +81,9 @@ function fail(message: string): never {
   console.error(message);
   process.exit(1);
 }
+
+/** Whoever is signed in to `gh`. */
+const me: Actor = { __typename: "User", login: "collaborator" };
 
 const save = (changes: Partial<GitHub>) => {
   writeFileSync(file, JSON.stringify({ ...github, ...changes }));
@@ -181,23 +184,21 @@ if (args[0] === "repo" && args[1] === "view") {
   const number = Number(args[2]);
   const issue = github.issues[number] ?? fail("GraphQL: Could not resolve to an issue or pull request");
   const body = readFileSync(0, "utf8");
-  // Whoever is signed in to `gh` is the author.
-  const comments = [...issue.comments, { author: { __typename: "User" as const, login: "collaborator" }, body }];
+  const comments = [...issue.comments, { author: me, body }];
   save({ issues: { ...github.issues, [number]: { ...issue, comments } } });
   afterwards();
   console.log(`https://${host}/owner/repo/issues/${String(number)}#issuecomment-${String(comments.length)}`);
 } else if (args[0] === "api" && labels) {
-  if (github.labelsLocked) fail("gh: stand-in locks labels (HTTP 403)");
+  if (github.labelsLocked?.some((method) => method === option("--method"))) fail("gh: stand-in locks labels (HTTP 403)");
   const number = Number(labels[1]);
   const issue = github.issues[number] ?? fail("gh: Not Found (HTTP 404)");
-  const actor = { __typename: "User" as const, login: "collaborator" };
   const change = (changes: Partial<Issue>) => {
     save({ issues: { ...github.issues, [number]: { ...issue, ...changes } } });
     print((changes.labels ?? []).map((name) => ({ name })));
   };
   const added = field("labels[]");
   if (option("--method") === "POST" && added !== undefined && labels[2] === undefined) {
-    change({ labels: [...new Set([...issue.labels, added])], labeled: [...issue.labeled, { label: added, actor }] });
+    change({ labels: [...new Set([...issue.labels, added])], labeled: [...issue.labeled, { label: added, actor: me }] });
   } else if (option("--method") === "DELETE" && labels[2] !== undefined) {
     if (!issue.labels.includes(labels[2])) fail("gh: Label does not exist (HTTP 404)");
     change({ labels: issue.labels.filter((name) => name !== labels[2]) });

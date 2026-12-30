@@ -9,9 +9,12 @@ import type { Sbx } from "./sbx.ts";
 import { attemptNumber, branchPrefix, type Ticket } from "./ticket.ts";
 import { reachVerdict, type Verdict } from "./verdict.ts";
 
-/** Lists the commits in the sandbox that are neither on the branch nor from the host. */
+/**
+ * Lists the commits in the sandbox that are neither on the branch nor from the
+ * host. Without a wildcard, Git would look for the stash in a folder of that name.
+ */
 const unfetched = (branch: string) =>
-  `git rev-list HEAD --branches --glob=refs/stash --not --remotes refs/heads/${branch}`;
+  `git rev-list HEAD --branches --glob='refs/stas[h]' --not --remotes refs/heads/${branch}`;
 
 export interface AttemptInput {
   ticket: Ticket;
@@ -21,45 +24,52 @@ export interface AttemptInput {
   log: EventLog;
 }
 
-/** An attempt whose verdict is a pass, and the commits it is about. */
-export interface PassedAttempt {
-  kind: "passed";
-  base: string;
+interface EndedAttempt {
   branch: string;
-  verdict: Verdict;
   /** Where the work is, and what couldn't be cleaned up. */
   report: string;
+}
+
+/** An attempt whose verdict is a pass, and the commits it is about. */
+export interface PassedAttempt extends EndedAttempt {
+  kind: "passed";
+  base: string;
+  verdict: Verdict;
 }
 
 /** An attempt that ended with a question. */
-export interface AskingAttempt {
+export interface AskingAttempt extends EndedAttempt {
   kind: "asking";
   question: string;
-  branch: string;
-  /** Where the work is, and what couldn't be cleaned up. */
-  report: string;
 }
 
-/** The number and branch of the next attempt, and the latest work of the ones before it, if any. */
-async function nextAttempt(clone: string, ticket: number, base: string) {
-  const prefix = branchPrefix(ticket);
-  // Branches on GitHub count too: the clone may be newer than they are.
-  async function branches(...options: string[]) {
-    const [here, onGitHub] = await Promise.all([
-      git(clone, "for-each-ref", ...options, "--format=%(refname:lstrip=2) %(objectname)", `refs/heads/${prefix}*`),
-      git(clone, "for-each-ref", ...options, "--format=%(refname:lstrip=3) %(objectname)", `refs/remotes/origin/${prefix}*`),
-    ]);
-    return [...here.split("\n"), ...onGitHub.split("\n")]
-      .map((line) => line.split(" "))
-      .map(([branch = "", commit = ""]) => ({ branch, commit, number: attemptNumber(branch) }))
-      .filter((attempt) => attempt.number > 0)
-      .sort((a, b) => a.number - b.number);
-  }
+/** The branches of a ticket's attempts, in the clone and on GitHub, by number. */
+async function attemptBranches(clone: string, ticket: number, ...options: string[]) {
+  const pattern = `${branchPrefix(ticket)}*`;
+  const list = async (place: string, depth: number) => {
+    const format = `--format=%(refname:lstrip=${String(depth)}) %(objectname)`;
+    const lines = (await git(clone, "for-each-ref", ...options, format, `${place}/${pattern}`)).split("\n");
+    return lines.map((line) => {
+      const [branch = "", commit = ""] = line.split(" ");
+      return { branch, commit, number: attemptNumber(branch), local: place === "refs/heads" };
+    });
+  };
+  // The clone may be newer than a branch on GitHub. Where both have it, ours comes last.
+  const found = [...(await list("refs/remotes/origin", 3)), ...(await list("refs/heads", 2))];
+  return found.filter(({ number }) => number > 0).sort((one, other) => one.number - other.number);
+}
 
-  const number = ((await branches()).at(-1)?.number ?? 0) + 1;
-  // A branch without commits of its own holds no work.
-  const earlier = (await branches(`--no-merged=${base}`)).at(-1);
-  return { number, branch: `${prefix}${String(number)}`, earlier };
+async function nextBranch(clone: string, ticket: number): Promise<{ number: number; branch: string }> {
+  const number = ((await attemptBranches(clone, ticket)).at(-1)?.number ?? 0) + 1;
+  return { number, branch: `${branchPrefix(ticket)}${String(number)}` };
+}
+
+/** The latest attempt so far that left commits which aren't on `main`. */
+async function findEarlierWork(clone: string, ticket: number, base: string) {
+  const earlier = (await attemptBranches(clone, ticket, `--no-merged=${base}`)).at(-1);
+  // A sandbox's clone is only sure to hold the branches that are the clone's own.
+  if (earlier?.local === false) await git(clone, "branch", "--no-track", earlier.branch, earlier.commit);
+  return earlier && { commit: earlier.commit, name: `earlier/${earlier.branch}` };
 }
 
 /**
@@ -74,24 +84,23 @@ export async function runAttempt({
   log,
 }: AttemptInput): Promise<PassedAttempt | AskingAttempt | Outcome> {
   const base = await git(clone, "rev-parse", "HEAD");
-  const { number, branch, earlier } = await nextAttempt(clone, ticket.number, base);
-  const reference = earlier && `earlier/${earlier.branch}`;
+  const { number, branch } = await nextBranch(clone, ticket.number);
+  const earlier = await findEarlierWork(clone, ticket.number, base);
   const sandbox = sandboxName(`ticket-${String(ticket.number)}-${String(number)}`);
 
   await createSandbox(sbx, log, { name: sandbox, agent: "claude", clone });
-  log.record("attempt.started", { branch, ticket, reference });
+  log.record("attempt.started", { branch, ticket, earlierBranch: earlier?.name });
 
   const runner = claudeRunner(sbx, log);
   let mayHoldWork = false;
-  let result: AgentResult;
+  let result: AgentResult | undefined;
   try {
     await allowHosts(sbx, log, sandbox, [...runner.hosts, ...config.allowedHosts]);
     await sbx.callOrThrow(["exec", sandbox, "git", "checkout", "--quiet", "-b", branch]);
 
     // As a remote's branch, it doesn't count as this attempt's work.
     if (earlier) {
-      const ref = `refs/remotes/${String(reference)}`;
-      await sbx.callOrThrow(["exec", sandbox, "git", "update-ref", ref, earlier.commit]);
+      await sbx.callOrThrow(["exec", sandbox, "git", "update-ref", `refs/remotes/${earlier.name}`, earlier.commit]);
     }
 
     // The sandbox has no identity of its own to commit with.
@@ -100,7 +109,7 @@ export async function runAttempt({
     }
 
     mayHoldWork = true;
-    result = await runAgent(runner, sandbox, { ticket, reference }, config);
+    result = await runAgent(runner, sandbox, { ticket, earlierBranch: earlier?.name }, config);
     await git(clone, "fetch", "--quiet", "--no-tags", `sandbox-${sandbox}`, `refs/heads/${branch}:refs/heads/${branch}`);
     log.record("commits.fetched", { branch });
     // Work can also sit on another branch, a detached HEAD or a stash.
@@ -116,7 +125,8 @@ export async function runAttempt({
       await git(clone, "branch", branch, base).catch(() => undefined);
     }
     const kept = mayHoldWork ? ` The sandbox ${sandbox} is kept, so that its work can be rescued.` : "";
-    return { kind: "stopped early", message: `${reason}${kept}` };
+    const question = result?.kind === "question" ? `\nThe agent has a question: ${result.question}` : "";
+    return { kind: "stopped early", message: `${reason}${kept}${question}` };
   }
 
   const left = (await removeSandbox(sbx, log, sandbox)) ? "" : ` The sandbox ${sandbox} could not be deleted.`;

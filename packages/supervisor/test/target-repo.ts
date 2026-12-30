@@ -94,6 +94,10 @@ export function targetRepo(
   const gitHub = () => JSON.parse(readFileSync(gitHubFile, "utf8")) as GitHub;
   const pullRequests = (): PullRequest[] => gitHub().pullRequests ?? [];
 
+  const changeGitHub = (changes: Partial<GitHub>) => {
+    writeFileSync(gitHubFile, JSON.stringify({ ...gitHub(), ...changes }));
+  };
+
   function ticket(): Issue {
     const issue = gitHub().issues[3];
     if (!issue) throw new Error("GitHub has no ticket #3.");
@@ -134,17 +138,17 @@ export function targetRepo(
     /** Closes every pull request, so that the ticket can be worked on again. */
     closePullRequests() {
       const closed = pullRequests().map((pull) => ({ ...pull, open: false }));
-      writeFileSync(gitHubFile, JSON.stringify({ ...gitHub(), pullRequests: closed }));
+      changeGitHub({ pullRequests: closed });
     },
     /** Ticket #3 as it is on GitHub. */
     ticket,
     /** What people do to ticket #3. */
     changeTicket(changes: Partial<Issue>) {
-      writeFileSync(gitHubFile, JSON.stringify({ ...gitHub(), issues: { 3: { ...ticket(), ...changes } } }));
+      changeGitHub({ issues: { 3: { ...ticket(), ...changes } } });
     },
     /** From now on GitHub refuses to change labels. */
     lockLabels() {
-      writeFileSync(gitHubFile, JSON.stringify({ ...gitHub(), labelsLocked: true }));
+      changeGitHub({ labelsLocked: ["POST", "DELETE"] });
     },
     /** Every branch on GitHub and the commit it is at. */
     remoteBranches: () =>

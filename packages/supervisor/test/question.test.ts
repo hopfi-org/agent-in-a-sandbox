@@ -131,12 +131,17 @@ test.each(["answer lost", "log broken"] as const)("reports a question that was p
   expect(repo.ticket().labels).toEqual(["blocked-needs-human"]);
 });
 
-test("says what to do by hand when the question is posted but the labels can't be changed", () => {
-  const { repo, exitCode, stdout } = asked("Which colour?", { github: { ...gitHubWith(), labelsLocked: true } });
+test.each([
+  ["neither label", ["POST", "DELETE"], ["ready-for-agent"]],
+  ["the new label", ["POST"], []],
+  ["the old label", ["DELETE"], ["ready-for-agent", "blocked-needs-human"]],
+] as const)("says what to do by hand when the question is posted but %s can't be changed", (_case, locked, labels) => {
+  const { repo, exitCode, stdout } = asked("Which colour?", { github: { ...gitHubWith(), labelsLocked: [...locked] } });
 
   expect(exitCode, stdout).toBe(10);
   expect(stdout).toContain("Replace ready-for-agent with blocked-needs-human by hand");
   expect(repo.ticket().comments).toHaveLength(1);
+  expect(repo.ticket().labels).toEqual(labels);
 });
 
 test("doesn't block a ticket that got a pull request during the attempt", () => {
@@ -157,9 +162,37 @@ test("doesn't block a ticket that got a pull request during the attempt", () => 
 });
 
 test("notifies nobody whom the agent's question names", () => {
-  const { repo } = asked("Should @someone or `@types/node` decide?");
+  const { repo } = asked("Should @someone, _@other_ or `@types/node` decide? A stray `\n\n@third and another `");
 
   const body = repo.ticket().comments[0]?.body ?? "";
-  expect(body).not.toContain("@someone");
-  expect(body).toContain("someone or `@types/node` decide?");
+  expect(body).not.toMatch(/@(someone|other|third)/);
+  expect(body).toContain("`@types/node` decide?");
+});
+
+test("still prints the question when the commits can't be fetched", () => {
+  const { repo, exitCode, stdout } = asked("Which colour?", {});
+  expect(exitCode, stdout).toBe(10);
+  relabel(repo);
+  repo.scenario({ agent: asks("Which size?"), breakRemote: true });
+
+  const run = repo.run();
+
+  expect(run.exitCode, run.stdout).toBe(12);
+  expect(run.stdout).toContain("Which size?");
+  expect(repo.sandboxes()).toHaveLength(1);
+});
+
+test("offers earlier work that is only on GitHub", () => {
+  const repo = targetRepo();
+  git(repo.checkout, "checkout", "--quiet", "-b", "autopilot/ticket-3-attempt-4");
+  git(repo.checkout, "commit", "--quiet", "--allow-empty", "--message", "from another computer");
+  git(repo.checkout, "push", "--quiet", "origin", "autopilot/ticket-3-attempt-4");
+  repo.scenario({ agent: { work: "git log -1 --format=%s earlier/autopilot/ticket-3-attempt-4 > seen.txt" } });
+
+  const run = repo.run();
+
+  expect(run.exitCode, run.stdout).toBe(0);
+  expect(git(repo.ownClone(), "show", "autopilot/ticket-3-attempt-5:seen.txt")).toBe("from another computer");
+  // A clone only surely holds the branches that are the clone's own.
+  expect(git(repo.ownClone(), "branch", "--list", "autopilot/ticket-3-attempt-4")).toContain("attempt-4");
 });

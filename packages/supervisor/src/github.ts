@@ -98,6 +98,7 @@ export async function githubTracker(url: string, log: EventLog): Promise<Tracker
   // Without this, `gh api` asks github.com, wherever the repo is.
   const { host } = new URL(repo.url);
   const api = ["api", "--hostname", host];
+  const inRepo = ["--repo", `${host}/${repo.nameWithOwner}`];
 
   async function readPage(number: number, cursor?: string): Promise<Issue | null> {
     const fields = ["-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${String(number)}`];
@@ -163,14 +164,14 @@ export async function githubTracker(url: string, log: EventLog): Promise<Tracker
   }
 
   async function openDraftPullRequest(draft: PullRequestDraft): Promise<string> {
-    const to = ["--repo", `${host}/${repo.nameWithOwner}`, "--base", "main", "--head", draft.branch];
+    const to = [...inRepo, "--base", "main", "--head", draft.branch];
     // The description goes in on standard input: it can be too long for an argument.
     const text = ["--title", draft.title, "--body-file", "-"];
     return write(["pr", "create", "--draft", ...to, ...text], draft.body);
   }
 
   const comment = (ticket: number, body: string) =>
-    write(["issue", "comment", String(ticket), "--repo", `${host}/${repo.nameWithOwner}`, "--body-file", "-"], body);
+    write(["issue", "comment", String(ticket), ...inRepo, "--body-file", "-"], body);
 
   const labelsOf = (ticket: number) => `repos/${owner}/${name}/issues/${String(ticket)}/labels`;
 

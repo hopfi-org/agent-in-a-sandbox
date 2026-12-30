@@ -1,6 +1,6 @@
 import type { AskingAttempt } from "./attempt.ts";
 import type { Outcome } from "./outcome.ts";
-import { blockedLabel, findPullRequests, readyLabel } from "./ticket.ts";
+import { blockedLabel, expectNoPullRequest, readyLabel } from "./ticket.ts";
 import type { Tracker } from "./tracker.ts";
 
 export interface QuestionInput {
@@ -14,9 +14,7 @@ export async function postQuestion({ tracker, ticket, attempt }: QuestionInput):
   const { question, report } = attempt;
   let url: string;
   try {
-    // An attempt takes long enough for someone else to have finished one.
-    const [other] = await findPullRequests(tracker, ticket);
-    if (other) throw new Error(`The ticket already has an open pull request: ${other.url}`);
+    await expectNoPullRequest(tracker, ticket);
     url = await post(tracker, ticket, commentFor(attempt));
   } catch (error) {
     const reason = `The agent has a question, which could not be posted. ${(error as Error).message}`;
@@ -24,13 +22,12 @@ export async function postQuestion({ tracker, ticket, attempt }: QuestionInput):
   }
 
   // The question is on the ticket now, so that is how the run ends, whatever follows.
-  let labels = "";
-  try {
-    await tracker.addLabel(ticket, blockedLabel);
-    await tracker.removeLabel(ticket, readyLabel);
-  } catch (error) {
-    labels = `\nReplace ${readyLabel} with ${blockedLabel} by hand: ${(error as Error).message}`;
-  }
+  // Each label is tried, whatever becomes of the other: without the old one, no run asks again.
+  const failed: string[] = [];
+  const note = (error: unknown) => failed.push((error as Error).message);
+  await tracker.removeLabel(ticket, readyLabel).catch(note);
+  await tracker.addLabel(ticket, blockedLabel).catch(note);
+  const labels = failed.length > 0 ? `\nReplace ${readyLabel} with ${blockedLabel} by hand: ${failed.join("; ")}` : "";
   return { kind: "question", message: `${question}\nPosted at ${url}${labels}\n${report}` };
 }
 
@@ -53,10 +50,10 @@ function commentFor({ question, branch }: AskingAttempt): string {
 
 ${quoted.join("\n")}
 
-Answer in a comment, then apply the label \`${readyLabel}\` again. The next attempt starts afresh from \`main\`, with your answer. The work so far, if any, is on the branch \`${branch}\` of the computer that Autopilot ran on.
+To continue, someone with write access has to answer in a comment and then apply the label \`${readyLabel}\` again; other answers are ignored. The next attempt starts afresh from \`main\`, with the answer. The work so far, if any, is on the branch \`${branch}\` of the computer that Autopilot ran on.
 `;
 }
 
 /** Puts an invisible space after each @ outside code, so that the agent can't notify anyone. */
 const withoutMentions = (text: string) =>
-  text.replace(/(`[^`]*`)|(?<!\w)@(?=\w)/g, (_match, code: string | undefined) => code ?? "@\u200b");
+  text.replace(/((?<!\\)`[^`\n]*`)|(?<![a-z0-9])@(?=\w)/gi, (_match, code: string | undefined) => code ?? "@\u200b");
