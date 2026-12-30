@@ -23,6 +23,12 @@ export interface Agent {
   idle?: boolean;
   /** The step that never finishes. What it had to commit is committed. */
   hang?: "planning" | "implementation";
+  /** Hanging, it doesn't end when it is asked to. */
+  ignoresTerm?: boolean;
+  /** The step in which the quota is used up. What it had to commit is committed. */
+  quota?: "planning" | "implementation";
+  /** The quota is nearly used up. */
+  quotaWarning?: boolean;
 }
 
 export interface Call {
@@ -70,10 +76,17 @@ if (step === "implementation" && !agent.idle) {
   bash("git", "commit", "--quiet", "-m", "Do the ticket", ...trailer);
 }
 
-if (agent.hang === step) await setTimeout(60_000);
+if (agent.hang === step) {
+  if (agent.ignoresTerm) process.on("SIGTERM", () => undefined);
+  // Says that it hangs, and which process it is.
+  writeFileSync(join(state, "hanging"), String(process.pid));
+  await setTimeout(60_000);
+}
 
-emit({ type: "rate_limit_event", rate_limit_info: { status: "allowed", resetsAt: 1798671000 } });
-const failed = agent.error === step;
+const outOfQuota = agent.quota === step;
+const quota = outOfQuota ? "rejected" : agent.quotaWarning ? "allowed_warning" : "allowed";
+emit({ type: "rate_limit_event", rate_limit_info: { status: quota, resetsAt: 1798671000 } });
+const failed = agent.error === step || outOfQuota;
 emit({
   type: "result",
   subtype: failed ? "error_during_execution" : "success",

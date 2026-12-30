@@ -4,6 +4,7 @@ import type { Config } from "./config.ts";
 import type { EventLog } from "./event-log.ts";
 import type { Failure } from "./failures.ts";
 import { git } from "./git.ts";
+import { interruptedText } from "./interruption.ts";
 import type { Outcome } from "./outcome.ts";
 import { allowHosts, createSandbox, removeSandbox, sandboxName } from "./sandbox.ts";
 import type { Sbx } from "./sbx.ts";
@@ -114,6 +115,7 @@ export async function runAttempt({
     reason: `The agent was stopped at the time limit of ${String(config.timeLimitMinutes)} minutes.`,
   };
   try {
+    sbx.interrupted.throwIfAborted();
     await allowHosts(sbx, log, sandbox, [...runner.hosts, ...config.allowedHosts]);
     await sbx.callOrThrow(["exec", sandbox, "git", "checkout", "--quiet", "-b", branch]);
 
@@ -135,15 +137,17 @@ export async function runAttempt({
     const left = await sbx.callOrThrow(["exec", sandbox, "sh", "-c", unfetched(branch)]);
     if (left.trim() !== "") throw new Error(`The sandbox holds commits that aren't on ${branch}.`);
   } catch (error) {
-    const reason = (error as Error).message;
+    const interrupted = sbx.interrupted.aborted ? `${interruptedText} ` : "";
+    const reason = `${interrupted}${(error as Error).message}`;
     // Before the command starts, the sandbox holds no work.
-    if (!mayHoldWork) await removeSandbox(sbx, log, sandbox);
-    else {
-      log.record("sandbox.kept", { sandbox });
-      // Takes the branch name, so that the next attempt doesn't get the same one.
-      await git(clone, "branch", branch, base).catch(() => undefined);
+    if (!mayHoldWork) {
+      const left = (await removeSandbox(sbx, log, sandbox)) ? "" : ` The sandbox ${sandbox} could not be deleted.`;
+      return { kind: "stopped early", message: `${(error as Error).message}${left}` };
     }
-    const kept = mayHoldWork ? ` The sandbox ${sandbox} is kept, so that its work can be rescued.` : "";
+    log.record("sandbox.kept", { sandbox });
+    // Takes the branch name, so that the next attempt doesn't get the same one.
+    await git(clone, "branch", branch, base).catch(() => undefined);
+    const kept = ` The sandbox ${sandbox} is kept, so that its work can be rescued.`;
     if (result?.kind === "timed out") {
       return { kind: "failed", failure: outOfTime, report: `${reason}${kept}` };
     }
@@ -155,11 +159,15 @@ export async function runAttempt({
   const work = `Branch ${branch} is in ${clone}.${left}`;
   if (result.kind === "timed out") return { kind: "failed", failure: outOfTime, report: work };
   // It can be the network or the quota as well as the agent, so it doesn't count as a failed attempt.
-  if (result.kind === "broke off") return { kind: "stopped early", message: `${result.reason}\n${work}` };
+  if (result.kind === "broke off") {
+    const reason = sbx.interrupted.aborted ? interruptedText : result.reason;
+    return { kind: "stopped early", message: `${reason}\n${work}` };
+  }
   if (result.kind === "question") return { kind: "asking", question: result.question, branch, report: work };
 
   let verdict: Verdict;
   try {
+    sbx.interrupted.throwIfAborted();
     verdict = await reachVerdict({ ticket, clone, base, branch, config, sbx, log });
   } catch (error) {
     return { kind: "stopped early", message: `${(error as Error).message}\n${work}` };

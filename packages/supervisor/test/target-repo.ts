@@ -1,6 +1,9 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
 import { dirname, join } from "node:path";
+import { setTimeout } from "node:timers/promises";
+import { vi } from "vitest";
 import type { Call } from "./stand-ins/claude.ts";
 import type { GitHub, Issue, PullRequest } from "./stand-ins/gh.ts";
 import type { Scenario } from "./stand-ins/sbx.ts";
@@ -44,7 +47,8 @@ export function targetRepo(
   const standIn = join(root, "sbx-state");
   const bin = join(root, "bin");
   const gitHubStandIn = join(root, "gh-state");
-  for (const directory of [standIn, gitHubStandIn, bin]) mkdirSync(directory);
+  const sandboxBin = join(root, "sandbox-bin");
+  for (const directory of [standIn, gitHubStandIn, bin, sandboxBin]) mkdirSync(directory);
 
   git(root, "init", "--quiet", "--bare", "--initial-branch=main", remote);
   git(root, "clone", "--quiet", remote, checkout);
@@ -66,13 +70,14 @@ export function targetRepo(
   // Only these programs are on the PATH, so that no real `sbx` can be reached.
   for (const program of ["git", "sh", "ps", "mkdir", "rm"]) symlinkSync(which(program), join(bin, program));
   symlinkSync(process.execPath, join(bin, "node"));
-  function standInFor(program: string) {
+  function standInFor(program: string, where = bin) {
     const script = join(import.meta.dirname, `stand-ins/${program}.ts`);
-    writeFileSync(join(bin, program), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
-    chmodSync(join(bin, program), 0o755);
+    writeFileSync(join(where, program), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
+    chmodSync(join(where, program), 0o755);
   }
   if (options.sbxInstalled !== false) standInFor("sbx");
   if (options.ghInstalled !== false) standInFor("gh");
+  for (const program of ["claude", "timeout"]) standInFor(program, sandboxBin);
   writeFileSync(join(gitHubStandIn, "github.json"), JSON.stringify(options.github ?? gitHubWith()));
 
   const env = {
@@ -81,6 +86,7 @@ export function targetRepo(
     STANDIN_SBX: standIn,
     STANDIN_GH: gitHubStandIn,
     STANDIN_REMOTE: remote,
+    STANDIN_SANDBOX_BIN: sandboxBin,
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_CONFIG_NOSYSTEM: "1",
   };
@@ -115,6 +121,8 @@ export function targetRepo(
     remote,
     checkout,
     home,
+    /** Where the stand-in for `sbx` keeps its notes. */
+    sbxState: standIn,
     scenario,
     ownClone,
     run(args: string[] = ["run", "3"], extra: Record<string, string> = {}) {
@@ -129,6 +137,35 @@ export function targetRepo(
     },
     start(args: string[] = ["run", "3"]) {
       return spawn(process.execPath, [cli, ...args], { cwd: checkout, env, stdio: "ignore" });
+    },
+    /** Starts a run and, once it is ready for that, interrupts it as a terminal does: with its whole process group. */
+    async runUntil(ready: () => boolean, signal: NodeJS.Signals = "SIGINT", times = 1, apart = 500) {
+      const child = spawn(process.execPath, [cli, "run", "3"], { cwd: checkout, env, detached: true });
+      const output = { stdout: "", stderr: "" };
+      child.stdout.setEncoding("utf8").on("data", (chunk: string) => (output.stdout += chunk));
+      child.stderr.setEncoding("utf8").on("data", (chunk: string) => (output.stderr += chunk));
+      const closed = once(child, "close");
+      const group = -(child.pid ?? 0);
+      try {
+        await vi.waitFor(() => {
+          if (!ready()) throw new Error(`The run never got there: ${output.stdout}${output.stderr}`);
+        }, 20_000);
+        for (let i = 0; i < times; i++) {
+          if (i > 0) await setTimeout(apart);
+          process.kill(group, signal);
+        }
+        const patience = AbortSignal.timeout(20_000);
+        const [exitCode] = (await Promise.race([closed, once(patience, "abort")])) as [number | null];
+        if (patience.aborted) throw new Error(`The run didn't stop: ${output.stdout}${output.stderr}`);
+        return { exitCode, ...output };
+      } finally {
+        if (child.exitCode === null && child.signalCode === null) process.kill(group, "SIGKILL");
+      }
+    },
+    /** The failed attempts recorded for ticket #3. */
+    failures(): unknown[] {
+      const path = join(home, "failures/github.com/owner/repo/ticket-3.json");
+      return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as unknown[]) : [];
     },
     /** Every start of the agent so far: its arguments and what it was told. */
     agentCalls: () => lines(join(standIn, "claude-calls.jsonl")).map((line) => JSON.parse(line) as Call),

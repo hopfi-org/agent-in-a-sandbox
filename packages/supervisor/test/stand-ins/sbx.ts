@@ -32,6 +32,10 @@ export interface Scenario {
   breakLog?: boolean;
   /** `exec` waits until this file exists. */
   waitFor?: string;
+  /** `create` takes a while. */
+  slowCreate?: boolean;
+  /** Nothing in a sandbox can be stopped from outside. */
+  unstoppable?: boolean;
 }
 
 const state = process.env["STANDIN_SBX"] ?? "";
@@ -86,6 +90,7 @@ switch (subcommand) {
   case "create": {
     const name = option("--name");
     const source = process.cwd();
+    if (scenario.slowCreate) await setTimeout(2_000);
     git("clone", "--quiet", source, sandbox(name));
     git("-C", source, "remote", "add", `sandbox-${name}`, scenario.breakRemote ? "/nowhere" : sandbox(name));
     appendFileSync(join(state, "sources"), `${name}\t${source}\n`);
@@ -96,23 +101,18 @@ switch (subcommand) {
   case "exec": {
     // Only with `-i` does the program in the sandbox get our input.
     const interactive = second === "-i";
-    const [name = "", ...given] = args.slice(interactive ? 2 : 1);
-    // Like `timeout` in the sandbox, which the host may not have.
-    const limited = given[0] === "timeout";
-    const seconds = limited ? Number(given[2]) : undefined;
-    const [program = "", ...rest] = limited ? given.slice(3) : given;
-    if (scenario.loseVerdict && limited && program !== "claude") rmSync(sandbox(name), { recursive: true });
+    const [name = "", program = "", ...rest] = args.slice(interactive ? 2 : 1);
+    const claude = rest.includes("claude");
+    const limited = rest.includes("timeout");
+    if (scenario.loseVerdict && limited && !claude) rmSync(sandbox(name), { recursive: true });
     if (!existsSync(sandbox(name))) fail(125, `error: sandbox '${name}' not found`);
+    if (scenario.unstoppable && rest.some((arg) => arg.includes("kill "))) fail(1, "stand-in: nothing can be stopped");
     const deadline = Date.now() + 40_000;
     while (scenario.waitFor !== undefined && !existsSync(scenario.waitFor) && Date.now() < deadline) await setTimeout(20);
-    const claude = program === "claude";
-    const [real, realArgs] = claude
-      ? [process.execPath, [join(import.meta.dirname, "claude.ts"), ...rest]]
-      : [program, rest];
     const stdio = [interactive ? "inherit" : "ignore", "inherit", "inherit"] as const;
-    const limit = seconds === undefined ? {} : { timeout: seconds * 1000, killSignal: "SIGKILL" as const };
-    const ended = spawnSync(real, realArgs, { cwd: sandbox(name), stdio: [...stdio], ...limit });
-    process.exitCode = ended.status ?? (limited ? 124 : 1);
+    // A sandbox has programs that the host lacks.
+    const env = { ...process.env, PATH: `${process.env["STANDIN_SANDBOX_BIN"] ?? ""}:${process.env["PATH"] ?? ""}` };
+    process.exitCode = spawnSync(program, rest, { cwd: sandbox(name), env, stdio: [...stdio] }).status ?? 1;
     if (scenario.strayCommit && claude) {
       const here = (...command: string[]) => git("-C", sandbox(name), ...command);
       here("checkout", "--quiet", "-b", "elsewhere");

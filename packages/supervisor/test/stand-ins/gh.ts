@@ -7,6 +7,7 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout } from "node:timers/promises";
 
 export interface Actor {
   __typename: "User" | "Bot";
@@ -49,6 +50,8 @@ export interface GitHub {
    * any more.
    */
   trouble?: "refused" | "answer lost" | "log broken" | undefined;
+  /** Every call takes a second. */
+  slow?: boolean;
   /** Label changes that fail. */
   labelsLocked?: ("POST" | "DELETE")[];
   /** Opened by someone else after the first look at the open ones. */
@@ -109,6 +112,7 @@ const labels = /^repos\/owner\/repo\/issues\/(\d+)\/labels(?:\/(.+))?$/.exec(arg
 // `gh api` asks github.com unless told otherwise, wherever the repo is.
 if (args[0] === "api" && args[args.indexOf("--hostname") + 1] !== host) fail(`stand-in: wrong host for ${args.join(" ")}`);
 
+if (github.slow) await setTimeout(1_000);
 if (github.signedIn === false) fail("To get started with GitHub CLI, please run:  gh auth login");
 
 if (args[0] === "repo" && args[1] === "view") {

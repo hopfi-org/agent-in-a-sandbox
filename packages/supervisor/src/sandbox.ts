@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { setTimeout } from "node:timers/promises";
 import type { EventLog } from "./event-log.ts";
 import { kit } from "./kit.ts";
 import type { Finished, Options } from "./process.ts";
@@ -14,6 +15,7 @@ export async function createSandbox(
   { name, agent, clone }: { name: string; agent: "claude" | "shell"; clone: string },
 ): Promise<void> {
   const options = ["--clone", "--name", name, "--kit", kit, "--skills", "off", "--static-mcp", "none"];
+  sbx.sandboxes.add(name);
   await sbx.callOrThrow(["create", ...options, agent, "."], { cwd: clone });
   log.record("sandbox.created", { sandbox: name });
 }
@@ -26,31 +28,71 @@ export async function allowHosts(sbx: Sbx, log: EventLog, sandbox: string, hosts
   log.record("hosts.allowed", { sandbox, hosts: unique });
 }
 
+export interface Ended extends Finished {
+  /** The time limit was reached. */
+  timedOut: boolean;
+  /** The run was interrupted before the program ended, or before it started. */
+  interrupted: boolean;
+}
+
+/** Where a program in a sandbox leaves its process number. Git ignores its own folder. */
+const pidFile = ".git/autopilot.pid";
+
 /**
- * Runs a program in a sandbox for at most this long. It is stopped from within:
- * ending `sbx` on the host could leave the program running in the sandbox.
+ * Runs a program in a sandbox for at most this long, or until the run is
+ * interrupted. It is stopped from within: ending `sbx` on the host could leave
+ * the program running in the sandbox.
  */
 export async function execWithin(
   sbx: Sbx,
   { sandbox, seconds, program }: { sandbox: string; seconds: number; program: string[] },
   options: Options = {},
-): Promise<Finished & { timedOut: boolean }> {
+): Promise<Ended> {
+  const notStarted = { exitCode: null, stdout: "", stderr: "", timedOut: false, interrupted: false };
+  const isInterrupted = () => sbx.interrupted.aborted;
+  if (isInterrupted()) return { ...notStarted, interrupted: true };
   // Rounded to 0, it would mean no limit for `timeout`.
-  if (seconds < 0.001) return { exitCode: null, stdout: "", stderr: "", timedOut: true };
+  if (seconds < 0.001) return { ...notStarted, timedOut: true };
+
+  let ended = false;
+  let stopping: Promise<void> | undefined;
+  const stop = () => {
+    stopping = stopProgram(sbx, sandbox, () => ended);
+  };
+  sbx.interrupted.addEventListener("abort", stop, { once: true });
   const interactive = options.input === undefined ? [] : ["-i"];
+  const limited = ["timeout", "--kill-after=30", seconds.toFixed(3), ...program];
   const started = performance.now();
-  const run = await sbx.call(
-    ["exec", ...interactive, sandbox, "timeout", "--kill-after=30", seconds.toFixed(3), ...program],
-    options,
-  );
-  // `timeout` exits with 124, or 137 if it had to kill, but a program can do so by itself too.
-  const reached = performance.now() - started >= seconds * 1000;
-  return { ...run, timedOut: reached && (run.exitCode === 124 || run.exitCode === 137) };
+  try {
+    const run = await sbx.call(
+      ["exec", ...interactive, sandbox, "sh", "-c", `echo $$ > ${pidFile}; exec "$@"`, "sh", ...limited],
+      options,
+    );
+    // `timeout` exits with 124, or 137 if it had to kill, but a program can do so by itself too.
+    const reached = performance.now() - started >= seconds * 1000;
+    const interrupted = isInterrupted();
+    // Slow to stop, an interrupted program can get past the limit. That isn't its fault.
+    return { ...run, interrupted, timedOut: !interrupted && reached && (run.exitCode === 124 || run.exitCode === 137) };
+  } finally {
+    ended = true;
+    sbx.interrupted.removeEventListener("abort", stop);
+    await stopping;
+  }
+}
+
+/** Has `timeout` end the program and what it started. Tries again while there is nothing to stop yet. */
+async function stopProgram(sbx: Sbx, sandbox: string, ended: () => boolean): Promise<void> {
+  while (!ended()) {
+    const stopped = await sbx.call(["exec", sandbox, "sh", "-c", `read -r pid < ${pidFile} && kill -TERM "$pid"`]).catch(() => null);
+    if (stopped?.exitCode === 0) return;
+    await setTimeout(500);
+  }
 }
 
 /** Deletes a sandbox and says whether that worked. */
 export async function removeSandbox(sbx: Sbx, log: EventLog, sandbox: string): Promise<boolean> {
   const removed = (await sbx.call(["rm", "--force", sandbox])).exitCode === 0;
+  if (removed) sbx.sandboxes.delete(sandbox);
   log.record(removed ? "sandbox.deleted" : "sandbox.kept", { sandbox });
   return removed;
 }
