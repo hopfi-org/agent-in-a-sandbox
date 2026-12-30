@@ -1,6 +1,6 @@
 import type { EventLog } from "./event-log.ts";
 import { execute, type Finished } from "./process.ts";
-import type { Login, TrackedTicket, Tracker } from "./tracker.ts";
+import type { Login, OpenPullRequest, PullRequestDraft, TrackedTicket, Tracker } from "./tracker.ts";
 
 const query = `query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
   repository(owner: $owner, name: $name) {
@@ -63,8 +63,8 @@ function writersOf(text: { author: Actor; userContentEdits: Page<{ editor: Actor
 
 /** GitHub, driven through the `gh` command-line tool, for the repo at `url`. */
 export async function githubTracker(url: string, log: EventLog): Promise<Tracker> {
-  async function call(args: string[], input?: string): Promise<Finished> {
-    const run = await execute("gh", args, input === undefined ? {} : { input });
+  async function call(args: string[]): Promise<Finished> {
+    const run = await execute("gh", args);
     log.record("gh", { command: args.filter((a) => !a.startsWith("query=")), exitCode: run.exitCode });
     if (run.exitCode === null) throw new Error("gh is not installed.");
     return run;
@@ -141,7 +141,7 @@ export async function githubTracker(url: string, log: EventLog): Promise<Tracker
     return answer;
   }
 
-  async function openPullRequests(): Promise<{ url: string; branch: string }[]> {
+  async function listOpenPullRequests(): Promise<OpenPullRequest[]> {
     const list = `repos/${owner}/${name}/pulls?state=open&per_page=100`;
     const pages = (await gh([...api, "--paginate", "--slurp", list])) as PullRequest[][];
     return pages
@@ -150,14 +150,17 @@ export async function githubTracker(url: string, log: EventLog): Promise<Tracker
       .map((pull) => ({ url: pull.html_url, branch: pull.head.ref }));
   }
 
-  async function openDraftPullRequest(request: { branch: string; title: string; body: string }): Promise<string> {
-    const to = ["--repo", `${host}/${repo.nameWithOwner}`, "--base", "main", "--head", request.branch];
+  async function openDraftPullRequest(draft: PullRequestDraft): Promise<string> {
+    const to = ["--repo", `${host}/${repo.nameWithOwner}`, "--base", "main", "--head", draft.branch];
     // The description goes in on standard input: it can be too long for an argument.
-    const text = ["--title", request.title, "--body-file", "-"];
-    const run = await call(["pr", "create", "--draft", ...to, ...text], request.body);
-    if (run.exitCode !== 0) throw new Error(`GitHub refused the pull request: ${run.stderr.trim()}`);
+    const text = ["--title", draft.title, "--body-file", "-"];
+    const command = ["pr", "create", "--draft", ...to, ...text];
+    // Logged beforehand: once it is open, a log that can't be written mustn't hide it.
+    log.record("gh", { command });
+    const run = await execute("gh", command, { input: draft.body });
+    if (run.exitCode !== 0) throw new Error(`gh could not open it: ${run.stderr.trim()}`);
     return run.stdout.trim();
   }
 
-  return { readTicket, canWrite, openPullRequests, openDraftPullRequest };
+  return { readTicket, canWrite, listOpenPullRequests, openDraftPullRequest };
 }

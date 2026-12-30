@@ -4,7 +4,7 @@
  * write it knows is opening a pull request. Anything else fails.
  */
 import { execFileSync } from "node:child_process";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export interface Actor {
@@ -42,8 +42,13 @@ export interface GitHub {
   issues: Record<number, Issue>;
   /** Oldest first; they are numbered from 101. */
   pullRequests?: PullRequest[];
-  /** Opening a pull request fails. */
-  refusesPullRequests?: boolean;
+  /**
+   * What goes wrong when a pull request is opened: GitHub refuses it, or it is
+   * there but the answer gets lost, or the event log can't be written any more.
+   */
+  trouble?: "refused" | "answer lost" | "log broken";
+  /** Opened by someone else after the first look at the open ones. */
+  openedMeanwhile?: PullRequest;
   /** Permission by login. Anyone else can only read, as on a public repo. */
   permissions: Record<string, "admin" | "write" | "read" | "none">;
   signedIn?: boolean;
@@ -127,10 +132,14 @@ if (args[0] === "repo" && args[1] === "view") {
       ? [{ html_url: pullRequestUrl(index), head: { ref: pull.head, repo: pull.from === null ? null : { full_name: pull.from } } }]
       : [],
   );
+  if (github.openedMeanwhile) {
+    const { openedMeanwhile, ...rest } = github;
+    writeFileSync(join(state, "github.json"), JSON.stringify({ ...rest, pullRequests: [...pullRequests, openedMeanwhile] }));
+  }
   // One pull request per page, so that reading more than one page is exercised.
   print(open.length === 0 ? [[]] : open.map((pull) => [pull]));
 } else if (args[0] === "pr" && args[1] === "create" && option("--repo") === `${host}/owner/repo` && option("--body-file") === "-") {
-  if (github.refusesPullRequests) fail("pull request create failed: GraphQL: stand-in refuses (createPullRequest)");
+  if (github.trouble === "refused") fail("pull request create failed: GraphQL: stand-in refuses (createPullRequest)");
   const head = option("--head");
   // GitHub knows only branches that were pushed.
   execFileSync("git", ["-C", process.env["STANDIN_REMOTE"] ?? "", "rev-parse", "--verify", "--quiet", `refs/heads/${head}`]);
@@ -144,6 +153,14 @@ if (args[0] === "repo" && args[1] === "view") {
     body: readFileSync(0, "utf8"),
   };
   writeFileSync(join(state, "github.json"), JSON.stringify({ ...github, pullRequests: [...pullRequests, opened] }));
+  if (github.trouble === "answer lost") fail("stand-in: connection reset");
+  if (github.trouble === "log broken") {
+    const logs = join(process.env["AUTOPILOT_HOME"] ?? "", "logs");
+    for (const file of readdirSync(logs)) {
+      rmSync(join(logs, file));
+      mkdirSync(join(logs, file));
+    }
+  }
   console.log(pullRequestUrl(pullRequests.length));
 } else {
   fail(`stand-in: unknown command ${args.join(" ")}`);

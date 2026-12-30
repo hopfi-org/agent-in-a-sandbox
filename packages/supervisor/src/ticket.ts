@@ -1,5 +1,5 @@
 import type { EventLog } from "./event-log.ts";
-import type { Login, TrackedText, Tracker } from "./tracker.ts";
+import type { Login, OpenPullRequest, TrackedText, Tracker } from "./tracker.ts";
 
 const readyLabel = "ready-for-agent";
 const pathsHeading = "Allowed protected paths";
@@ -7,6 +7,14 @@ const headings = ["What to build", "Acceptance criteria", "Test seams", "Invaria
 
 /** How the branch of every attempt at a ticket starts. The attempt's number follows. */
 export const branchPrefix = (ticket: number) => `autopilot/ticket-${String(ticket)}-attempt-`;
+
+/** The number of the attempt that a branch belongs to, or 0 if it belongs to none. */
+export const attemptNumber = (branch: string) => Number(/^autopilot\/ticket-\d+-attempt-(\d+)$/.exec(branch)?.[1] ?? 0);
+
+/** The open pull requests from attempts at this ticket. */
+export async function findPullRequests(tracker: Tracker, ticket: number): Promise<OpenPullRequest[]> {
+  return (await tracker.listOpenPullRequests()).filter(({ branch }) => branch.startsWith(branchPrefix(ticket)));
+}
 
 /** The text of a ticket that an attempt may see: collaborators' words only. */
 export interface Ticket {
@@ -44,7 +52,7 @@ export async function acceptTicket(tracker: Tracker, number: number, log: EventL
   if (!(await byCollaborators(tracked))) problems.push("its body was written or edited by someone without write access");
   const openBlockers = tracked.blockers.filter((blocker) => blocker.open);
   if (openBlockers.length > 0) problems.push(`it is blocked by ${openBlockers.map((b) => `#${String(b.number)}`).join(", ")}`);
-  const open = (await tracker.openPullRequests()).filter(({ branch }) => branch.startsWith(branchPrefix(number)));
+  const open = await findPullRequests(tracker, number);
   if (open.length > 0) problems.push(`it already has an open pull request: ${open.map(({ url }) => url).join(", ")}`);
   const sections = readSections(tracked.body);
   for (const heading of headings) {

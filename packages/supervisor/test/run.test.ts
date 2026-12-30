@@ -275,7 +275,6 @@ test("logs each step of the run and its outcome, outside the target repo", () =>
     "sandbox.deleted",
     "verdict",
     "branch.pushed",
-    "pull-request.opened",
     "run.outcome",
   ]);
   expect(events.at(-1)).toMatchObject({ outcome: "draft pull request" });

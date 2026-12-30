@@ -18,8 +18,10 @@ export async function readChanges(clone: string, base: string, tip: string): Pro
   return changes;
 }
 
-const testFolder = /(^|\/)(tests?|__tests__|specs?|e2e|__snapshots__)\//;
-const testFile = /(^|\/)([^/]*[._-](test|spec)\.[^/]+|test_[^/]*\.py|conftest\.py|[^/]*[a-z0-9](Test|Tests|Spec)\.[^/]+)$/;
+const testFolder = /(^|\/)(tests?|testdata|__tests__|specs?|e2e|__snapshots__)\//i;
+const testFile = /(^|\/)(([^/]*[._-])?(tests?|spec)\.[^/]+|test[._-][^/]*|conftest\.py)$/i;
+/** As in ThingTest.kt. Its capital keeps out names such as latest.ts. */
+const testClass = /[a-z0-9](Test|Tests|Spec)\.[^/]+$/;
 
 /** Whether a file belongs to the tests, going by the usual names in many languages. */
-export const isTest = (path: string) => testFolder.test(path) || testFile.test(path);
+export const isTest = (path: string) => [testFolder, testFile, testClass].some((name) => name.test(path));

@@ -6,7 +6,7 @@ import { git } from "./git.ts";
 import type { Outcome } from "./outcome.ts";
 import { allowHosts, createSandbox, removeSandbox, sandboxName } from "./sandbox.ts";
 import type { Sbx } from "./sbx.ts";
-import { branchPrefix, type Ticket } from "./ticket.ts";
+import { attemptNumber, branchPrefix, type Ticket } from "./ticket.ts";
 import { reachVerdict, type Verdict } from "./verdict.ts";
 
 /** Lists the commits in the sandbox that are neither on the branch nor from the host. */
@@ -34,9 +34,11 @@ export interface PassedAttempt {
 async function nextBranch(clone: string, ticket: number): Promise<{ number: number; branch: string }> {
   const prefix = branchPrefix(ticket);
   // Branches on GitHub count too: the clone may be newer than they are.
-  const places = ["refs/heads/", "refs/remotes/origin/"].map((place) => `${place}${prefix}*`);
-  const existing = await git(clone, "for-each-ref", "--format=%(refname)", ...places);
-  const numbers = existing.split("\n").map((name) => Number(/-attempt-(\d+)$/.exec(name)?.[1] ?? 0));
+  const [here, onGitHub] = await Promise.all([
+    git(clone, "for-each-ref", "--format=%(refname:lstrip=2)", `refs/heads/${prefix}*`),
+    git(clone, "for-each-ref", "--format=%(refname:lstrip=3)", `refs/remotes/origin/${prefix}*`),
+  ]);
+  const numbers = [...here.split("\n"), ...onGitHub.split("\n")].map(attemptNumber);
   const number = Math.max(0, ...numbers) + 1;
   return { number, branch: `${prefix}${String(number)}` };
 }

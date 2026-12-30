@@ -70,6 +70,11 @@ test.each([
   "spec/thing_spec.rb",
   "ThingTest.kt",
   "ThingTests.java",
+  "test.js",
+  "src/tests.py",
+  "test-thing.js",
+  "Tests/Helpers.swift",
+  "pkg/testdata/input.txt",
 ])("takes %s for a test", (path) => {
   const { body } = attempt(`echo x > ${path}`, { files: { [path]: "old" } });
 
@@ -159,7 +164,7 @@ test.each([
 });
 
 test("stops early and says where the work is when GitHub refuses the pull request", () => {
-  const repo = targetRepo({ github: { ...gitHubWith(), refusesPullRequests: true } });
+  const repo = targetRepo({ github: { ...gitHubWith(), trouble: "refused" } });
 
   const run = repo.run();
 
@@ -190,4 +195,40 @@ test("doesn't reuse the name of a branch that is only on GitHub", () => {
   expect(run.exitCode, run.stdout).toBe(0);
   expect(repo.pullRequests()[0]?.head).toBe("autopilot/ticket-3-attempt-2");
   expect(repo.remoteBranches()).toMatchObject(before);
+});
+
+test.each(["answer lost", "log broken"] as const)("reports the pull request that was opened despite trouble: %s", (trouble) => {
+  const repo = targetRepo({ github: { ...gitHubWith(), trouble } });
+
+  const run = repo.run();
+
+  expect(repo.pullRequests()).toHaveLength(1);
+  expect(run.exitCode, run.stdout).toBe(0);
+  expect(run.stdout).toContain("Draft pull request: https://github.com/owner/repo/pull/101");
+});
+
+test("pushes nothing when the ticket got a pull request during the attempt", () => {
+  const openedMeanwhile = pull({ head: "autopilot/ticket-3-attempt-7" });
+  const repo = targetRepo({ github: { ...gitHubWith(), openedMeanwhile } });
+  const before = repo.remoteBranches();
+
+  const run = repo.run();
+
+  expect(run.exitCode, run.stdout).toBe(12);
+  expect(run.stdout).toContain("https://github.com/owner/repo/pull/101");
+  expect(repo.remoteBranches()).toEqual(before);
+  expect(repo.pullRequests()).toHaveLength(1);
+});
+
+test("keeps the description within GitHub's limit and says how much it leaves out", () => {
+  const folder = `test/${"long".repeat(30)}`;
+  const files = Object.fromEntries(Array.from({ length: 600 }, (_, i) => [`${folder}/${String(i)}.txt`, "old"]));
+
+  const { body, stdout, exitCode } = attempt("git rm -qr test && echo x > a", { files });
+
+  expect(exitCode, stdout).toBe(0);
+  expect(body.length).toBeLessThan(65_536);
+  const shown = body.split("\n").filter((line) => line.endsWith("(deleted or moved)")).length;
+  expect(shown).toBeGreaterThan(50);
+  expect(body).toContain(`- … and ${String(600 - shown)} more`);
 });

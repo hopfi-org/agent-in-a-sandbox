@@ -5,9 +5,20 @@ export interface Tracker {
   /** Whether this person has write access to the target repo. */
   canWrite(login: string): Promise<boolean>;
   /** The open pull requests from the target repo's own branches, not from forks. */
-  openPullRequests(): Promise<{ url: string; branch: string }[]>;
+  listOpenPullRequests(): Promise<OpenPullRequest[]>;
   /** Opens a draft pull request from a pushed branch against `main` and returns its URL. */
-  openDraftPullRequest(request: { branch: string; title: string; body: string }): Promise<string>;
+  openDraftPullRequest(draft: PullRequestDraft): Promise<string>;
+}
+
+export interface OpenPullRequest {
+  url: string;
+  branch: string;
+}
+
+export interface PullRequestDraft {
+  branch: string;
+  title: string;
+  body: string;
 }
 
 /** A person's login. Where null stands instead, it was a bot or an account that is gone. */
