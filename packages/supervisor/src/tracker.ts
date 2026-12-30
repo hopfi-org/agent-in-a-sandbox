@@ -6,20 +6,20 @@ export interface Tracker {
   canWrite(login: string): Promise<boolean>;
 }
 
-/** A person's login, or null for a bot or an account that is gone. */
-export type Person = string | null;
+/** A person's login. Where null stands instead, it was a bot or an account that is gone. */
+export type Login = string;
 
 export interface TrackedText {
   body: string;
   /** Everyone who wrote or edited the text. */
-  writers: Person[];
+  writers: (Login | null)[];
 }
 
 export interface TrackedTicket extends TrackedText {
   open: boolean;
   labels: string[];
   /** Every time a label was applied, oldest first. */
-  labelled: { label: string; by: Person }[];
+  labelled: { label: string; by: Login | null }[];
   blockers: { number: number; open: boolean }[];
   comments: (TrackedText & { url: string; author: string })[];
 }

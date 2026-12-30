@@ -21,7 +21,8 @@ export interface Issue {
   /** Every time a label was applied, oldest first. */
   labeled: { label: string; actor: Actor | null }[];
   blockedBy: { number: number; state: "OPEN" | "CLOSED" }[];
-  comments: { author: Actor | null; editor?: Actor; body: string }[];
+  /** `editors`: who edited the comment after it was written, oldest first. */
+  comments: { author: Actor | null; editors?: Actor[]; body: string }[];
 }
 
 export interface GitHub {
@@ -29,6 +30,8 @@ export interface GitHub {
   /** Permission by login. Anyone else can only read, as on a public repo. */
   permissions: Record<string, "admin" | "write" | "read" | "none">;
   signedIn?: boolean;
+  /** The host the repo is on. */
+  host?: string;
 }
 
 /** Small, so that reading more than one page is exercised. */
@@ -51,13 +54,16 @@ function fail(message: string): never {
 /** The value of a `-f name=value` or `-F name=value` argument. */
 const field = (name: string) => args.find((a) => a.startsWith(`${name}=`))?.slice(name.length + 1);
 
-const permission = /^repos\/owner\/repo\/collaborators\/([^/]+)\/permission$/.exec(args[1] ?? "");
+const host = github.host ?? "github.com";
+const permission = /^repos\/owner\/repo\/collaborators\/([^/]+)\/permission$/.exec(args.at(-1) ?? "");
+// `gh api` asks github.com unless told otherwise, wherever the repo is.
+if (args[0] === "api" && args[args.indexOf("--hostname") + 1] !== host) fail(`stand-in: wrong host for ${args.join(" ")}`);
 
 if (github.signedIn === false) fail("To get started with GitHub CLI, please run:  gh auth login");
 
 if (args[0] === "repo" && args[1] === "view") {
-  print({ nameWithOwner: "owner/repo" });
-} else if (args[0] === "api" && args[1] === "graphql" && field("query")?.startsWith("query")) {
+  print({ nameWithOwner: "owner/repo", url: `https://${host}/owner/repo` });
+} else if (args[0] === "api" && args.includes("graphql") && field("query")?.startsWith("query")) {
   const number = Number(field("number"));
   const issue = github.issues[number];
   if (!issue) {
@@ -84,15 +90,14 @@ if (args[0] === "repo" && args[1] === "view") {
               url: `https://github.com/owner/repo/issues/${String(number)}#issuecomment-${String(from + i + 1)}`,
               body: c.body,
               author: c.author,
-              editor: c.editor ?? null,
-              lastEditedAt: c.editor ? "2026-12-30T12:00:00Z" : null,
+              userContentEdits: onePage((c.editors ?? []).map((editor) => ({ editor }))),
             })),
           },
         },
       },
     },
   });
-} else if (args[0] === "api" && args.length === 2 && permission) {
+} else if (args[0] === "api" && args.length === 4 && permission) {
   print({ permission: github.permissions[permission[1] ?? ""] ?? "read" });
 } else {
   fail(`stand-in: unknown command ${args.join(" ")}`);

@@ -28,9 +28,14 @@ export async function run(ticket: number, checkout: string): Promise<number> {
     outcome = { kind: "stopped early", message: (error as Error).message };
   }
 
-  log?.record("run.outcome", { outcome: outcome.kind, message: outcome.message });
   const title = outcome.kind.charAt(0).toUpperCase() + outcome.kind.slice(1);
   console.log(`${title}: ${outcome.message}${log ? `\nEvent log: ${log.path}` : ""}`);
+  // Recorded after it is reported, so that a failing disk can't swallow the outcome.
+  try {
+    log?.record("run.outcome", { outcome: outcome.kind, message: outcome.message });
+  } catch (error) {
+    console.error(`The event log could not be written: ${(error as Error).message}`);
+  }
   return exitCodes[outcome.kind];
 }
 
