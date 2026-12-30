@@ -26,7 +26,9 @@ test("plans and then implements in the same sandbox, each with its configured mo
   const [planning, implementation] = repo.agentCalls();
   expect(planning?.prompt).not.toContain("Change one thing");
   expect(implementation?.prompt).toContain("Change one thing, then another.");
-  expect(repo.sbxCalls().filter(([command]) => command === "create")).toHaveLength(1);
+  // Both steps run in the attempt's sandbox, not the verdict's.
+  const started = repo.sbxCalls().filter(([command, , , program]) => command === "exec" && program === "claude");
+  expect(new Set(started.map(([, , sandbox]) => sandbox)).size).toBe(1);
 });
 
 test.each([

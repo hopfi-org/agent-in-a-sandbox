@@ -2,6 +2,7 @@
   "planningModel": "sonnet",
   "implementationModel": "sonnet",
   "gate": "scripts/gate.sh",
+  "gateFiles": ["tsconfig.json", "eslint.config.js", "vitest.config.ts", ".npmrc"],
   "allowedHosts": ["registry.npmjs.org:443"],
   "protectedPaths": [
     "scripts/gate.sh",

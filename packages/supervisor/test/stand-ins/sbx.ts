@@ -20,7 +20,7 @@ export interface Scenario {
   /** The agent also leaves a commit that isn't on the attempt's branch. */
   strayCommit?: boolean;
   globalAllow?: string[];
-  /** Subcommands that fail, such as "create" or "policy allow". */
+  /** Subcommands that fail, such as "create" or "policy allow"; "create:shell" only without an agent. */
   fail?: string[];
   /** Makes the sandbox's commits impossible to fetch. */
   breakRemote?: boolean;
@@ -49,7 +49,9 @@ function fail(code: number, message: string): never {
 
 const [command, second] = args;
 const subcommand = command === "policy" || command === "secret" ? `${command} ${String(second)}` : String(command);
-if (scenario.fail?.includes(subcommand)) fail(1, `stand-in: ${subcommand} failed`);
+const kind = command === "create" ? `create:${String(args.at(-2))}` : subcommand;
+const failing = scenario.fail?.find((name) => name === subcommand || name === kind);
+if (failing !== undefined) fail(1, `stand-in: ${failing} failed`);
 
 switch (subcommand) {
   case "diagnose":
