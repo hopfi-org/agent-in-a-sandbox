@@ -1,5 +1,6 @@
 {
   "gate": "scripts/gate.sh",
+  "allowedHosts": ["registry.npmjs.org:443"],
   "protectedPaths": [
     "scripts/gate.sh",
     "tsconfig.json",

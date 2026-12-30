@@ -2,13 +2,20 @@
 import { existsSync, readFileSync } from "node:fs";
 import packageJson from "../package.json" with { type: "json" };
 import { ConfigError, configFileName, parseConfig } from "./config.ts";
+import { run } from "./run.ts";
 
 const usage = `Usage: autopilot <command>
 
-  --version   print the version
-  config      check ${configFileName} here and print the settings in effect`;
+  run <ticket>  work on a ticket of the repo you are in
+  --version     print the version
+  config        check ${configFileName} here and print the settings in effect`;
 
-function main(args: string[]): number {
+async function main(args: string[]): Promise<number> {
+  const [first, ticket, ...rest] = args;
+  if (first === "run" && /^[1-9]\d*$/.test(ticket ?? "") && rest.length === 0) {
+    return run(Number(ticket), process.cwd());
+  }
+
   const command = args.length === 1 ? args[0] : undefined;
 
   if (command === "--version") {
@@ -35,7 +42,7 @@ function readConfigFile(): string {
 }
 
 try {
-  process.exitCode = main(process.argv.slice(2));
+  process.exitCode = await main(process.argv.slice(2));
 } catch (error) {
   if (!(error instanceof ConfigError)) throw error;
   console.error(error.message);
