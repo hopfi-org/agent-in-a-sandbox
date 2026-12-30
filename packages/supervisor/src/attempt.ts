@@ -15,7 +15,11 @@ const placeholder = (ticket: number) =>
   `node --version > autopilot-placeholder.txt && git add autopilot-placeholder.txt && ` +
   `git -c user.name=Autopilot -c user.email=autopilot@localhost commit --quiet -m "Placeholder for ticket #${String(ticket)}"`;
 
-interface Attempt {
+/** Lists the commits in the sandbox that are neither on the branch nor from the host. */
+const unfetched = (branch: string) =>
+  `git rev-list HEAD --branches --glob=refs/stash --not --remotes refs/heads/${branch}`;
+
+interface AttemptInput {
   ticket: number;
   clone: string;
   config: Config;
@@ -35,38 +39,46 @@ async function nextBranch(clone: string, ticket: number): Promise<{ number: numb
  * One attempt in one fresh sandbox. The sandbox is deleted only once there is
  * nothing in it that the host doesn't have.
  */
-export async function runAttempt({ ticket, clone, config, sbx, log }: Attempt): Promise<Outcome> {
+export async function runAttempt({ ticket, clone, config, sbx, log }: AttemptInput): Promise<Outcome> {
   const { number, branch } = await nextBranch(clone, ticket);
+  const base = await git(clone, "rev-parse", "HEAD");
   // The random part keeps clear of a sandbox kept from an earlier run.
   const sandbox = `autopilot-ticket-${String(ticket)}-${String(number)}-${randomBytes(3).toString("hex")}`;
 
-  await sbx.expect(
+  await sbx.callOrThrow(
     ["create", "--clone", "--name", sandbox, "--kit", kit, "--skills", "off", "--static-mcp", "none", "claude", "."],
     { cwd: clone },
   );
   log.record("sandbox.created", { sandbox });
 
-  let working = false;
+  let mayHoldWork = false;
   let commandExitCode: number | null;
   try {
     const hosts = [...new Set([...runnerHosts, ...config.allowedHosts])];
-    await sbx.expect(["policy", "allow", "network", hosts.join(","), "--sandbox", sandbox]);
+    await sbx.callOrThrow(["policy", "allow", "network", hosts.join(","), "--sandbox", sandbox]);
     log.record("hosts.allowed", { hosts });
-    await sbx.expect(["exec", sandbox, "git", "checkout", "--quiet", "-b", branch]);
+    await sbx.callOrThrow(["exec", sandbox, "git", "checkout", "--quiet", "-b", branch]);
 
-    working = true;
+    mayHoldWork = true;
     const command = await sbx.call(["exec", sandbox, "sh", "-c", placeholder(ticket)]);
     commandExitCode = command.exitCode;
     log.record("command.finished", { exitCode: command.exitCode, stdout: command.stdout, stderr: command.stderr });
 
     await git(clone, "fetch", "--quiet", "--no-tags", `sandbox-${sandbox}`, `refs/heads/${branch}:refs/heads/${branch}`);
     log.record("commits.fetched", { branch });
+    // Work can also sit on another branch, a detached HEAD or a stash.
+    const left = await sbx.callOrThrow(["exec", sandbox, "sh", "-c", unfetched(branch)]);
+    if (left.trim() !== "") throw new Error(`The sandbox holds commits that aren't on ${branch}.`);
   } catch (error) {
     const reason = (error as Error).message;
     // Before the command starts, the sandbox holds no work.
-    if (!working) await remove(sbx, log, sandbox);
-    else log.record("sandbox.kept", { sandbox });
-    const kept = working ? ` The sandbox ${sandbox} is kept, so that its work can be rescued.` : "";
+    if (!mayHoldWork) await remove(sbx, log, sandbox);
+    else {
+      log.record("sandbox.kept", { sandbox });
+      // Takes the branch name, so that the next attempt doesn't get the same one.
+      await git(clone, "branch", branch, base).catch(() => undefined);
+    }
+    const kept = mayHoldWork ? ` The sandbox ${sandbox} is kept, so that its work can be rescued.` : "";
     return { kind: "stopped early", message: `${reason}${kept}` };
   }
 

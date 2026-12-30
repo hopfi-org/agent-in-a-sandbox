@@ -13,7 +13,12 @@ interface Rule {
 
 /** What is missing on this machine, with the fix, or null if a run can start. */
 export async function findSetupProblem(sbx: Sbx): Promise<string | null> {
-  const problem = await check(sbx);
+  let problem: string | null;
+  try {
+    problem = await check(sbx);
+  } catch (error) {
+    problem = `sbx could not be checked: ${(error as Error).message}.`;
+  }
   return problem === null ? null : `${problem} See ${guide}.`;
 }
 
@@ -25,7 +30,7 @@ async function check(sbx: Sbx): Promise<string | null> {
     return "sbx is not signed in. Run `sbx login`.";
   }
 
-  const { secrets } = JSON.parse(await sbx.expect(["secret", "ls", "--json"])) as {
+  const { secrets } = JSON.parse(await sbx.callOrThrow(["secret", "ls", "--json"])) as {
     secrets: { name: string; secret: string }[];
   };
   // An API key would be billed per token, so only a subscription login counts.
@@ -33,7 +38,11 @@ async function check(sbx: Sbx): Promise<string | null> {
     return "No Claude subscription login is stored in sbx.";
   }
 
-  const { rules } = JSON.parse(await sbx.expect(["policy", "ls", "--json"])) as { rules: Rule[] };
+  if (secrets.some((s) => s.name === "github")) {
+    return "sbx stores a GitHub secret, which sandboxes would be able to use. Remove it with `sbx secret rm github`.";
+  }
+
+  const { rules } = JSON.parse(await sbx.callOrThrow(["policy", "ls", "--json"])) as { rules: Rule[] };
   const open = rules.filter(
     (r) => r.applies_to === "all" && r.resource_type === "network" && r.decision === "allow" && r.status === "active",
   );

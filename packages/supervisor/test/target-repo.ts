@@ -70,8 +70,14 @@ export function targetRepo(options: { config?: object; scenario?: Scenario; sbxI
     home,
     scenario,
     ownClone,
-    run(args: string[] = ["run", "3"], cwd = checkout) {
-      const run = spawnSync(process.execPath, [cli, ...args], { cwd, env, encoding: "utf8" });
+    run(args: string[] = ["run", "3"], extra: Record<string, string> = {}) {
+      const run = spawnSync(process.execPath, [cli, ...args], {
+        cwd: checkout,
+        env: { ...env, ...extra },
+        encoding: "utf8",
+        // A run that waits for ever fails its test instead of hanging the suite.
+        timeout: 30_000,
+      });
       return { exitCode: run.status, stdout: run.stdout, stderr: run.stderr };
     },
     start(args: string[] = ["run", "3"]) {

@@ -15,8 +15,9 @@ beforeAll(() => {
     encoding: "utf8",
   });
   for (const file of files.split("\0")) {
-    // This test stays out of the copy, or the gate would run itself for ever.
-    if (file === "" || file.endsWith("gate.test.ts") || !existsSync(join(repo, file))) continue;
+    // This test stays out of the copy, or the gate would run itself for ever. The
+    // slow run tests stay out too: the copy's gate runs once for every case here.
+    if (file === "" || /(gate|run)\.test\.ts$/.test(file) || !existsSync(join(repo, file))) continue;
     mkdirSync(dirname(join(copy, file)), { recursive: true });
     cpSync(join(repo, file), join(copy, file));
   }

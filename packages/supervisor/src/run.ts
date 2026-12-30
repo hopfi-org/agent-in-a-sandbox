@@ -14,27 +14,26 @@ import { findSetupProblem } from "./setup.ts";
 /** Takes one ticket through a run, reports its outcome and returns the exit code. */
 export async function run(ticket: number, checkout: string): Promise<number> {
   const home = resolve(process.env["AUTOPILOT_HOME"] ?? join(homedir(), ".autopilot"));
-  const started = new Date().toISOString().replaceAll(":", "-");
-  const log = new EventLog(
-    join(home, "logs", `${started}-ticket-${String(ticket)}-${randomBytes(2).toString("hex")}.jsonl`),
-  );
-  log.record("run.started", { ticket, checkout });
-
+  let log: EventLog | undefined;
   let outcome: Outcome;
   try {
+    const started = new Date().toISOString().replaceAll(":", "-");
+    const name = `${started}-ticket-${String(ticket)}-${randomBytes(2).toString("hex")}.jsonl`;
+    log = new EventLog(join(home, "logs", name));
+    log.record("run.started", { ticket, checkout });
     outcome = await perform(ticket, checkout, home, log);
   } catch (error) {
     outcome = { kind: "stopped early", message: (error as Error).message };
   }
 
-  log.record("run.outcome", { outcome: outcome.kind, message: outcome.message });
+  log?.record("run.outcome", { outcome: outcome.kind, message: outcome.message });
   const title = outcome.kind.charAt(0).toUpperCase() + outcome.kind.slice(1);
-  console.log(`${title}: ${outcome.message}\nEvent log: ${log.path}`);
+  console.log(`${title}: ${outcome.message}${log ? `\nEvent log: ${log.path}` : ""}`);
   return exitCodes[outcome.kind];
 }
 
 async function perform(ticket: number, checkout: string, home: string, log: EventLog): Promise<Outcome> {
-  const release = await acquireLock(join(home, "run.lock"));
+  const release = acquireLock(join(home, "run.lock"));
   if (!release) return { kind: "stopped early", message: "Another run is active." };
   try {
     const sbx = new Sbx(log);
