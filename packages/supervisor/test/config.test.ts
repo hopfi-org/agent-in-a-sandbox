@@ -1,0 +1,82 @@
+import { expect, test } from "vitest";
+import { autopilot, emptyDirectory } from "./autopilot.ts";
+
+function readConfig(text?: string) {
+  return autopilot(["config"], emptyDirectory(text));
+}
+
+test("fills in the default for every setting that is left out", () => {
+  const run = readConfig(`{ "gate": "scripts/gate.sh" }`);
+
+  expect(run).toMatchObject({ exitCode: 0, stderr: "" });
+  expect(JSON.parse(run.stdout)).toEqual({
+    planningModel: "sonnet",
+    implementationModel: "sonnet",
+    gate: "scripts/gate.sh",
+    protectedPaths: [],
+    allowedHosts: [],
+    mergePolicy: "human",
+    timeLimitMinutes: 60,
+    failedAttemptLimit: 2,
+  });
+});
+
+test("keeps every setting that is given", () => {
+  const config = {
+    planningModel: "opus",
+    implementationModel: "haiku",
+    gate: "check.sh",
+    protectedPaths: ["check.sh", ".github/"],
+    allowedHosts: ["registry.npmjs.org:443"],
+    mergePolicy: "human",
+    timeLimitMinutes: 15,
+    failedAttemptLimit: 3,
+  };
+
+  const run = readConfig(JSON.stringify(config));
+
+  expect(run.exitCode).toBe(0);
+  expect(JSON.parse(run.stdout)).toEqual(config);
+});
+
+test("plans with the implementation model unless a planning model is set", () => {
+  const run = readConfig(`{ "gate": "check.sh", "implementationModel": "opus" }`);
+
+  expect(JSON.parse(run.stdout)).toMatchObject({ planningModel: "opus" });
+});
+
+function withSetting(setting: object) {
+  return JSON.stringify({ gate: "check.sh", ...setting });
+}
+
+test.each([
+  ["no configuration file", undefined, "autopilot.config.json not found"],
+  ["text that isn't JSON", "{ gate: ", "autopilot.config.json is not valid JSON"],
+  ["something other than an object", "[]", "must contain a JSON object"],
+  ["no gate script", "{}", `"gate" is required`],
+  ["an empty gate script", withSetting({ gate: " " }), `"gate" must be a non-empty string`],
+  ["an unknown setting", withSetting({ gates: "x" }), `unknown setting "gates"`],
+  ["another merge policy", withSetting({ mergePolicy: "auto" }), `"mergePolicy" must be "human"`],
+  ["a model that isn't text", withSetting({ planningModel: 5 }), `"planningModel" must be a non-empty string`],
+  ["an empty model", withSetting({ implementationModel: "" }), `"implementationModel" must be a non-empty string`],
+  ["protected paths that aren't a list", withSetting({ protectedPaths: "x" }), `"protectedPaths" must be a list of non-empty strings`],
+  ["a host that isn't text", withSetting({ allowedHosts: [1] }), `"allowedHosts" must be a list of non-empty strings`],
+  ["a time limit of zero", withSetting({ timeLimitMinutes: 0 }), `"timeLimitMinutes" must be a positive number`],
+  ["half an attempt", withSetting({ failedAttemptLimit: 1.5 }), `"failedAttemptLimit" must be a positive whole number`],
+  ["a setting that is null", withSetting({ implementationModel: null }), `"implementationModel" must be a non-empty string`],
+])("refuses %s", (_case, text, message) => {
+  const run = readConfig(text);
+
+  expect(run.exitCode).toBe(1);
+  expect(run.stdout).toBe("");
+  expect(run.stderr).toContain(message);
+  expect(run.stderr).not.toContain("    at "); // a message for a person, not a stack trace
+});
+
+test("names every problem at once", () => {
+  const run = readConfig(`{ "mergePolicy": "auto", "extra": true }`);
+
+  expect(run.stderr).toContain(`unknown setting "extra"`);
+  expect(run.stderr).toContain(`"gate" is required`);
+  expect(run.stderr).toContain(`"mergePolicy" must be "human"`);
+});

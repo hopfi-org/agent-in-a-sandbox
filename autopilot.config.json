@@ -1,0 +1,14 @@
+{
+  "gate": "scripts/gate.sh",
+  "protectedPaths": [
+    "scripts/gate.sh",
+    "tsconfig.json",
+    "eslint.config.js",
+    "vitest.config.ts",
+    ".npmrc",
+    ".github/",
+    "autopilot.config.json",
+    "sandbox/",
+    "CLAUDE.md"
+  ]
+}
