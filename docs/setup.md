@@ -1,0 +1,68 @@
+# Setting up a Mac for Autopilot
+
+Do this once per Mac. You need an Apple silicon Mac with macOS 14 or later, Homebrew, a Docker account and a Claude subscription.
+
+## 1. Install Docker Sandboxes
+
+```
+brew trust docker/tap
+brew install docker/tap/sbx
+sbx login
+```
+
+If `sbx login` asks for a network policy, choose **Locked Down** and skip step 2.
+
+To turn off usage data:
+
+```
+sbx settings set telemetry.disabled true
+sbx daemon restart
+```
+
+## 2. Block network access by default
+
+Autopilot needs `sbx` to block every connection that isn't explicitly allowed. It then allows the few hosts it needs, for its own sandboxes only. It checks this setting before every run and refuses to start if it is wrong, but never changes it for you.
+
+**This affects every sandbox on your Mac, not just Autopilot's.** Resetting also deletes any network rules you added and stops running sandboxes. Look at what you have first:
+
+```
+sbx policy ls
+sbx ls
+```
+
+Then switch:
+
+```
+sbx policy reset
+sbx policy init deny-all
+```
+
+If `sbx policy reset` already asks you to choose a policy, pick **Locked Down** and skip the second command.
+
+**Check it:** in `sbx policy ls`, the row `local-policy` should list no `network: … allow` entries.
+
+**If another sandbox now lacks access**, allow the host for that sandbox only:
+
+```
+sbx policy allow network example.com:443 --sandbox my-sandbox
+```
+
+`sbx policy log my-sandbox` shows what was blocked.
+
+**To go back** to the more open default, run `sbx policy reset` and then `sbx policy init balanced`. Autopilot won't run until you switch back.
+
+## 3. Sign in to Claude
+
+Start any sandbox from inside a Git repo:
+
+```
+sbx run --name claude-login claude
+```
+
+Type `/login`, choose your Claude subscription, finish in the browser, then type `/exit`. `sbx` keeps the login on your Mac and gives sandboxes only a placeholder. Only sandboxes created after this are signed in.
+
+**Check it:** `sbx secret ls` should list `anthropic` with `oauth configured`. Then delete the sandbox:
+
+```
+sbx rm claude-login
+```

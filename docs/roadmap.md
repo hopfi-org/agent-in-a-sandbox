@@ -50,7 +50,7 @@ Each target repo has an `autopilot.config.json`. The user can override the model
 |---|---|---|
 | Planning model | Works out the approach at the start of each attempt; after a failure, starts by studying the gate output | Same as implementation |
 | Implementation model | Writes the code and tests | Sonnet |
-| Gate command | The one command that must succeed | None, required |
+| Gate | The one script that must succeed | None, required |
 | Protected paths | What an attempt may not change | None |
 | Merge policy | `human` or `auto` | `human` |
 | Time limit | Longest an attempt may take | 60 minutes |
@@ -72,7 +72,7 @@ Each step can be demonstrated on its own and builds on the one before.
 
 | # | Step | Demonstration |
 |---|---|---|
-| 1 | **Foundation:** npm workspace, type check, lint, tests, CI, `autopilot.config.json` | One gate command passes locally and in CI |
+| 1 | **Foundation:** npm workspace, type check, lint, tests, CI, `autopilot.config.json` | The gate script passes locally and in CI |
 | 2 | **Sandbox round trip:** create a fresh sandbox with Node and a strict network policy, run a command, fetch its commit, delete the sandbox | A commit made in a sandbox appears on the host |
 | 3 | **Agent attempt:** the Claude Code runner, planning and implementation models, adapted `tdd` and `implement` skills, event log | Ticket text from a local file becomes a commit |
 | 4 | **Verdict:** rerun the gate in a clean sandbox using the definition from `main`; enforce protected paths | A cheating commit is rejected |
