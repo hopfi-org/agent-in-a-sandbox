@@ -116,7 +116,11 @@ if (github.slow) await setTimeout(1_000);
 if (github.signedIn === false) fail("To get started with GitHub CLI, please run:  gh auth login");
 
 if (args[0] === "repo" && args[1] === "view") {
-  print({ nameWithOwner: "owner/repo", url: `https://${host}/owner/repo` });
+  // Tests keep the repo in a local directory. Only a URL of GitHub's own names another one.
+  const name = /^https:\/\/github\.com\/([^/]+\/[^/]+)$/.exec(args[2] ?? "")?.[1] ?? "owner/repo";
+  print({ nameWithOwner: name, url: `https://${host}/${name}` });
+} else if (args[0] === "repo" && args[1] === "clone") {
+  execFileSync("git", ["clone", "--quiet", process.env["STANDIN_REMOTE"] ?? "", args[3] ?? ""]);
 } else if (args[0] === "api" && args.includes("graphql") && field("query")?.startsWith("query")) {
   const number = Number(field("number"));
   const issue = github.issues[number];

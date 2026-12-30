@@ -2,6 +2,7 @@
   "name": "@autopilot/supervisor",
   "version": "0.1.0",
   "private": true,
+  "repository": "https://github.com/hopfi-org/agent-in-a-sandbox",
   "type": "module",
   "bin": {
     "autopilot": "src/cli.ts"

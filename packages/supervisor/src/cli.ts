@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import packageJson from "../package.json" with { type: "json" };
 import { ConfigError, configFileName, parseConfig, type Overrides } from "./config.ts";
+import { liveCheck } from "./live-check.ts";
 import { run } from "./run.ts";
 
 const usage = `Usage: autopilot <command>
@@ -10,6 +11,9 @@ const usage = `Usage: autopilot <command>
   run <ticket>  work on a ticket of the repo you are in
       --planning-model <model>        plan with this model, this run only
       --implementation-model <model>  implement with this model, this run only
+  live-check <repo>
+                check Autopilot against the real sbx, Claude and GitHub,
+                in a throwaway GitHub repo
   --version     print the version
   config        check ${configFileName} here and print the settings in effect`;
 
@@ -18,6 +22,9 @@ async function main(args: string[]): Promise<number> {
     const asked = readRun(args.slice(1));
     if (asked) return run(asked.ticket, process.cwd(), asked.overrides);
   }
+
+  const [name, repo, ...rest] = args;
+  if (name === "live-check" && repo !== undefined && !repo.startsWith("-") && rest.length === 0) return liveCheck(repo);
 
   const command = args.length === 1 ? args[0] : undefined;
 

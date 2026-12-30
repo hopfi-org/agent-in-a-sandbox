@@ -1,0 +1,272 @@
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import packageJson from "../package.json" with { type: "json" };
+import { configFileName, parseConfig } from "./config.ts";
+import { EventLog } from "./event-log.ts";
+import { git } from "./git.ts";
+import { autopilotHome } from "./home.ts";
+import { interruptedText, listenForInterruption, type Interruption } from "./interruption.ts";
+import { findRepo, gh, LiveTicket } from "./live-github.ts";
+import { probeSandbox, sandboxPoints, type Check } from "./live-sandbox.ts";
+import { acquireLock } from "./lock.ts";
+import { killAll } from "./process.ts";
+import { Sbx } from "./sbx.ts";
+import { findSetupProblem } from "./setup.ts";
+import { branchPrefix } from "./ticket.ts";
+
+const guide = join(import.meta.dirname, "../../../docs/live-check.md");
+
+const setUp = "sbx and the Claude login are set up";
+const pullRequest = "A ticket becomes a draft pull request";
+const mainUnmoved = "`main` didn't move";
+const nothingLeft = "Nothing is left over";
+const points = [setUp, ...sandboxPoints("claude"), ...sandboxPoints("shell"), pullRequest, mainUnmoved, nothingLeft];
+
+/** The results so far. Each is printed as soon as it is known. */
+class Report {
+  private readonly passed = new Map<string, boolean>();
+
+  /** Failing one point doesn't keep the others from being checked. */
+  readonly check = async (point: string, check: Check): Promise<void> => {
+    try {
+      const found = await check();
+      this.passed.set(point, true);
+      console.log(`pass  ${point}${found === "" ? "" : ` (${found})`}`);
+    } catch (error) {
+      this.passed.set(point, false);
+      console.log(`FAIL  ${point}: ${(error as Error).message}`);
+    }
+  };
+
+  allPassed = () => [...this.passed.values()].every((passed) => passed);
+
+  /** Prints the result as a whole and returns the exit code. A point that wasn't checked hasn't passed. */
+  finish(): number {
+    for (const point of points.filter((name) => !this.passed.has(name))) console.log(`FAIL  ${point}: not checked`);
+    const count = points.filter((point) => this.passed.get(point)).length;
+    const passed = count === points.length;
+    console.log(`Live check of Autopilot ${packageJson.version}: ${passed ? "pass" : "FAIL"}, ${String(count)} of ${String(points.length)} points passed.`);
+    return passed ? 0 : 1;
+  }
+}
+
+/**
+ * Checks Autopilot against the real `sbx`, Claude and GitHub, in a throwaway
+ * repo. Returns the exit code: 0 only if every point passed.
+ */
+export async function liveCheck(given: string): Promise<number> {
+  const home = join(autopilotHome(), "live-check");
+  mkdirSync(home, { recursive: true });
+  const checkout = mkdtempSync(join(tmpdir(), "autopilot-live-check-"));
+  const interruption = listenForInterruption();
+  let release: (() => void) | null = null;
+  try {
+    release = acquireLock(join(home, "live-check.lock"));
+    if (!release) throw new Error("Another live check is active.");
+    const repo = await findRepo(given);
+    if (repo === (await findRepo(packageJson.repository))) throw new Error(refusal(repo));
+    await gh(["repo", "clone", repo, checkout, "--", "--quiet"]);
+    if (await isAutopilot(checkout)) throw new Error(refusal(repo));
+    void once(interruption.insisted, "abort").then(() => {
+      killAll();
+      console.error(`The live check was interrupted twice. Look for what is left in ${repo} and with \`sbx ls\`.`);
+      process.exit(1);
+    });
+    return await checkAll({ repo, checkout, home, interruption });
+  } catch (error) {
+    console.error((error as Error).message);
+    return 1;
+  } finally {
+    interruption.stopListening();
+    release?.();
+    rmSync(checkout, { recursive: true, force: true });
+  }
+}
+
+const refusal = (repo: string) => `${repo} is Autopilot's own repo. The live check needs a throwaway repo, see ${guide}.`;
+
+/** Whether this is Autopilot's source, whatever the repo is called: a fork or a copy counts too. */
+async function isAutopilot(checkout: string): Promise<boolean> {
+  const manifests = await git(checkout, "ls-files", "--", "package.json", "*/package.json");
+  return manifests
+    .split("\n")
+    .filter((path) => path !== "")
+    .some((path) => readFileSync(join(checkout, path), "utf8").includes(`"${packageJson.name}"`));
+}
+
+interface CheckInput {
+  repo: string;
+  checkout: string;
+  home: string;
+  interruption: Interruption;
+}
+
+async function checkAll({ repo, checkout, home, interruption }: CheckInput): Promise<number> {
+  const id = randomBytes(4).toString("hex");
+  const log = new EventLog(join(home, "logs", `${new Date().toISOString().replaceAll(":", "-")}-live-check-${id}.jsonl`));
+  const sbx = new Sbx(log, interruption.signal);
+  const report = new Report();
+  const mainOnGitHub = () => git(checkout, "ls-remote", "origin", "refs/heads/main");
+  let ticket: LiveTicket | undefined;
+  let main: string | undefined;
+
+  try {
+    // Read first: without it, nothing else makes sense.
+    const { allowedHosts } = parseConfig(await git(checkout, "show", `origin/main:${configFileName}`));
+    main = await mainOnGitHub();
+    await report.check(setUp, async () => {
+      const problem = await findSetupProblem(sbx);
+      if (problem !== null) throw new Error(problem);
+      return "";
+    });
+    if (report.allPassed()) {
+      for (const agent of ["claude", "shell"] as const) {
+        await probeSandbox(agent, { sbx, log, clone: checkout, allowedHosts, report: report.check });
+      }
+    }
+    interruption.signal.throwIfAborted();
+    // No agent is let into a sandbox that isn't closed, and no quota is spent on it.
+    if (report.allPassed()) {
+      const opened = (ticket = await LiveTicket.open(repo, `Autopilot live check ${id}`, ticketBody(id)));
+      await report.check(pullRequest, () => runTicket(opened, { id, checkout, home, interruption }));
+    }
+  } catch (error) {
+    console.log(`The live check stopped: ${(error as Error).message}`);
+  }
+
+  if (main !== undefined) {
+    await report.check(mainUnmoved, async () => {
+      if ((await mainOnGitHub()) !== main) throw new Error("It is at another commit than before.");
+      return "";
+    });
+  }
+  await report.check(nothingLeft, () => cleanUp({ sbx, checkout, home, ticket }));
+  const exitCode = report.finish();
+  console.log(`Event logs: ${join(home, "logs")}`);
+  return exitCode;
+}
+
+const fileFor = (id: string) => `live-check/${id}.txt`;
+
+/** As small as a ticket can be. It uses little quota, and leaves nothing to ask. */
+const ticketBody = (id: string) => `## What to build
+
+Add the file \`${fileFor(id)}\`. It contains exactly one line: \`${id}\`. Change nothing else.
+
+## Acceptance criteria
+
+- [ ] \`${fileFor(id)}\` exists and contains exactly the line \`${id}\`
+
+## Test seams
+
+- None. The file is all there is, so don't write a test.
+
+## Invariants
+
+None
+
+## Allowed protected paths
+
+None
+`;
+
+interface RunInput extends Omit<CheckInput, "repo"> {
+  id: string;
+}
+
+/** Has Autopilot work on the ticket exactly as a user would, and looks at the result on GitHub. */
+async function runTicket(ticket: LiveTicket, { id, checkout, home, interruption }: RunInput): Promise<string> {
+  const cli = join(import.meta.dirname, "cli.ts");
+  const args = ["--disable-warning=ExperimentalWarning", cli, "run", String(ticket.number)];
+  const child = spawn(process.execPath, args, { cwd: checkout, env: { ...process.env, AUTOPILOT_HOME: home }, stdio: "inherit" });
+  // Ctrl-C in a terminal reaches the run by itself. It takes both as one.
+  const pass = () => child.kill("SIGINT");
+  interruption.signal.addEventListener("abort", pass, { once: true });
+  const [exitCode] = (await once(child, "close")) as [number | null];
+  interruption.signal.removeEventListener("abort", pass);
+  if (interruption.signal.aborted) throw new Error(interruptedText);
+  if (exitCode !== 0) throw new Error(`The run exited with ${String(exitCode)}.`);
+
+  const [pull, ...others] = await ticket.pulls();
+  if (!pull || others.length > 0) throw new Error(`There are ${String(pull ? others.length + 1 : 0)} pull requests instead of one.`);
+  if (!pull.isDraft) throw new Error(`${pull.url} is not a draft.`);
+  if (pull.baseRefName !== "main") throw new Error(`${pull.url} is against ${pull.baseRefName}.`);
+  const paths = pull.files.map(({ path }) => path);
+  if (paths.join() !== fileFor(id)) throw new Error(`${pull.url} changes ${paths.join(", ")}.`);
+  await git(checkout, "fetch", "--quiet", "origin", pull.headRefName);
+  if ((await git(checkout, "show", `FETCH_HEAD:${fileFor(id)}`)) !== id) throw new Error(`${pull.url} has the wrong content.`);
+  return pull.url;
+}
+
+interface CleanUpInput {
+  sbx: Sbx;
+  checkout: string;
+  home: string;
+  ticket: LiveTicket | undefined;
+}
+
+/** Removes what the live check made, and then looks whether it is gone. */
+async function cleanUp({ sbx, checkout, home, ticket }: CleanUpInput): Promise<string> {
+  const problems: string[] = [];
+  // Whatever can't be removed, the rest still has to go.
+  const attempt = async (what: string, step: () => Promise<unknown>) => {
+    try {
+      await step();
+    } catch (error) {
+      problems.push(`${what}: ${(error as Error).message}`);
+    }
+  };
+  const expectNone = (left: string[]) => {
+    if (left.length > 0) throw new Error(`still there: ${left.join(", ")}`);
+  };
+
+  await attempt("sandboxes", async () => {
+    const made = sandboxesMade(join(home, "logs"));
+    const left = async () => {
+      const existing = JSON.parse(await sbx.callOrThrow(["ls", "--json"])) as { name: string }[];
+      return existing.map(({ name }) => name).filter((name) => made.has(name));
+    };
+    for (const name of await left()) await sbx.call(["rm", "--force", name]);
+    expectNone(await left());
+  });
+  if (ticket) {
+    await attempt("pull requests", async () => {
+      for (const pull of await ticket.pulls()) await ticket.closePull(pull);
+      expectNone((await ticket.pulls()).map(({ url }) => url));
+    });
+    await attempt("branches", async () => {
+      const left = async () => {
+        const refs = await git(checkout, "ls-remote", "origin", `refs/heads/${branchPrefix(ticket.number)}*`);
+        return refs.split("\n").flatMap((line) => line.split("\t")[1] ?? []);
+      };
+      const branches = await left();
+      if (branches.length > 0) await git(checkout, "push", "--quiet", "origin", "--delete", ...branches);
+      expectNone(await left());
+    });
+    await attempt("ticket", async () => {
+      await ticket.close();
+      if (await ticket.isOpen()) throw new Error(`#${String(ticket.number)} is still open`);
+    });
+  }
+  // The logs stay, to look into what failed.
+  for (const directory of ["clones", "failures"]) rmSync(join(home, directory), { recursive: true, force: true });
+  if (problems.length > 0) throw new Error(problems.join("; "));
+  return "";
+}
+
+/** Every sandbox that a live check on this Mac has tried to make. The logs hold no other runs. */
+function sandboxesMade(logs: string): Set<string> {
+  const names = new Set<string>();
+  for (const file of readdirSync(logs)) {
+    for (const line of readFileSync(join(logs, file), "utf8").split("\n")) {
+      if (!line.includes(`"create"`)) continue;
+      const { args } = JSON.parse(line) as { args?: string[] };
+      if (args?.[0] === "create") names.add(args[args.indexOf("--name") + 1] ?? "");
+    }
+  }
+  return names;
+}

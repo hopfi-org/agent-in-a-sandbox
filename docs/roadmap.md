@@ -31,6 +31,7 @@ Folders are added when a step needs them.
 │   ├── adr/                  # decisions
 │   ├── agents/               # settings for the engineering skills
 │   ├── research/             # findings from trials
+│   ├── setup.md, live-check.md
 │   └── roadmap.md
 ├── .claude/skills/           # adapted skills for humans: to-spec, to-tickets
 ├── packages/
