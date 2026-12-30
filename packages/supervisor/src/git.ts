@@ -2,7 +2,9 @@ import { execute } from "./process.ts";
 
 /** Runs Git and returns its output, or throws with what Git said. */
 export async function git(cwd: string, ...args: string[]): Promise<string> {
-  const run = await execute("git", args, { cwd });
+  // Nobody is there to type a password: without one, Git has to fail, not wait.
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+  const run = await execute("git", args, { cwd, env });
   if (run.exitCode !== 0) throw new Error(`git ${args.join(" ")} failed: ${run.stderr.trim()}`);
   return run.stdout.trim();
 }

@@ -6,7 +6,7 @@ import { git } from "./git.ts";
 import type { Outcome } from "./outcome.ts";
 import { allowHosts, createSandbox, removeSandbox, sandboxName } from "./sandbox.ts";
 import type { Sbx } from "./sbx.ts";
-import type { Ticket } from "./ticket.ts";
+import { attemptNumber, branchPrefix, type Ticket } from "./ticket.ts";
 import { reachVerdict, type Verdict } from "./verdict.ts";
 
 /** Lists the commits in the sandbox that are neither on the branch nor from the host. */
@@ -21,10 +21,24 @@ export interface AttemptInput {
   log: EventLog;
 }
 
+/** An attempt whose verdict is a pass, and the commits it is about. */
+export interface PassedAttempt {
+  kind: "passed";
+  base: string;
+  branch: string;
+  verdict: Verdict;
+  /** Where the work is, and what couldn't be cleaned up. */
+  report: string;
+}
+
 async function nextBranch(clone: string, ticket: number): Promise<{ number: number; branch: string }> {
-  const prefix = `autopilot/ticket-${String(ticket)}-attempt-`;
-  const existing = await git(clone, "for-each-ref", "--format=%(refname:short)", `refs/heads/${prefix}*`);
-  const numbers = existing.split("\n").map((name) => Number(name.slice(prefix.length)));
+  const prefix = branchPrefix(ticket);
+  // Branches on GitHub count too: the clone may be newer than they are.
+  const [here, onGitHub] = await Promise.all([
+    git(clone, "for-each-ref", "--format=%(refname:lstrip=2)", `refs/heads/${prefix}*`),
+    git(clone, "for-each-ref", "--format=%(refname:lstrip=3)", `refs/remotes/origin/${prefix}*`),
+  ]);
+  const numbers = [...here.split("\n"), ...onGitHub.split("\n")].map(attemptNumber);
   const number = Math.max(0, ...numbers) + 1;
   return { number, branch: `${prefix}${String(number)}` };
 }
@@ -33,7 +47,13 @@ async function nextBranch(clone: string, ticket: number): Promise<{ number: numb
  * One attempt in one fresh sandbox. The sandbox is deleted only once there is
  * nothing in it that the host doesn't have.
  */
-export async function runAttempt({ ticket, clone, config, sbx, log }: AttemptInput): Promise<Outcome> {
+export async function runAttempt({
+  ticket,
+  clone,
+  config,
+  sbx,
+  log,
+}: AttemptInput): Promise<PassedAttempt | Outcome> {
   const { number, branch } = await nextBranch(clone, ticket.number);
   const base = await git(clone, "rev-parse", "HEAD");
   const sandbox = sandboxName(`ticket-${String(ticket.number)}-${String(number)}`);
@@ -89,5 +109,5 @@ export async function runAttempt({ ticket, clone, config, sbx, log }: AttemptInp
   }
   const kept = verdict.keptSandbox === undefined ? "" : ` The sandbox ${verdict.keptSandbox} could not be deleted.`;
   if (!verdict.passed) return { kind: "failure", message: `Verdict: fail. ${verdict.reason}\n${work}${kept}` };
-  return { kind: "work fetched", message: `Verdict: pass. ${work}${kept}` };
+  return { kind: "passed", base, branch, verdict, report: `${work}${kept}` };
 }

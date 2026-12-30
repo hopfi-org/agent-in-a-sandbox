@@ -9,6 +9,8 @@ export interface Finished {
 
 export interface Options {
   cwd?: string;
+  /** The program's whole environment, if not ours. */
+  env?: NodeJS.ProcessEnv;
   /** Given to the program on its standard input. */
   input?: string;
   /** Called with each line of output as it arrives. */
@@ -16,9 +18,9 @@ export interface Options {
 }
 
 export function execute(program: string, args: string[], options: Options = {}): Promise<Finished> {
-  const { cwd, input, onLine } = options;
+  const { cwd, env, input, onLine } = options;
   return new Promise((resolve, reject) => {
-    const child = spawn(program, args, { cwd, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
+    const child = spawn(program, args, { cwd, env, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
     const output = { stdout: "", stderr: "" };
     let pending = "";
     let failed: Error | undefined;

@@ -16,8 +16,8 @@ beforeAll(() => {
   });
   for (const file of files.split("\0")) {
     // This test stays out of the copy, or the gate would run itself for ever. The
-    // slow tests of `run` stay out too: the copy's gate runs once for every case here.
-    if (file === "" || /(gate|run|ticket)\.test\.ts$/.test(file) || !existsSync(join(repo, file))) continue;
+    // slow tests, which start whole runs, stay out too: the copy's gate runs once for every case here.
+    if (file === "" || /(agent|gate|pull-request|run|ticket|verdict)\.test\.ts$/.test(file) || !existsSync(join(repo, file))) continue;
     mkdirSync(dirname(join(copy, file)), { recursive: true });
     cpSync(join(repo, file), join(copy, file));
   }

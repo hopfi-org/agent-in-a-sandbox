@@ -1,9 +1,24 @@
-/** What the supervisor needs from an issue tracker. It only reads so far. */
+/** What the supervisor needs from an issue tracker. */
 export interface Tracker {
   /** The ticket with this number, or null if there is none. */
   readTicket(number: number): Promise<TrackedTicket | null>;
   /** Whether this person has write access to the target repo. */
   canWrite(login: string): Promise<boolean>;
+  /** The open pull requests from the target repo's own branches, not from forks. */
+  listOpenPullRequests(): Promise<OpenPullRequest[]>;
+  /** Opens a draft pull request from a pushed branch against `main` and returns its URL. */
+  openDraftPullRequest(draft: PullRequestDraft): Promise<string>;
+}
+
+export interface OpenPullRequest {
+  url: string;
+  branch: string;
+}
+
+export interface PullRequestDraft {
+  branch: string;
+  title: string;
+  body: string;
 }
 
 /** A person's login. Where null stands instead, it was a bot or an account that is gone. */
@@ -17,6 +32,7 @@ export interface TrackedText {
 
 export interface TrackedTicket extends TrackedText {
   open: boolean;
+  title: string;
   labels: string[];
   /** Every time a label was applied, oldest first. */
   labelled: { label: string; by: Login | null }[];

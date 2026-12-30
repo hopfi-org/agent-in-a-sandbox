@@ -1,5 +1,6 @@
 import { posix } from "node:path";
 import type { AttemptInput } from "./attempt.ts";
+import { readChanges, type Change } from "./changes.ts";
 import { configFileName } from "./config.ts";
 import { git } from "./git.ts";
 import { allowHosts, createSandbox, removeSandbox, sandboxName } from "./sandbox.ts";
@@ -7,6 +8,11 @@ import { allowHosts, createSandbox, removeSandbox, sandboxName } from "./sandbox
 export interface Verdict {
   passed: boolean;
   reason: string;
+  /** The commit that was judged. */
+  tip: string;
+  changes: Change[];
+  /** The changes to protected paths. In a pass, the ticket allows them all. */
+  protectedChanges: Change[];
   /** The verdict's sandbox, if it couldn't be deleted. */
   keptSandbox?: string;
 }
@@ -31,26 +37,26 @@ async function judge(input: VerdictInput): Promise<Verdict> {
   const { ticket, clone, base, branch, config } = input;
   const tip = await git(clone, "rev-parse", branch);
   if ((await git(clone, "rev-list", "--count", `${base}..${tip}`)) === "0") {
-    return { passed: false, reason: "The attempt has no commits." };
+    return { passed: false, reason: "The attempt has no commits.", tip, changes: [], protectedChanges: [] };
   }
 
   const links = await linksIn(clone, base);
-  // Without rename detection, a renamed file also shows under its old name.
-  const diff = await git(clone, "diff", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", base, tip);
+  const changes = await readChanges(clone, base, tip);
   const protectedPaths = followLinks(config.protectedPaths, links);
-  const forbidden = diff
-    .split("\0")
-    .filter((path) => path !== "" && isUnder(path, protectedPaths))
+  const protectedChanges = changes.filter(({ path }) => isUnder(path, protectedPaths));
+  const judged = { tip, changes, protectedChanges };
+  const forbidden = protectedChanges
+    .map(({ path }) => path)
     .filter((path) => !isUnder(path, ticket.allowedProtectedPaths));
   if (forbidden.length > 0) {
     const reason = `The attempt changes protected paths that the ticket doesn't allow: ${forbidden.join(", ")}.`;
-    return { passed: false, reason };
+    return { passed: false, reason, ...judged };
   }
 
   const fromMain = followLinks([config.gate, configFileName, ...config.gateFiles], links);
   const { exitCode, keptSandbox } = await runGate(input, tip, fromMain);
   const reason = exitCode === 0 ? "The gate passed." : `The gate failed with exit code ${String(exitCode)}.`;
-  return { passed: exitCode === 0, reason, ...(keptSandbox !== undefined && { keptSandbox }) };
+  return { passed: exitCode === 0, reason, ...judged, ...(keptSandbox !== undefined && { keptSandbox }) };
 }
 
 const withoutSlash = (path: string) => path.replace(/\/$/, "");
