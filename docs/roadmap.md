@@ -2,7 +2,7 @@
 
 Autopilot takes tickets that a human has approved and turns them into pull requests without supervision. This page lists the steps to get there, in order. Terms are defined in [GLOSSARY.md](../GLOSSARY.md); the reasons behind the main decisions are in [adr/](adr/).
 
-**Status (2026-12-30):** Stage 0 design agreed. Next up is the [sandbox trial](#before-stage-0).
+**Status (2026-12-30):** the [sandbox trial](research/2026-12-30-sandbox-trial.md) confirmed the Stage 0 design. Next up are the [adapted planning skills](#before-stage-0).
 
 ## How it works
 
@@ -30,6 +30,7 @@ Folders are added when a step needs them.
 ├── docs/
 │   ├── adr/                  # decisions
 │   ├── agents/               # settings for the engineering skills
+│   ├── research/             # findings from trials
 │   └── roadmap.md
 ├── .claude/skills/           # adapted skills for humans: to-spec, to-tickets
 ├── packages/
@@ -57,16 +58,7 @@ Each target repo has an `autopilot.config.json`. The user can override the model
 
 ## Before Stage 0
 
-**Sandbox trial.** A throwaway experiment, because several decisions rest on `sbx` behaviour we have only read about. It must answer:
-
-| Question | If the answer is no |
-|---|---|
-| Does one Claude Pro login work across fresh sandboxes? | Reopen [ADR 0003](adr/0003-one-fresh-sandbox-per-attempt.md) |
-| Does the login token stay out of the sandbox? | Decide whether the risk is acceptable |
-| Do commits come back through clone mode? | Find another way to return work |
-| Is startup fast enough for a sandbox per attempt? | Prebuild the sandbox, or reopen ADR 0003 |
-| Does `claude -p` work with only Bash and a short system prompt? | Allow more tools or a longer prompt |
-| Can network access be limited to the model and package registries? | Revisit [ADR 0008](adr/0008-agents-have-no-github-access.md) |
+**Sandbox trial: done.** Login, isolation, returning commits, startup time, Bash-only operation and network limits all work as the decisions assume. The [trial notes](research/2026-12-30-sandbox-trial.md) list what Stage 0 must handle.
 
 **Adapted planning skills.** Change `to-spec` and `to-tickets` so that every ticket has fixed, visible sections for test seams, invariants and allowed protected paths. Parent and blocking links use GitHub's own sub-issues and dependencies.
 
@@ -81,7 +73,7 @@ Each step can be demonstrated on its own and builds on the one before.
 | # | Step | Demonstration |
 |---|---|---|
 | 1 | **Foundation:** npm workspace, type check, lint, tests, CI, `autopilot.config.json` | One gate command passes locally and in CI |
-| 2 | **Sandbox round trip:** create a fresh sandbox, run a command, fetch its commit, delete the sandbox | A commit made in a sandbox appears on the host |
+| 2 | **Sandbox round trip:** create a fresh sandbox with Node and a strict network policy, run a command, fetch its commit, delete the sandbox | A commit made in a sandbox appears on the host |
 | 3 | **Agent attempt:** the Claude Code runner, planning and implementation models, adapted `tdd` and `implement` skills, event log | Ticket text from a local file becomes a commit |
 | 4 | **Verdict:** rerun the gate in a clean sandbox using the definition from `main`; enforce protected paths | A cheating commit is rejected |
 | 5 | **GitHub in and out:** read a trusted ticket, push the branch, open a draft pull request that highlights changed or deleted tests | A labelled ticket becomes a draft pull request |
