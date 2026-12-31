@@ -8,8 +8,12 @@ on:
 permissions:
   contents: read
 
+# CI doesn't call scripts/gate.sh: that runs every step one after another on one machine.
+# These jobs run the same commands at the same time, with the test files split between
+# several machines. The script is still the whole gate for developers and for the verdict.
+# packages/supervisor/test/workflow.test.ts fails if CI falls behind it.
 jobs:
-  gate:
+  checks:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -19,4 +23,33 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - run: scripts/gate.sh
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node node_modules/typescript/bin/tsc --project tsconfig.json
+      - run: node node_modules/eslint/bin/eslint.js --config eslint.config.js --max-warnings 0 .
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node node_modules/vitest/vitest.mjs run --config vitest.config.ts --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+
+  gate:
+    needs: [checks, test]
+    # Without this, GitHub skips the job when another fails, and a skipped check doesn't block.
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}
+        run: exit 1
