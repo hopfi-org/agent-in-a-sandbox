@@ -4,7 +4,7 @@ The automated tests use stand-ins for `sbx`, Claude and GitHub, so they can't no
 
 **Run it** before each release, as described in [Make a release](releases.md#make-a-release), and after updating `sbx` or `gh`. It isn't part of the gate or CI.
 
-**It uses** a little of your Claude quota for one tiny ticket, and takes a minute or two. It needs a Mac that is [set up for Autopilot](setup.md).
+**It uses** a little of your Claude quota for one tiny ticket, and takes a minute or two. The first time it can take five minutes or more, because `sbx` has to prepare the sandboxes' images. It needs a Mac that is [set up for Autopilot](setup.md).
 
 ## Prepare a throwaway repo
 
