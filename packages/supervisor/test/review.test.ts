@@ -2,8 +2,9 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import type { Agent } from "./stand-ins/claude.ts";
+import type { GitHub, Issue } from "./stand-ins/gh.ts";
 import { git, targetRepo } from "./target-repo.ts";
-import { collaborator, gitHubWith, outsider, ticketBody } from "./tickets.ts";
+import { collaborator, gitHubWith, outsider, readyIssue, ticketBody } from "./tickets.ts";
 
 type Options = NonNullable<Parameters<typeof targetRepo>[0]>;
 type Repo = ReturnType<typeof targetRepo>;
@@ -94,6 +95,74 @@ test("gives a reviewer the collaborators' ticket text and the base commit, but n
     const skill = /\/usr\/local\/share\/autopilot\/(\S+SKILL\.md)/.exec(prompt)?.[1] ?? "";
     expect(existsSync(join(import.meta.dirname, "../../../sandbox/kit/files", skill))).toBe(true);
   }
+});
+
+const specBody = "Things are for left-handed people.";
+
+/** GitHub with a ticket #3 that was cut from the spec #2. */
+function gitHubWithSpec(spec: Partial<Issue> = {}): GitHub {
+  const { issues, ...rest } = gitHubWith({ parent: 2 });
+  return { ...rest, issues: { ...issues, 2: readyIssue({ body: specBody, labels: [], labeled: [], ...spec }) } };
+}
+
+const reviewPrompts = (repo: Repo, part: string) =>
+  reviews(repo).flatMap(({ prompt }) => (prompt.includes(`the part "${part}"`) ? [prompt] : []));
+const ignoredSpecs = (repo: Repo) => repo.logs().flat().filter((event) => event["type"] === "spec.ignored");
+
+test("gives the body of the ticket's parent to the spec review only", () => {
+  const comments = [
+    { author: collaborator, body: "Said about the spec." },
+    { author: outsider, body: "Shouted about the spec." },
+  ];
+  const { repo, exitCode, stdout } = reviewed({}, { github: gitHubWithSpec({ comments }) });
+
+  expect(exitCode, stdout).toBe(0);
+  const [prompt = ""] = reviewPrompts(repo, "Spec");
+  expect(prompt).toContain("# Ticket #3");
+  expect(prompt).toContain("# The spec (#2)");
+  expect(prompt).toContain("the ticket counts");
+  expect(prompt).toContain(specBody);
+  // Planning, implementation and three reviews.
+  expect(repo.agentCalls()).toHaveLength(5);
+  expect(repo.agentCalls().filter((call) => JSON.stringify(call).includes(specBody))).toHaveLength(1);
+  expect(JSON.stringify(repo.agentCalls())).not.toContain("about the spec.");
+  const started = repo.logs().flat().filter((event) => event["type"] === "attempt.started");
+  expect(started).toHaveLength(1);
+  expect(JSON.stringify(started)).not.toContain(specBody);
+  expect(ignoredSpecs(repo)).toEqual([]);
+});
+
+test.each<[string, Partial<Issue>]>([
+  ["written by an outsider", { author: outsider }],
+  ["edited by an outsider", { editors: [outsider, collaborator] }],
+  ["written by a bot", { author: { __typename: "Bot", login: "collaborator" } }],
+  ["written by a deleted account", { author: null }],
+])("leaves out a spec %s and records that it did", (_case, spec) => {
+  const { repo, exitCode, stdout } = reviewed({}, { github: gitHubWithSpec(spec) });
+
+  expect(exitCode, stdout).toBe(0);
+  expect(reviewPrompts(repo, "Spec")).toHaveLength(1);
+  expect(JSON.stringify([repo.agentCalls(), repo.logs()]) + stdout).not.toContain(specBody);
+  expect(reviewPrompts(repo, "Spec")[0]).not.toContain("# The spec");
+  expect(ignoredSpecs(repo)).toMatchObject([{ number: 2, url: "https://github.com/owner/repo/issues/2" }]);
+});
+
+test("reviews a ticket without a parent against the ticket alone", () => {
+  const { repo, exitCode, stdout } = reviewed({});
+
+  expect(exitCode, stdout).toBe(0);
+  const [standards = ""] = reviewPrompts(repo, "Standards");
+  expect(reviewPrompts(repo, "Spec")).toEqual([standards.replace('the part "Standards"', 'the part "Spec"')]);
+  expect(ignoredSpecs(repo)).toEqual([]);
+});
+
+test("gives the spec to the second try of the spec review too", () => {
+  const { repo, exitCode, stdout } = reviewed({ reviews: { Spec: [{ crash: true }] } }, { github: gitHubWithSpec() });
+
+  expect(exitCode, stdout).toBe(0);
+  const prompts = reviewPrompts(repo, "Spec");
+  expect(prompts).toHaveLength(2);
+  for (const prompt of prompts) expect(prompt).toContain(specBody);
 });
 
 test("gives each try of a review 15 minutes", () => {

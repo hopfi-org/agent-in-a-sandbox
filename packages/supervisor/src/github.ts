@@ -15,6 +15,13 @@ const query = `query($owner: String!, $name: String!, $number: Int!, $cursor: St
         nodes { ... on LabeledEvent { id label { name } actor { __typename login } } }
       }
       blockedBy(first: 100) { pageInfo { hasNextPage } nodes { number state } }
+      parent {
+        number
+        url
+        body
+        author { __typename login }
+        userContentEdits(first: 100) { pageInfo { hasNextPage } nodes { editor { __typename login } } }
+      }
       comments(first: 100, after: $cursor) {
         pageInfo { hasNextPage endCursor }
         nodes {
@@ -44,6 +51,7 @@ interface Issue {
   labels: { nodes: { name: string }[] };
   timelineItems: { nodes: { id: string; label: { name: string }; actor: Actor }[] };
   blockedBy: Page<{ number: number; state: string }>;
+  parent: { number: number; url: string; body: string; author: Actor; userContentEdits: Page<{ editor: Actor }> } | null;
   comments: Page<{ url: string; body: string; author: Actor; userContentEdits: Page<{ editor: Actor }> }>;
 }
 
@@ -124,6 +132,7 @@ export async function githubTracker(url: string, log: EventLog): Promise<Tracker
       pageInfo = next.comments.pageInfo;
     }
 
+    const { parent } = issue;
     return {
       open: issue.state === "OPEN",
       title: issue.title,
@@ -142,6 +151,7 @@ export async function githubTracker(url: string, log: EventLog): Promise<Tracker
         author: comment.author?.login ?? "unknown",
         writers: writersOf(comment),
       })),
+      parent: parent && { number: parent.number, url: parent.url, body: parent.body, writers: writersOf(parent) },
     };
   }
 

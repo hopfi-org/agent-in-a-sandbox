@@ -92,7 +92,7 @@ async function perform({ number, checkout, overrides, home, log, sbx, finished }
       // Read anew each time: an attempt takes long enough for people to change the ticket or `main`.
       const acceptance = await acceptTicket(tracker, number, log);
       if (!acceptance.accepted) return { kind: "stopped early", message: acceptance.reason };
-      const { ticket, title, approvalId } = acceptance;
+      const { ticket, spec, title, approvalId } = acceptance;
       log.record("ticket.accepted", { approvalId });
 
       const { path: clone, base } = await updateOwnClone(home, origin);
@@ -121,7 +121,8 @@ async function perform({ number, checkout, overrides, home, log, sbx, finished }
       if (attempt.kind === "passed") {
         finished.push(`Verdict: pass. The reviews haven't finished.\n${attempt.report}`);
         const { base, verdict } = attempt;
-        const reviewed = await runReviews({ ticket, clone, base, tip: verdict.tip, model: config.reviewModel, sbx, log });
+        const work = { clone, base, tip: verdict.tip };
+        const reviewed = await runReviews({ ticket, spec, ...work, model: config.reviewModel, sbx, log });
         const kept = reviewed.keptSandboxes.map((sandbox) => ` The sandbox ${sandbox} could not be deleted.`).join("");
         const passed = { ...attempt, report: `${attempt.report}${kept}` };
         if (reviewed.kind === "stopped") {
