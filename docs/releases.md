@@ -2,7 +2,7 @@
 
 Autopilot runs from a release, installed outside any checkout. It can then work on its own repo without changing itself: a merged change takes effect only when you upgrade ([why](adr/0005-autopilot-runs-from-a-pinned-release.md)). Only the live check before a release runs from a checkout.
 
-Releases have no dependencies to install. You need Node 24, at least 24.3, or another version that [package.json](../package.json) allows. Each version has its own folder in `~/.local/share/autopilot`, and the link `~/.local/bin/autopilot` decides which one runs. `~/.local/bin` must be on your `PATH`. First [set up your Mac](setup.md).
+Releases have no dependencies to install. You need Node 24, at least 24.3, or another version that [package.json](../package.json) allows. Each version has its own folder in `~/.autopilot/releases`, and the link `~/.local/bin/autopilot` decides which one runs. `~/.local/bin` must be on your `PATH`. First [set up your Mac](setup.md).
 
 [Releases on GitHub](https://github.com/hopfi-org/agent-in-a-sandbox/releases) lists the versions.
 
@@ -13,7 +13,7 @@ Set the version you want, then run the rest as it is:
 ```
 version=v0.1.0
 
-folder=~/.local/share/autopilot/$version
+folder=~/.autopilot/releases/$version
 [ ! -e "$folder" ] &&
   mkdir -p "$folder.partial" ~/.local/bin &&
   gh release download "$version" --repo hopfi-org/agent-in-a-sandbox --archive tar.gz --output "$folder.tar.gz" --clobber &&
@@ -34,12 +34,12 @@ A run that is already going on finishes with the version it started with.
 Every version you installed is still there. A folder that ends in `.partial` is from an installation that failed. Point the link at the one you want:
 
 ```
-ls ~/.local/share/autopilot
+ls ~/.autopilot/releases
 version=v0.1.0
-ln -sfn ~/.local/share/autopilot/$version/packages/supervisor/src/cli.ts ~/.local/bin/autopilot
+ln -sfn ~/.autopilot/releases/$version/packages/supervisor/src/cli.ts ~/.local/bin/autopilot
 ```
 
-To remove a version you no longer need, delete its folder.
+To remove a version you no longer need, delete its folder. `~/.autopilot` also holds the installed versions, next to Autopilot's own data, so deleting all of it removes them too.
 
 ## Make a release
 
