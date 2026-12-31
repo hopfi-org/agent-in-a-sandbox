@@ -8,6 +8,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
+import { hangTime } from "../limits.ts";
 import type { Agent } from "./claude.ts";
 
 export interface Scenario {
@@ -107,7 +108,7 @@ switch (subcommand) {
     if (scenario.loseVerdict && limited && !claude) rmSync(sandbox(name), { recursive: true });
     if (!existsSync(sandbox(name))) fail(125, `error: sandbox '${name}' not found`);
     if (scenario.unstoppable && rest.some((arg) => arg.includes("kill "))) fail(1, "stand-in: nothing can be stopped");
-    const deadline = Date.now() + 40_000;
+    const deadline = Date.now() + hangTime;
     while (scenario.waitFor !== undefined && !existsSync(scenario.waitFor) && Date.now() < deadline) await setTimeout(20);
     const stdio = [interactive ? "inherit" : "ignore", "inherit", "inherit"] as const;
     // A sandbox has programs that the host lacks.
