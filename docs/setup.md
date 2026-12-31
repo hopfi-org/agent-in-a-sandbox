@@ -1,6 +1,6 @@
 # Setting up a Mac for Autopilot
 
-Do this once per Mac. You need an Apple silicon Mac with macOS 14 or later, Homebrew, a Docker account and a Claude subscription.
+Do this once per Mac, then [install Autopilot](releases.md). You need an Apple silicon Mac with macOS 14 or later, Homebrew, a Docker account and a Claude subscription.
 
 ## 1. Install Docker Sandboxes
 
