@@ -2,7 +2,7 @@
 
 Autopilot takes tickets that a human has approved and turns them into pull requests without supervision. This page lists the steps to get there, in order. Terms are defined in [GLOSSARY.md](../GLOSSARY.md); the reasons behind the main decisions are in [adr/](adr/).
 
-**Status (2026-12-31):** Stage 0 is done. Autopilot v0.1.0 passed the [live check](live-check.md) and completed its [first flight](research/2026-12-31-first-flight.md). Next is the design session for Stage 1.
+**Status (2026-12-31):** Stage 0 is done. Autopilot v0.1.0 passed the [live check](live-check.md) and completed its [first flight](research/2026-12-31-first-flight.md). Stage 1 is [specified](https://github.com/hopfi-org/agent-in-a-sandbox/issues/30); its tickets are next.
 
 ## How it works
 
@@ -89,11 +89,15 @@ Each stage starts with its own design session, spec and tickets. The open questi
 
 ### Stage 1: many tickets, unattended
 
-**Done when** Autopilot works through a whole spec overnight, stopping only for questions, merges and quota.
+**Done when** `autopilot work <spec>` has worked through a real spec of at least four tickets, some of them independent. It ran overnight, stopped only for questions and merges, and waited for at least one real quota reset.
 
-- Work through the frontier in order, still one attempt at a time.
-- Wait when the Claude Pro limit is reached and continue after it resets. Waiting does not count towards the time or attempt limit.
-- Review each passing attempt in three separate passes: coding standards, match with the spec, and whether checks were weakened. Pull requests then open as ready for review instead of draft.
+- Work through the frontier of one spec in the order listed on GitHub, still one attempt at a time. Tickets [wait until their blockers are merged](adr/0009-tickets-wait-for-merged-blockers.md).
+- Leave part of the quota to the user, wait for the 5-hour limit to reset, and end at the weekly limit. Waiting does not count towards the time or attempt limit.
+- Review passing work in three separate passes: coding standards, match with the spec, and weakened checks. Must-fix findings get one fix round. Pull requests with nothing left to fix open as ready for review instead of draft. [The verdict still decides](adr/0010-reviews-advise-the-verdict-decides.md).
+- Collect notes in one ticket for a later session.
+- Redo pull requests that conflict with `main`, and leave rejected ones until a human makes the ticket ready again.
+
+The details are in the [spec](https://github.com/hopfi-org/agent-in-a-sandbox/issues/30). Reviews are built and released first, so that Autopilot already reviews the rest of its work on this stage.
 
 ### Stage 2: formal verification of the supervisor
 

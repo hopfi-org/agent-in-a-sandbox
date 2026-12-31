@@ -15,7 +15,7 @@ The deterministic part of Autopilot that chooses tickets, starts agents and deci
 _Avoid_: Orchestrator, scheduler, harness
 
 **Agent**:
-The model-driven worker that carries out one attempt at one ticket inside a sandbox.
+A model-driven worker that carries out one attempt, review or fix round inside a sandbox.
 _Avoid_: Bot, worker, subagent
 
 **Runner**:
@@ -57,8 +57,16 @@ One try by one agent at one ticket, from a clean start to a verdict or a stop.
 _Avoid_: Run, session, iteration
 
 **Sandbox**:
-The isolated machine in which exactly one attempt, or one verdict, takes place.
+The isolated machine in which exactly one attempt, verdict, review or fix round takes place.
 _Avoid_: Container, VM, environment
+
+**Quota**:
+How much the user's Claude subscription allows within 5 hours and within a week.
+_Avoid_: Budget, rate limit, credits
+
+**Quota limit**:
+The share of the quota from which Autopilot starts no new attempt, so that the user keeps the rest.
+_Avoid_: Threshold, reserve
 
 ### Trust
 
@@ -69,6 +77,26 @@ _Avoid_: Pipeline, CI, verify step
 **Verdict**:
 The supervisor's own pass or fail result from running the gate on an attempt's work. An agent's gate results are never a verdict.
 _Avoid_: Result, status
+
+**Review**:
+An agent's reading of work that already has a passing verdict, for one purpose: standards, match with the spec, or weakened checks. It reports findings and never changes the verdict.
+_Avoid_: Verdict, approval, check
+
+**Finding**:
+One problem that a review reports, at a specific place in the work. It is either a must-fix finding or a note.
+_Avoid_: Issue, comment, error
+
+**Must-fix finding**:
+A finding that names a breached standard, an unmet requirement or a weakened check.
+_Avoid_: Blocker, critical issue
+
+**Note**:
+A finding that isn't worth holding up the work. Notes are collected for a human to go through later.
+_Avoid_: Nitpick, warning, minor issue
+
+**Fix round**:
+The one chance to resolve must-fix findings before the pull request opens. It is not an attempt and never counts as a failed one.
+_Avoid_: Retry, second attempt
 
 **Protected path**:
 A part of a target repo that an attempt may not change unless its ticket explicitly allows it.
