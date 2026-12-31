@@ -51,13 +51,13 @@ Each target repo has an `autopilot.config.json`. The user can override the model
 | Setting | Meaning | Default |
 |---|---|---|
 | Planning model | Works out the approach at the start of each attempt; after a failure, starts by studying the gate output | Same as implementation |
-| Implementation model | Writes the code and tests | Sonnet |
+| Implementation model | Writes the code and tests, also in the fix round | Sonnet |
 | Review model | Reviews work that passed | Same as implementation |
 | Gate | The one script that must succeed | None, required |
 | Protected paths | What an attempt may not change | None |
 | Allowed hosts | Hosts a sandbox may reach besides those the runner needs | None |
 | Merge policy | `human` or `auto` | `human` |
-| Time limit | Longest the agent may work in one attempt; the verdict's gate may take as long again | 60 minutes |
+| Time limit | Longest the agent may work in one attempt; each verdict's gate and the fix round may take as long again | 60 minutes |
 | Attempt limit | Failed attempts before a human is asked | 2 |
 
 ## Before Stage 0

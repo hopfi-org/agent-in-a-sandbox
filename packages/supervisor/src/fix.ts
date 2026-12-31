@@ -1,0 +1,151 @@
+import { ticketText } from "./agent.ts";
+import type { AttemptInput, PassedAttempt } from "./attempt.ts";
+import { claudeRunner } from "./claude.ts";
+import { git } from "./git.ts";
+import { interruptedText } from "./interruption.ts";
+import { agentFiles } from "./kit.ts";
+import { findingText, type Finding } from "./review.ts";
+import type { StepResult } from "./runner.ts";
+import { allowHosts, createSandbox, removeSandbox, sandboxName } from "./sandbox.ts";
+import type { Ticket } from "./ticket.ts";
+import { fetchWork, setIdentity } from "./work.ts";
+
+/** What the agent says about one finding. */
+export interface Answer {
+  /** The finding's number, counted from 1. */
+  finding: number;
+  fixed: boolean;
+  /** Why it isn't fixed, if the agent said so. */
+  reason?: string;
+}
+
+export type FixResult = {
+  /** What couldn't be cleaned up, as sentences for the report. */
+  kept: string;
+  /** The branch that holds the fix round's commits, if it could be fetched. */
+  branch?: string;
+} & (
+  | { kind: "finished"; branch: string; answers: Answer[] }
+  /** The fix can't be used, and the run can go on without it. */
+  | { kind: "dropped"; reason: string }
+  /** Nothing more can be done in this run. */
+  | { kind: "stopped"; reason: string }
+);
+
+const resultSchema = {
+  type: "object",
+  properties: {
+    answers: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          finding: { type: "integer" },
+          fixed: { type: "boolean" },
+          // Not required: an answer that lacks one shouldn't cost the fix its whole result.
+          reason: { type: "string", description: "Why the finding isn't fixed. Always give it when `fixed` is false." },
+        },
+        required: ["finding", "fixed"],
+      },
+    },
+  },
+  required: ["answers"],
+  additionalProperties: false,
+};
+
+interface FixInput extends AttemptInput {
+  attempt: PassedAttempt;
+  /** What must be fixed. */
+  findings: Finding[];
+}
+
+/**
+ * Has one agent resolve the findings, on a branch of its own that starts from
+ * the commits that passed. The sandbox is deleted only once there is nothing in
+ * it that the host doesn't have.
+ */
+export async function runFix({ ticket, clone, config, sbx, log, attempt, findings }: FixInput): Promise<FixResult> {
+  const interrupted = () => sbx.interrupted.aborted;
+  if (interrupted()) return { kind: "stopped", reason: interruptedText, kept: "" };
+
+  const branch = `${attempt.branch}-fix`;
+  const sandbox = sandboxName(`ticket-${String(ticket.number)}-fix`);
+  const runner = claudeRunner(sbx, log);
+  let created = false;
+  let mayHoldWork = false;
+  let step: StepResult | undefined;
+  let problem: string | undefined;
+  try {
+    await createSandbox(sbx, log, { name: sandbox, agent: "claude", clone });
+    created = true;
+    sbx.interrupted.throwIfAborted();
+    await allowHosts(sbx, log, sandbox, [...runner.hosts, ...config.allowedHosts]);
+    await sbx.callOrThrow(["exec", sandbox, "git", "checkout", "--quiet", "-b", branch, attempt.verdict.tip]);
+    await setIdentity(sbx, sandbox);
+
+    log.record("fix.started", { branch, findings });
+    mayHoldWork = true;
+    step = await runner.run({
+      name: "fix",
+      sandbox,
+      model: config.implementationModel,
+      prompt: fixPrompt(ticket, attempt.base, findings),
+      resultSchema,
+      seconds: config.timeLimitMinutes * 60,
+    });
+    // Whatever became of the agent, what it committed is kept.
+    await fetchWork({ sbx, log, clone, sandbox, branch });
+  } catch (error) {
+    problem = (error as Error).message;
+  }
+
+  let kept = "";
+  if (mayHoldWork && problem !== undefined) {
+    log.record("sandbox.kept", { sandbox });
+    kept = ` The fix round's sandbox ${sandbox} is kept, so that its work can be rescued.`;
+  } else if (!(await removeSandbox(sbx, log, sandbox)) && created) {
+    // A sandbox that was never made isn't left over, but a call that failed may still have made one.
+    kept = ` The sandbox ${sandbox} could not be deleted.`;
+  }
+  const fetched = (await git(clone, "branch", "--list", branch)) !== "";
+  const where = { kept, ...(fetched && { branch }) };
+
+  if (interrupted()) return { kind: "stopped", reason: interruptedText, ...where };
+  if (step?.ok === false && step.outOfQuota) return { kind: "stopped", reason: step.reason, ...where };
+  const dropped = (reason: string): FixResult => ({ kind: "dropped", reason, ...where });
+  if (problem !== undefined) return dropped(problem);
+  if (step?.ok !== true) {
+    if (step?.timedOut) return dropped(`The agent was stopped at the time limit of ${String(config.timeLimitMinutes)} minutes.`);
+    return dropped(`The fix round broke off. ${step?.reason ?? ""}`);
+  }
+  const answers = readAnswers(step.structured);
+  if (answers === null) {
+    const got = step.structured === undefined ? "nothing" : JSON.stringify(step.structured);
+    return dropped(`The agent returned an invalid result: ${got}.`);
+  }
+  log.record("fix.finished", { branch, answers });
+  return { kind: "finished", branch, answers, kept };
+}
+
+/** The usable answers of a result, or null if it has no list of them. */
+function readAnswers(result: unknown): Answer[] | null {
+  const { answers } = (result ?? {}) as { answers?: unknown };
+  if (!Array.isArray(answers)) return null;
+  return answers.flatMap((given: unknown) => {
+    const { finding, fixed, reason } = (given ?? {}) as Record<string, unknown>;
+    if (typeof finding !== "number" || typeof fixed !== "boolean") return [];
+    const why = !fixed && typeof reason === "string" ? reason.trim() : "";
+    return [{ finding, fixed, ...(why !== "" && { reason: why }) }];
+  });
+}
+
+const fixPrompt = (ticket: Ticket, base: string, findings: Finding[]) =>
+  `Resolve the findings on the work done on the ticket below. First read ${agentFiles}/skills/fix/SKILL.md and follow it. ` +
+  `The base commit is ${base}: the work so far is \`${base}..HEAD\`. ` +
+  `Commit your work before you return a result: what isn't committed is lost.
+
+${ticketText(ticket)}
+
+# The findings
+
+${findings.map((finding, index) => findingText(index + 1, finding)).join("\n\n")}`;

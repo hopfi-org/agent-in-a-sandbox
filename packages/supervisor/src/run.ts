@@ -5,6 +5,7 @@ import { runAttempt } from "./attempt.ts";
 import { configFileName, parseConfig, type Overrides } from "./config.ts";
 import { EventLog } from "./event-log.ts";
 import { Failures } from "./failures.ts";
+import { reviewAndFix } from "./fix-round.ts";
 import { git } from "./git.ts";
 import { githubTracker } from "./github.ts";
 import { giveUp } from "./give-up.ts";
@@ -17,7 +18,6 @@ import { killAll } from "./process.ts";
 import { openPullRequest } from "./pull-request.ts";
 import { postQuestion } from "./question.ts";
 import { Sbx } from "./sbx.ts";
-import { runReviews } from "./review.ts";
 import { findSetupProblem } from "./setup.ts";
 import { acceptTicket } from "./ticket.ts";
 
@@ -119,19 +119,15 @@ async function perform({ number, checkout, overrides, home, log, sbx, finished }
         return await postQuestion({ tracker, ticket: number, approvalId, attempt });
       }
       if (attempt.kind === "passed") {
-        finished.push(`Verdict: pass. The reviews haven't finished.\n${attempt.report}`);
-        const { base, verdict } = attempt;
-        const work = { clone, base, tip: verdict.tip };
-        const reviewed = await runReviews({ ticket, spec, ...work, model: config.reviewModel, sbx, log });
-        const kept = reviewed.keptSandboxes.map((sandbox) => ` The sandbox ${sandbox} could not be deleted.`).join("");
-        const passed = { ...attempt, report: `${attempt.report}${kept}` };
-        if (reviewed.kind === "stopped") {
-          const stopped = "The work passed, but wasn't reviewed in full. Nothing was pushed.";
-          return { kind: "stopped early", message: `${reviewed.reason}\n${stopped}\n${passed.report}` };
-        }
+        const onProgress = (report: string) => {
+          finished.splice(0, Infinity, `Verdict: pass. The reviews haven't finished.\n${report}`);
+        };
+        const reviewed = await reviewAndFix({ attempt, ticket, spec, clone, config, sbx, log, onProgress });
+        if (reviewed.kind !== "reviewed") return reviewed;
+        const { attempt: passed, reviews } = reviewed;
         finished.length = 0;
         finished.push(`Verdict: pass. Look on GitHub: a pull request may have been opened.\n${passed.report}`);
-        return await openPullRequest({ tracker, ticket: { number, title }, clone, attempt: passed, reviews: reviewed, log });
+        return await openPullRequest({ tracker, ticket: { number, title }, clone, attempt: passed, reviews, log });
       }
       if (attempt.kind !== "failed") return attempt;
 

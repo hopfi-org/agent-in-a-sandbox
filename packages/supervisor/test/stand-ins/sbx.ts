@@ -20,8 +20,8 @@ export interface Scenario {
   agent?: Agent;
   /** How it behaves in each attempt since the target repo was made, where that differs. */
   agents?: Agent[];
-  /** The verdict's sandbox is gone when the gate runs. */
-  loseVerdict?: boolean;
+  /** The verdict's sandbox is gone when the gate runs: every one, or only that of the verdict with this number. */
+  loseVerdict?: boolean | number;
   /** The agent also leaves a commit that isn't on the attempt's branch. */
   strayCommit?: boolean;
   globalAllow?: string[];
@@ -58,6 +58,12 @@ const option = (name: string) => args[args.indexOf(name) + 1] ?? "";
 function fail(code: number, message: string): never {
   console.error(message);
   process.exit(code);
+}
+
+function losesVerdict(): boolean {
+  if (typeof scenario.loseVerdict !== "number") return scenario.loseVerdict === true;
+  const calls = readFileSync(join(state, "calls.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[]);
+  return calls.filter((call) => call[0] === "create" && call.at(-2) === "shell").length === scenario.loseVerdict;
 }
 
 const [command, second] = args;
@@ -117,7 +123,7 @@ switch (subcommand) {
     const [name = "", program = "", ...rest] = args.slice(interactive ? 2 : 1);
     const claude = rest.includes("claude");
     const limited = rest.includes("timeout");
-    if (scenario.loseVerdict && limited && !claude) rmSync(sandbox(name), { recursive: true });
+    if (losesVerdict() && limited && !claude) rmSync(sandbox(name), { recursive: true });
     if (!existsSync(sandbox(name))) fail(125, `error: sandbox '${name}' not found`);
     if (scenario.unstoppable && rest.some((arg) => arg.includes("kill "))) fail(1, "stand-in: nothing can be stopped");
     const deadline = Date.now() + hangTime;
