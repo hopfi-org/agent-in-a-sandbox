@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 import { emptyDirectory } from "./autopilot.ts";
+import { reachLimit } from "./limits.ts";
 import { git, targetRepo } from "./target-repo.ts";
 
 test("brings the agent's commits to the host on the attempt's branch and deletes the sandbox", () => {
@@ -162,7 +163,7 @@ test("refuses a second run while one is active", async () => {
   const finished = once(first, "close");
   await vi.waitFor(() => {
     expect(repo.sandboxes()).toHaveLength(1);
-  }, 20_000);
+  }, reachLimit);
 
   // A different time zone and language must not make the lock look stale.
   const second = repo.run(["run", "3"], { TZ: "Asia/Tokyo", LC_ALL: "de_DE.UTF-8" });
@@ -182,7 +183,7 @@ test("runs again after a run that crashed", async () => {
   const gone = once(crashed, "close");
   await vi.waitFor(() => {
     expect(repo.sbxCalls().some(([command, , program]) => command === "exec" && program === "git")).toBe(true);
-  }, 20_000);
+  }, reachLimit);
   crashed.kill("SIGKILL");
   await gone;
   writeFileSync(release, "");

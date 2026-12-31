@@ -8,6 +8,7 @@ import type { Call } from "./stand-ins/claude.ts";
 import type { GitHub, Issue, PullRequest } from "./stand-ins/gh.ts";
 import type { Scenario } from "./stand-ins/sbx.ts";
 import { cli, emptyDirectory } from "./autopilot.ts";
+import { reachLimit, runLimit, stopLimit } from "./limits.ts";
 import { collaborator, gitHubWith } from "./tickets.ts";
 
 export function git(cwd: string, ...args: string[]) {
@@ -131,8 +132,13 @@ export function targetRepo(
         env: { ...env, ...extra },
         encoding: "utf8",
         // A run that waits for ever fails its test instead of hanging the suite.
-        timeout: 30_000,
+        timeout: runLimit,
+        // Autopilot takes SIGTERM as an interruption. A run that ignored it would block here past every limit.
+        killSignal: "SIGKILL",
       });
+      if ((run.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
+        throw new Error(`The run didn't end: ${run.stdout}${run.stderr}`);
+      }
       return { exitCode: run.status, stdout: run.stdout, stderr: run.stderr };
     },
     start(args: string[] = ["run", "3"]) {
@@ -149,12 +155,12 @@ export function targetRepo(
       try {
         await vi.waitFor(() => {
           if (!ready()) throw new Error(`The run never got there: ${output.stdout}${output.stderr}`);
-        }, 20_000);
+        }, reachLimit);
         for (let i = 0; i < times; i++) {
           if (i > 0) await setTimeout(apart);
           process.kill(group, signal);
         }
-        const patience = AbortSignal.timeout(20_000);
+        const patience = AbortSignal.timeout(stopLimit);
         const [exitCode] = (await Promise.race([closed, once(patience, "abort")])) as [number | null];
         if (patience.aborted) throw new Error(`The run didn't stop: ${output.stdout}${output.stderr}`);
         return { exitCode, ...output };

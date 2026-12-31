@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
+import { hangTime } from "../limits.ts";
 
 export interface Agent {
   /** What the planning step answers. */
@@ -104,7 +105,7 @@ if (agent.hang === step) {
   if (agent.ignoresTerm) process.on("SIGTERM", () => undefined);
   // Says that it hangs, and which process it is.
   writeFileSync(join(state, "hanging"), String(process.pid));
-  await setTimeout(60_000);
+  await setTimeout(hangTime);
 }
 
 const outOfQuota = agent.quota === step;
@@ -132,7 +133,7 @@ async function reviewAs(name: ReviewName) {
   if (reviewer.work !== undefined) bash("sh", "-ec", reviewer.work);
   if (reviewer.hang) {
     writeFileSync(join(state, "hanging"), String(process.pid));
-    await setTimeout(60_000);
+    await setTimeout(hangTime);
   }
   const status = reviewer.quota ? "rejected" : "allowed";
   emit({ type: "rate_limit_event", rate_limit_info: { status, resetsAt: 1798671000 } });
