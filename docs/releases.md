@@ -11,7 +11,7 @@ Releases have no dependencies to install. You need Node 24, at least 24.3, or an
 Set the version you want, then run the rest as it is:
 
 ```
-version=v0.1.0
+version=v0.2.0
 
 folder=~/.autopilot/releases/$version
 [ ! -e "$folder" ] &&
@@ -43,7 +43,7 @@ To remove a version you no longer need, delete its folder. `~/.autopilot` also h
 
 ## Make a release
 
-1. For the first release, skip this step: the version is already 0.1.0. Otherwise set the new version in `packages/supervisor/package.json`, for example `0.2.0`, and in `packages/supervisor/test/cli.test.ts`. Merge that through a pull request.
+1. Set the new version, for example `0.3.0`, in `packages/supervisor/package.json`, `package-lock.json` and `packages/supervisor/test/cli.test.ts`, and in the install commands above. Merge that through a pull request.
 2. In a checkout of this repo, run the block below with the name of your throwaway repo. It runs the [live check](live-check.md) on `main` and releases exactly that commit, but only if every point passes, nothing in the checkout is changed and the version is new.
 
    ```
