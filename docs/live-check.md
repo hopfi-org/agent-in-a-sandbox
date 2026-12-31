@@ -2,7 +2,7 @@
 
 The automated tests use stand-ins for `sbx`, Claude and GitHub, so they can't notice when the real tools change. The live check uses the real ones.
 
-**Run it** before each release, and after updating `sbx` or `gh`. It isn't part of the gate or CI.
+**Run it** before each release, as described in [Make a release](releases.md#make-a-release), and after updating `sbx` or `gh`. It isn't part of the gate or CI.
 
 **It uses** a little of your Claude quota for one tiny ticket, and takes a minute or two. It needs a Mac that is [set up for Autopilot](setup.md).
 
