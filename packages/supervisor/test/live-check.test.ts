@@ -2,7 +2,8 @@ import { expect, test } from "vitest";
 import { autopilot } from "./autopilot.ts";
 import { targetRepo } from "./target-repo.ts";
 
-// The live check itself is run by hand, against the real tools. Only what keeps it away from the wrong repo is tested here.
+// Only what keeps the live check from starting is tested here. Whole live checks are in `live-check-run.test.ts`: they are slow,
+// and the gate's own test runs this file once for each of its cases.
 
 test("the live check refuses Autopilot's own repo before it does anything", () => {
   const repo = targetRepo();

@@ -78,7 +78,7 @@ export function targetRepo(
   }
   if (options.sbxInstalled !== false) standInFor("sbx");
   if (options.ghInstalled !== false) standInFor("gh");
-  for (const program of ["claude", "timeout"]) standInFor(program, sandboxBin);
+  for (const program of ["claude", "timeout", "curl", "ssh-add", "sudo"]) standInFor(program, sandboxBin);
   writeFileSync(join(gitHubStandIn, "github.json"), JSON.stringify(options.github ?? gitHubWith()));
 
   const env = {

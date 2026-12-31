@@ -111,6 +111,8 @@ export async function runReviews(input: ReviewInput): Promise<ReviewsResult> {
   const stopped = (reason: string): ReviewsResult => ({ kind: "stopped", reason, keptSandboxes });
   const interrupted = () => sbx.interrupted.aborted;
   try {
+    // A fix round has the reviews run twice. This tells the two rounds apart in the log.
+    log.record("reviews.started");
     for (const review of Object.keys(reviewNames) as ReviewName[]) {
       let found: Finding[] | undefined;
       for (let number = 1; number <= tries && found === undefined; number++) {

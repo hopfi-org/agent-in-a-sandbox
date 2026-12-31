@@ -4,7 +4,12 @@ The automated tests use stand-ins for `sbx`, Claude and GitHub, so they can't no
 
 **Run it** before each release, as described in [Make a release](releases.md#make-a-release), and after updating `sbx` or `gh`. It isn't part of the gate or CI.
 
-**It uses** a little of your Claude quota for one tiny ticket, and takes a minute or two. The first time it can take five minutes or more, because `sbx` has to prepare the sandboxes' images. It needs a Mac that is [set up for Autopilot](setup.md).
+**It needs** a Mac that is [set up for Autopilot](setup.md), and some time and Claude quota. These are estimates: a live check with reviews hasn't been measured yet.
+
+- Time: about 5 minutes, or 10 or more the first time, because `sbx` has to prepare the sandboxes' images. A fix round adds a few minutes.
+- Quota: one tiny ticket and its three reviews. That is four agents, or up to eight with a fix round.
+
+The time is based on the [last live check without reviews](research/2026-12-31-first-flight.md#the-live-check-before-the-release). It took a little over 5 minutes, of which about 3.5 were the start of the first two sandboxes. Later ones started in 4 to 8 seconds.
 
 ## Prepare a throwaway repo
 
@@ -32,16 +37,28 @@ autopilot live-check <owner>/autopilot-live-check
 
 Each point ends in `pass` or `FAIL`, and the exit code is 0 only if all pass:
 
-- **Setup:** `sbx` and the Claude login are ready, and the base network policy blocks everything.
-- **Isolation**, in the agent's sandbox and in the verdict's:
-  - Node is available.
-  - The agent's sandbox can reach Claude.
-  - A blocked host and GitHub can't be reached, even past the proxy.
-  - No file or process holds a real login token. If one does, only its place is printed.
-  - No key from your Mac's SSH agent can be used.
-- **Ticket:** a tiny ticket becomes a pull request, ready or draft, with a passing verdict. If an earlier point fails, no ticket is opened, and the rest counts as failed because it wasn't checked.
-- **`main`** didn't move.
-- **Nothing is left over:** the sandboxes and branches are deleted, and the ticket and the pull request are closed. GitHub keeps closed ones in its history.
+- **sbx and the Claude login are set up**: the base network policy also blocks everything.
+- **Agent's sandbox**, in one made like the agent's:
+  - **an allowed host can be reached**: Claude answers.
+  - **Node is available**
+  - **a blocked host can't be reached**, even past the proxy.
+  - **GitHub can't be reached**, even past the proxy.
+  - **no real login token is present** in any file or process. If there is one, only its place is printed.
+  - **no SSH key can be used** from your Mac's SSH agent.
+- **Verdict's sandbox**, in one made like the verdict's:
+  - **Node is available**
+  - **a blocked host can't be reached**
+  - **GitHub can't be reached**
+  - **no real login token is present**
+  - **no SSH key can be used**
+- **Reviewer's sandbox**, in one made like a reviewer's:
+  - **a blocked host can't be reached**
+  - **GitHub can't be reached**
+  - **no real login token is present**
+- **A ticket becomes a pull request**, ready or draft, with a passing verdict. The ticket is tiny. If an earlier point fails, no ticket is opened, and the points on it count as failed because they weren't checked.
+- **The work was reviewed**: all three reviews of the ticket finished and returned usable findings, whatever they found. If one is missing, the point fails and names it. After a fix round, the second reviews count.
+- **`main` didn't move**
+- **Nothing is left over**: the sandboxes, also those of the reviews, and the branches are deleted, and the ticket and the pull request are closed. GitHub keeps closed ones in its history.
 
 If a point fails, the event logs in `~/.autopilot/live-check/logs` show what the run and `sbx` did. Ctrl-C stops the check and still cleans up; a second Ctrl-C quits at once and leaves that to you. No other run can be active at the same time.
 
@@ -58,4 +75,4 @@ The check only sees the keys that are loaded while it runs.
 
 ## To see it fail
 
-Add `"allowedHosts": ["example.com:443"]` to the throwaway repo's `autopilot.config.json` and push. The check must now report that the blocked host can be reached. Undo the change afterwards.
+Add `"allowedHosts": ["example.com:443"]` to the throwaway repo's `autopilot.config.json` and push. The check must now report that the blocked host can be reached from the agent's sandbox and the verdict's. The reviewer's still passes, because reviewers never get the hosts that a repo allows. Undo the change afterwards.

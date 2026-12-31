@@ -288,6 +288,7 @@ test("logs each step of the run and its outcome, outside the target repo", () =>
     "gate.finished",
     "sandbox.deleted",
     "verdict",
+    "reviews.started",
     "sandbox.creating",
     "sandbox.created",
     "hosts.allowed",
