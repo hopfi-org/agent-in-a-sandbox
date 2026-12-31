@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import { autopilot } from "./autopilot.ts";
 
 test("autopilot --version prints the version", () => {
-  expect(autopilot(["--version"])).toEqual({ exitCode: 0, stdout: "0.2.0\n", stderr: "" });
+  expect(autopilot(["--version"])).toEqual({ exitCode: 0, stdout: "0.3.0\n", stderr: "" });
 });
 
 test.each([[[]], [["launch"]], [["--version", "extra"]]])("refuses the arguments %j and shows the usage", (args) => {
