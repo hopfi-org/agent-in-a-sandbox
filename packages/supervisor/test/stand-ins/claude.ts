@@ -32,6 +32,8 @@ export interface Agent {
   quotaWarning?: boolean;
   /** How each review behaves: the same on every try, or one behaviour per try. */
   reviews?: Partial<Record<ReviewName, Reviewer | Reviewer[]>>;
+  /** How the fix round behaves. */
+  fix?: Fixer;
 }
 
 export type ReviewName = "Standards" | "Spec" | "Checks";
@@ -43,6 +45,21 @@ export interface Reviewer {
   result?: unknown;
   /** Shell commands it runs in its sandbox before it answers. */
   work?: string;
+  crash?: boolean;
+  hang?: boolean;
+  quota?: boolean;
+}
+
+/** How the agent of a fix round behaves. Unless told otherwise, it commits `fix.txt` and calls every finding fixed. */
+export interface Fixer {
+  /** Shell commands that make the changes to commit, in place of the usual one. */
+  work?: string;
+  /** Commit nothing. */
+  idle?: boolean;
+  answers?: unknown[];
+  /** The structured result, in place of the answers; null for none. */
+  result?: unknown;
+  // What it had to commit is committed before any of these.
   crash?: boolean;
   hang?: boolean;
   quota?: boolean;
@@ -74,6 +91,13 @@ const emit = (event: object) => {
 emit({ type: "system", subtype: "init", model: option("--model") });
 if (review !== undefined) {
   await reviewAs(review);
+  await exit();
+}
+if (prompt.includes("/skills/fix/SKILL.md")) {
+  await fixAs(agent.fix ?? {});
+  await exit();
+}
+async function exit() {
   // Exits once everything is written, and goes no further.
   await new Promise(() => process.stdout.write("", () => process.exit(process.exitCode)));
 }
@@ -126,25 +150,42 @@ async function reviewAs(name: ReviewName) {
   const tries = calls.filter((call) => reviewOf(call.prompt) === name).length;
   const given = agent.reviews?.[name] ?? {};
   const reviewer = Array.isArray(given) ? (given[tries - 1] ?? {}) : given;
-  if (reviewer.crash) {
-    console.error("stand-in: the reviewer crashed");
-    process.exit(1);
-  }
+  if (reviewer.crash) crash("reviewer");
   if (reviewer.work !== undefined) bash("sh", "-ec", reviewer.work);
-  if (reviewer.hang) {
+  await answer(reviewer, "result" in reviewer ? reviewer.result : { findings: reviewer.findings ?? [] });
+}
+
+async function fixAs(fixer: Fixer) {
+  if (!fixer.idle) {
+    bash("sh", "-ec", fixer.work ?? "echo fixed > fix.txt");
+    bash("git", "add", "--all");
+    bash("git", "commit", "--quiet", "-m", "Fix the findings");
+  }
+  if (fixer.crash) crash("fixer");
+  const numbers = [...prompt.matchAll(/^## Finding (\d+)$/gm)].map(([, number]) => Number(number));
+  const answers = fixer.answers ?? numbers.map((finding) => ({ finding, fixed: true }));
+  await answer(fixer, "result" in fixer ? fixer.result : { answers });
+}
+
+function crash(who: string) {
+  console.error(`stand-in: the ${who} crashed`);
+  process.exit(1);
+}
+
+/** Ends a review or a fix round with this structured result, or null for none, unless it hangs or is out of quota. */
+async function answer({ hang, quota }: { hang?: boolean; quota?: boolean }, result: unknown) {
+  if (hang) {
     writeFileSync(join(state, "hanging"), String(process.pid));
     await setTimeout(hangTime);
   }
-  const status = reviewer.quota ? "rejected" : "allowed";
-  emit({ type: "rate_limit_event", rate_limit_info: { status, resetsAt: 1798671000 } });
-  const result = "result" in reviewer ? (reviewer.result ?? undefined) : { findings: reviewer.findings ?? [] };
+  emit({ type: "rate_limit_event", rate_limit_info: { status: quota ? "rejected" : "allowed", resetsAt: 1798671000 } });
   emit({
     type: "result",
-    subtype: reviewer.quota ? "error_during_execution" : "success",
-    is_error: reviewer.quota === true,
-    result: reviewer.quota ? "stand-in: the API refused" : "",
-    ...(!reviewer.quota && { structured_output: result }),
+    subtype: quota ? "error_during_execution" : "success",
+    is_error: quota === true,
+    result: quota ? "stand-in: the API refused" : "",
+    ...(!quota && { structured_output: result ?? undefined }),
     usage: { input_tokens: 4, output_tokens: 135 },
   });
-  process.exitCode = reviewer.quota ? 1 : 0;
+  process.exitCode = quota ? 1 : 0;
 }

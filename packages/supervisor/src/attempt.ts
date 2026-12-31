@@ -10,13 +10,7 @@ import { allowHosts, createSandbox, removeSandbox, sandboxName } from "./sandbox
 import type { Sbx } from "./sbx.ts";
 import { attemptNumber, branchPrefix, type Ticket } from "./ticket.ts";
 import { reachVerdict, type Verdict } from "./verdict.ts";
-
-/**
- * Lists the commits in the sandbox that are neither on the branch nor from the
- * host. Without a wildcard, Git would look for the stash in a folder of that name.
- */
-const unfetched = (branch: string) =>
-  `git rev-list HEAD --branches --glob='refs/stas[h]' --not --remotes refs/heads/${branch}`;
+import { fetchWork, setIdentity } from "./work.ts";
 
 export interface AttemptInput {
   ticket: Ticket;
@@ -126,18 +120,11 @@ export async function runAttempt({
       await sbx.callOrThrow(["exec", sandbox, "git", "update-ref", `refs/remotes/${earlier.name}`, earlier.commit]);
     }
 
-    // The sandbox has no identity of its own to commit with.
-    for (const [setting, value] of [["user.name", "Autopilot"], ["user.email", "autopilot@localhost"]] as const) {
-      await sbx.callOrThrow(["exec", sandbox, "git", "config", setting, value]);
-    }
+    await setIdentity(sbx, sandbox);
 
     mayHoldWork = true;
     result = await runAgent(runner, sandbox, { ticket, earlierBranch: earlier?.name, lastFailure }, config);
-    await git(clone, "fetch", "--quiet", "--no-tags", `sandbox-${sandbox}`, `refs/heads/${branch}:refs/heads/${branch}`);
-    log.record("commits.fetched", { branch });
-    // Work can also sit on another branch, a detached HEAD or a stash.
-    const left = await sbx.callOrThrow(["exec", sandbox, "sh", "-c", unfetched(branch)]);
-    if (left.trim() !== "") throw new Error(`The sandbox holds commits that aren't on ${branch}.`);
+    await fetchWork({ sbx, log, clone, sandbox, branch });
   } catch (error) {
     const interrupted = sbx.interrupted.aborted ? `${interruptedText} ` : "";
     const reason = `${interrupted}${(error as Error).message}`;

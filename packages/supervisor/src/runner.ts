@@ -1,6 +1,6 @@
 /** One thing an agent program is asked to do in a sandbox. */
 export interface Step {
-  name: "planning" | "implementation" | "review";
+  name: "planning" | "implementation" | "review" | "fix";
   sandbox: string;
   model: string;
   prompt: string;

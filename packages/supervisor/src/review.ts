@@ -29,6 +29,8 @@ export interface Reviews {
   missing: ReviewName[];
   /** Reviewers' sandboxes that couldn't be deleted. */
   keptSandboxes: string[];
+  /** Why the fix round's work isn't used, if it was dropped after these reviews. */
+  droppedFix?: string;
 }
 
 export type ReviewsResult =
@@ -154,6 +156,12 @@ const reviewPrompt = (ticket: Ticket, review: ReviewName, base: string, spec: Sp
   `The base commit is ${base}: the work to review is \`${base}..HEAD\`.
 
 ${ticketText(ticket)}${spec ? specText(spec) : ""}`;
+
+/** A finding as an agent reads it. */
+export function findingText(number: number, { review, place, explanation, reason }: Finding, ...more: string[]): string {
+  const lines = [`Review: ${reviewNames[review]}`, `Place: ${place ?? ""}`, `Explanation: ${explanation}`, `Reason: ${reason ?? ""}`, ...more];
+  return [`## Finding ${String(number)}`, ...lines].join("\n\n");
+}
 
 const specText = ({ number, body }: Spec) => `
 
