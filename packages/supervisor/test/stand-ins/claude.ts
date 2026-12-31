@@ -29,6 +29,22 @@ export interface Agent {
   quota?: "planning" | "implementation";
   /** The quota is nearly used up. */
   quotaWarning?: boolean;
+  /** How each review behaves: the same on every try, or one behaviour per try. */
+  reviews?: Partial<Record<ReviewName, Reviewer | Reviewer[]>>;
+}
+
+export type ReviewName = "Standards" | "Spec" | "Checks";
+
+/** How a reviewer behaves. Unless told otherwise, it finds nothing. */
+export interface Reviewer {
+  findings?: unknown[];
+  /** The structured result, in place of the findings; null for none. */
+  result?: unknown;
+  /** Shell commands it runs in its sandbox before it answers. */
+  work?: string;
+  crash?: boolean;
+  hang?: boolean;
+  quota?: boolean;
 }
 
 export interface Call {
@@ -46,12 +62,20 @@ const attempts = calls.filter((call) => !call.args.includes("--json-schema")).le
 const scenario = JSON.parse(readFileSync(join(state, "scenario.json"), "utf8")) as { agent?: Agent; agents?: Agent[] };
 const agent = scenario.agents?.[attempts - 1] ?? scenario.agent ?? {};
 const option = (name: string) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
+const reviewOf = (text: string) =>
+  text.includes("/skills/review/SKILL.md") ? (/the part "(Standards|Spec|Checks)"/.exec(text)?.[1] as ReviewName) : undefined;
+const review = reviewOf(prompt);
 const step = option("--json-schema") === undefined ? "planning" : "implementation";
 const emit = (event: object) => {
   console.log(JSON.stringify(event));
 };
 
 emit({ type: "system", subtype: "init", model: option("--model") });
+if (review !== undefined) {
+  await reviewAs(review);
+  // Exits once everything is written, and goes no further.
+  await new Promise(() => process.stdout.write("", () => process.exit(process.exitCode)));
+}
 if (agent.crash === step) {
   console.error("stand-in: the agent crashed");
   process.exit(1);
@@ -96,3 +120,30 @@ emit({
   usage: { input_tokens: 4, output_tokens: 135 },
 });
 process.exitCode = failed ? 1 : 0;
+
+async function reviewAs(name: ReviewName) {
+  const tries = calls.filter((call) => reviewOf(call.prompt) === name).length;
+  const given = agent.reviews?.[name] ?? {};
+  const reviewer = Array.isArray(given) ? (given[tries - 1] ?? {}) : given;
+  if (reviewer.crash) {
+    console.error("stand-in: the reviewer crashed");
+    process.exit(1);
+  }
+  if (reviewer.work !== undefined) bash("sh", "-ec", reviewer.work);
+  if (reviewer.hang) {
+    writeFileSync(join(state, "hanging"), String(process.pid));
+    await setTimeout(60_000);
+  }
+  const status = reviewer.quota ? "rejected" : "allowed";
+  emit({ type: "rate_limit_event", rate_limit_info: { status, resetsAt: 1798671000 } });
+  const result = "result" in reviewer ? (reviewer.result ?? undefined) : { findings: reviewer.findings ?? [] };
+  emit({
+    type: "result",
+    subtype: reviewer.quota ? "error_during_execution" : "success",
+    is_error: reviewer.quota === true,
+    result: reviewer.quota ? "stand-in: the API refused" : "",
+    ...(!reviewer.quota && { structured_output: result }),
+    usage: { input_tokens: 4, output_tokens: 135 },
+  });
+  process.exitCode = reviewer.quota ? 1 : 0;
+}

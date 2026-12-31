@@ -3,6 +3,7 @@ export const configFileName = "autopilot.config.json";
 export interface Config {
   planningModel: string;
   implementationModel: string;
+  reviewModel: string;
   gate: string;
   protectedPaths: string[];
   /** Files the gate reads its settings from. The verdict takes them from `main`. */
@@ -45,6 +46,7 @@ const pathList: Rule = {
 const rules: Record<keyof Config, Rule> = {
   planningModel: nonEmptyString,
   implementationModel: nonEmptyString,
+  reviewModel: nonEmptyString,
   gate: path,
   protectedPaths: pathList,
   gateFiles: pathList,
@@ -58,7 +60,7 @@ const rules: Record<keyof Config, Rule> = {
 };
 
 /** What the user may change for one run, on the command line. */
-export type Overrides = Partial<Pick<Config, "planningModel" | "implementationModel">>;
+export type Overrides = Partial<Pick<Config, "planningModel" | "implementationModel" | "reviewModel">>;
 
 export function parseConfig(source: string, overrides: Overrides = {}): Config {
   const given = parseObject(source);
@@ -81,6 +83,7 @@ export function parseConfig(source: string, overrides: Overrides = {}): Config {
   return {
     planningModel: settings.planningModel ?? implementationModel,
     implementationModel,
+    reviewModel: settings.reviewModel ?? implementationModel,
     gate: settings.gate,
     protectedPaths: settings.protectedPaths ?? [],
     gateFiles: settings.gateFiles ?? [],

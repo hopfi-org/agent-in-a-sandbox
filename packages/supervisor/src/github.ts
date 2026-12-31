@@ -1,6 +1,6 @@
 import type { EventLog } from "./event-log.ts";
 import { execute, type Finished } from "./process.ts";
-import type { Login, OpenPullRequest, PullRequestDraft, TrackedTicket, Tracker } from "./tracker.ts";
+import type { Login, NewPullRequest, OpenPullRequest, TrackedTicket, Tracker } from "./tracker.ts";
 
 const query = `query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
   repository(owner: $owner, name: $name) {
@@ -167,11 +167,12 @@ export async function githubTracker(url: string, log: EventLog): Promise<Tracker
       .map((pull) => ({ url: pull.html_url, branch: pull.head.ref }));
   }
 
-  async function openDraftPullRequest(draft: PullRequestDraft): Promise<string> {
-    const to = [...inRepo, "--base", "main", "--head", draft.branch];
+  async function openPullRequest(pullRequest: NewPullRequest): Promise<string> {
+    const to = [...inRepo, "--base", "main", "--head", pullRequest.branch];
     // The description goes in on standard input: it can be too long for an argument.
-    const text = ["--title", draft.title, "--body-file", "-"];
-    return write(["pr", "create", "--draft", ...to, ...text], draft.body);
+    const text = ["--title", pullRequest.title, "--body-file", "-"];
+    const draft = pullRequest.draft ? ["--draft"] : [];
+    return write(["pr", "create", ...draft, ...to, ...text], pullRequest.body);
   }
 
   const comment = (ticket: number, body: string) =>
@@ -196,7 +197,7 @@ export async function githubTracker(url: string, log: EventLog): Promise<Tracker
     readTicket,
     canWrite,
     listOpenPullRequests,
-    openDraftPullRequest,
+    openPullRequest,
     comment,
     addLabel,
     removeLabel,

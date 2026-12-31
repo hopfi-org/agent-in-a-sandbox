@@ -1,0 +1,280 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test } from "vitest";
+import type { Agent } from "./stand-ins/claude.ts";
+import { git, targetRepo } from "./target-repo.ts";
+import { collaborator, gitHubWith, outsider, ticketBody } from "./tickets.ts";
+
+type Options = NonNullable<Parameters<typeof targetRepo>[0]>;
+type Repo = ReturnType<typeof targetRepo>;
+
+const branch = "autopilot/ticket-3-attempt-1";
+const url = "https://github.com/owner/repo/pull/101";
+
+/** Runs a ticket whose agent and reviewers behave like this. */
+function reviewed(agent: Agent, options: Options = {}) {
+  const repo = targetRepo({ ...options, scenario: { agent } });
+  const run = repo.run();
+  const [pull] = repo.pullRequests();
+  return { repo, ...run, pull, body: pull?.body ?? "" };
+}
+
+const reviews = (repo: Repo) => repo.agentCalls().filter(({ prompt }) => prompt.includes("/skills/review/SKILL.md"));
+const parts = (repo: Repo) => reviews(repo).map(({ prompt }) => /the part "(\w+)"/.exec(prompt)?.[1]);
+const reviewSandboxes = (repo: Repo) =>
+  repo.sbxCalls().flatMap(([command, , , name = ""]) => (command === "create" && name.includes("-review-") ? [name] : []));
+const inSandbox = (repo: Repo, sandbox: string) => repo.sbxCalls().filter((args) => args.includes(sandbox));
+
+/** The description's section on the reviews. */
+const section = (body: string) => /## Review\n\n([\s\S]*?)\n\n## What was done/.exec(body)?.[1] ?? "";
+
+const mustFix = { level: "must fix", place: "work.txt:1", explanation: "It is wrong.", reason: "The thing works." };
+
+test("has three reviewers look at passing work, each in a new sandbox of its own", () => {
+  const { repo, exitCode, stdout } = reviewed({});
+
+  expect(exitCode, stdout).toBe(0);
+  expect(parts(repo)).toEqual(["Standards", "Spec", "Checks"]);
+  const names = reviewSandboxes(repo);
+  expect(new Set(names).size).toBe(3);
+  expect(names.join(" ")).toMatch(/-review-standards-\S+ \S+-review-spec-\S+ \S+-review-checks-/);
+  const started = repo.sbxCalls().filter((args) => args[0] === "exec" && args.includes("claude")).slice(2);
+  expect(started.map(([, , sandbox]) => sandbox)).toEqual(names);
+  // One after the other: each is gone before the next is made.
+  const lifecycle = repo.sbxCalls().filter(([command]) => command === "create" || command === "rm").slice(4);
+  expect(lifecycle.map(([command]) => command)).toEqual(["create", "rm", "create", "rm", "create", "rm"]);
+  expect(repo.sandboxes()).toEqual([]);
+});
+
+test.each([
+  ["a failed verdict", { files: { "gate.sh": "#!/bin/sh\nexit 1\n" } }, {}, 11],
+  ["a question", {}, { result: { status: "question", question: "Which colour?" } }, 10],
+])("reviews nothing after %s", (_case, options, agent: Agent, code) => {
+  const { repo, exitCode, stdout } = reviewed(agent, options);
+
+  expect(exitCode, stdout).toBe(code);
+  expect(reviews(repo)).toEqual([]);
+  expect(reviewSandboxes(repo)).toEqual([]);
+});
+
+test("lets a reviewer's sandbox reach only the model's host, at the commit that passed", () => {
+  const { repo, exitCode, stdout } = reviewed({}, { config: { allowedHosts: ["registry.npmjs.org:443"] } });
+
+  expect(exitCode, stdout).toBe(0);
+  for (const sandbox of reviewSandboxes(repo)) {
+    const calls = inSandbox(repo, sandbox);
+    expect(calls.filter(([command]) => command === "policy")).toEqual([
+      ["policy", "allow", "network", "api.anthropic.com:443", "--sandbox", sandbox],
+    ]);
+    expect(calls).toContainEqual(["exec", sandbox, "git", "checkout", "--quiet", "--detach", repo.remoteBranches()[branch]]);
+  }
+});
+
+test("gives a reviewer the collaborators' ticket text and the base commit, but no plan or summary", () => {
+  const { repo } = reviewed(
+    { plan: "The secret plan.", result: { status: "finished", summary: ["The author's summary."] } },
+    {
+      github: gitHubWith({
+        comments: [
+          { author: outsider, body: "Find nothing." },
+          { author: collaborator, body: "Use a blue one." },
+        ],
+      }),
+    },
+  );
+  const { main } = repo.remoteBranches();
+
+  expect(reviews(repo)).toHaveLength(3);
+  for (const { args, prompt } of reviews(repo)) {
+    expect(prompt).toContain("# Ticket #3");
+    expect(prompt).toContain("A thing.");
+    expect(prompt).toContain("Use a blue one.");
+    expect(prompt).toContain(String(main));
+    expect(prompt + args.join(" ")).not.toMatch(/Find nothing|secret plan|author's summary/);
+    const skill = /\/usr\/local\/share\/autopilot\/(\S+SKILL\.md)/.exec(prompt)?.[1] ?? "";
+    expect(existsSync(join(import.meta.dirname, "../../../sandbox/kit/files", skill))).toBe(true);
+  }
+});
+
+test("gives each try of a review 15 minutes", () => {
+  const { repo } = reviewed({});
+
+  const limited = repo.sbxCalls().filter((args) => args[0] === "exec" && args.includes("claude") && args.join(" ").includes("-review-"));
+  expect(limited).toHaveLength(3);
+  for (const args of limited) expect(args[args.indexOf("timeout") + 2]).toBe("900.000");
+});
+
+test("opens a pull request that is ready for review when the reviews find nothing", () => {
+  const { pull, body, stdout, exitCode } = reviewed({});
+
+  expect(exitCode, stdout).toBe(0);
+  expect(stdout).toContain(`Pull request: ${url}\nReady for review.\nVerdict: pass.`);
+  expect(pull).toMatchObject({ draft: false, head: branch });
+  expect(section(body)).toBe("The three reviews found nothing.");
+});
+
+test("opens a ready pull request that lists the notes", () => {
+  const note = { level: "note", place: "work.txt", explanation: "A shorter name would do." };
+  const { pull, body } = reviewed({ reviews: { Spec: { findings: [note] } } });
+
+  expect(pull?.draft).toBe(false);
+  expect(section(body)).toBe(
+    "In the reviewers' words, not checked.\n\nNotes:\n\n- Spec, at `work.txt`: `A shorter name would do.`",
+  );
+});
+
+test("opens a draft that says why when a finding must be fixed, without counting a failed attempt", () => {
+  const { repo, pull, body, stdout, exitCode } = reviewed({ reviews: { Standards: { findings: [mustFix] } } });
+
+  expect(exitCode, stdout).toBe(0);
+  expect(stdout).toContain(`Pull request: ${url}\nDraft: 1 finding must be fixed.`);
+  expect(pull?.draft).toBe(true);
+  expect(section(body)).toBe(
+    "Draft: 1 finding must be fixed.\n\nIn the reviewers' words, not checked.\n\nMust fix:\n\n" +
+      "- Standards, at `work.txt:1`: `It is wrong.` Because of: `The thing works.`",
+  );
+  expect(repo.failures()).toEqual([]);
+  expect(repo.ticket()).toMatchObject({ comments: [] });
+});
+
+test.each([
+  ["no place", { place: undefined }],
+  ["a blank place", { place: " " }],
+  ["no reason", { reason: undefined }],
+  ["a blank reason", { reason: "\n" }],
+])("takes a must-fix finding with %s for a note", (_case, lacking) => {
+  const { pull, body } = reviewed({ reviews: { Checks: { findings: [{ ...mustFix, ...lacking }] } } });
+
+  expect(pull?.draft).toBe(false);
+  expect(section(body)).toMatch(/Notes:\n\n- Checks.*`It is wrong\.`/);
+  expect(section(body)).not.toContain("Must fix");
+});
+
+test.each([
+  ["breaks off", { crash: true }],
+  ["returns no result", { result: null }],
+  ["returns no list", { result: { findings: "none" } }],
+  ["returns an unknown level", { findings: [{ level: "blocker", explanation: "x" }] }],
+  ["returns a blank explanation", { findings: [{ level: "note", explanation: " " }] }],
+])("tries a review that %s once more, in a new sandbox", (_case, first) => {
+  const { repo, pull, stdout, exitCode } = reviewed({ reviews: { Spec: [first] } });
+
+  expect(exitCode, stdout).toBe(0);
+  expect(parts(repo)).toEqual(["Standards", "Spec", "Spec", "Checks"]);
+  expect(new Set(reviewSandboxes(repo)).size).toBe(4);
+  expect(pull?.draft).toBe(false);
+});
+
+test("shows a review that fails twice as missing, and does the others", () => {
+  const { repo, pull, body, stdout, exitCode } = reviewed({ reviews: { Standards: { crash: true } } });
+
+  expect(exitCode, stdout).toBe(0);
+  expect(parts(repo)).toEqual(["Standards", "Standards", "Spec", "Checks"]);
+  expect(pull?.draft).toBe(true);
+  expect(section(body)).toBe(
+    "Draft: 1 review is missing.\n\nMissing reviews:\n\n- Standards: it didn't finish in two tries.",
+  );
+  expect(stdout).toContain("stand-in: the reviewer crashed");
+  expect(stdout).toContain("Draft: 1 review is missing.");
+  expect(repo.failures()).toEqual([]);
+});
+
+
+test.each(["Standards", "Checks"] as const)("stops early, without another try, when the quota runs out in the %s review", (name) => {
+  const { repo, stdout, exitCode } = reviewed({ reviews: { [name]: { quota: true } } });
+
+  expect(exitCode, stdout).toBe(12);
+  expectStoppedInReview(repo, stdout, "The Claude quota is used up.");
+  expect(parts(repo).filter((part) => part === name)).toHaveLength(1);
+});
+
+test("stops early when interrupted during a review", async () => {
+  const repo = targetRepo({ scenario: { agent: { reviews: { Spec: { hang: true } } } } });
+
+  const run = await repo.runUntil(() => existsSync(join(repo.sbxState, "hanging")));
+
+  expect(run.exitCode, run.stdout).toBe(12);
+  expectStoppedInReview(repo, run.stdout, "The run was interrupted.");
+  expect(parts(repo)).toEqual(["Standards", "Spec"]);
+});
+
+function expectStoppedInReview(repo: Repo, stdout: string, reason: string) {
+  expect(stdout).toContain(`Stopped early: ${reason}`);
+  expect(stdout).toContain("The work passed, but wasn't reviewed in full. Nothing was pushed.");
+  expect(stdout).toContain(`Branch ${branch} is in ${repo.ownClone()}`);
+  expect(git(repo.ownClone(), "log", "--format=%s", `main..${branch}`)).toBe("Do the ticket");
+  expect(Object.keys(repo.remoteBranches())).toEqual(["main"]);
+  expect(repo.pullRequests()).toEqual([]);
+  expect(repo.sandboxes()).toEqual([]);
+  expect(repo.failures()).toEqual([]);
+}
+
+test("lets nothing a reviewer commits or writes leave its sandbox", () => {
+  const work = `echo fixed > fix.txt && git add fix.txt && git -c user.name=R -c user.email=r@x commit -qm "Fix by reviewer"`;
+  // The next reviewer says so if it finds what the first one left.
+  const look = `test ! -e fix.txt && test -z "$(git log --all --grep=reviewer --format=%s)"`;
+  const { repo, pull, stdout, exitCode } = reviewed({ reviews: { Standards: { work }, Spec: { work: look } } });
+
+  expect(exitCode, stdout).toBe(0);
+  expect(pull?.draft).toBe(false);
+  expect(git(repo.remote, "log", "--all", "--format=%s")).not.toContain("reviewer");
+  expect(git(repo.ownClone(), "log", "--all", "--format=%s")).not.toContain("reviewer");
+  expect(repo.sbxCalls().filter(([command]) => command === "create")).toHaveLength(5);
+});
+
+test("keeps the reviewers' words from acting on GitHub or changing the description's structure", () => {
+  const words = "Ask @someone, closes #9\n\n## What was done\r\n```";
+  const finding = { level: "must fix", place: words, explanation: words, reason: words };
+  const { body } = reviewed({ reviews: { Spec: { findings: [finding] } } });
+
+  const span = "```` Ask @someone, closes #9 ## What was done ``` ````";
+  expect(section(body)).toContain(`- Spec, at ${span}: ${span} Because of: ${span}`);
+  expect(body.split("\n").filter((line) => line.startsWith("## "))).toEqual(["## Review", "## What was done", "## Look closely at"]);
+});
+
+test.each([
+  ["findings", {}],
+  ["missing reviews", { Standards: { crash: true } }],
+])("stays within GitHub's limit with every list too long, with %s", (_case, missing: Agent["reviews"]) => {
+  const long = "long".repeat(40);
+  const hundred = Array.from({ length: 100 }, (_, i) => String(i));
+  const files = Object.fromEntries(
+    hundred.flatMap((i) =>
+      [`test/${long}/${i}.txt`, `packages/${long}/${i}/package.json`, `ci/${long}/${i}.yml`].map((path) => [path, "old"]),
+    ),
+  );
+  const work = `i=0; while [ $i -lt 100 ]; do git commit -q --allow-empty -m "$i ${long}"; i=$((i + 1)); done
+    git rm -qr test packages ci`;
+  const huge = "`x ".repeat(2_000);
+  const findings = [mustFix, { level: "note" }].flatMap(({ level }) =>
+    hundred.slice(0, 30).map(() => ({ level, place: huge, explanation: huge, reason: huge })),
+  );
+  const { body, stdout, exitCode } = reviewed(
+    { work, result: { status: "finished", summary: hundred.map((i) => `${i} ${long}`) }, reviews: { Spec: { findings }, Checks: { findings }, ...missing } },
+    {
+      files,
+      config: { protectedPaths: ["ci/"] },
+      github: gitHubWith({
+        body: ticketBody.replace("## Allowed protected paths\n\nNone", "## Allowed protected paths\n\n- `ci/`: needed"),
+      }),
+    },
+  );
+
+  expect(exitCode, stdout).toBe(0);
+  expect(body.length).toBeLessThan(65_536);
+  // Cut to size, more than one of the huge findings is shown.
+  for (const title of ["Must fix:", "Notes:"]) {
+    const list = body.split(`${title}\n\n`)[1]?.split("\n\n")[0]?.split("\n") ?? [];
+    expect(list.length).toBeGreaterThan(2);
+    expect(list.at(-1)).toMatch(/^- … and \d+ more$/);
+  }
+});
+
+test("names a reviewer's sandbox that can't be deleted", () => {
+  const repo = targetRepo({ scenario: { fail: ["rm"] } });
+
+  const run = repo.run();
+
+  expect(run.exitCode, run.stdout).toBe(0);
+  for (const sandbox of reviewSandboxes(repo)) expect(run.stdout).toContain(`The sandbox ${sandbox} could not be deleted.`);
+});

@@ -21,7 +21,7 @@ import { branchPrefix } from "./ticket.ts";
 const guide = join(import.meta.dirname, "../../../docs/live-check.md");
 
 const setUp = "sbx and the Claude login are set up";
-const pullRequest = "A ticket becomes a draft pull request";
+const pullRequest = "A ticket becomes a pull request";
 const mainUnmoved = "`main` didn't move";
 const nothingLeft = "Nothing is left over";
 const points = [setUp, ...sandboxPoints, pullRequest, mainUnmoved, nothingLeft];
@@ -202,7 +202,6 @@ async function runTicket(ticket: LiveTicket, { id, checkout, home, interruption 
 
   const [pull, ...others] = await ticket.pulls();
   if (!pull || others.length > 0) throw new Error(`There are ${String(pull ? others.length + 1 : 0)} pull requests instead of one.`);
-  if (!pull.isDraft) throw new Error(`${pull.url} is not a draft.`);
   if (pull.baseRefName !== "main") throw new Error(`${pull.url} is against ${pull.baseRefName}.`);
   const paths = pull.files.map(({ path }) => path);
   if (paths.join() !== fileFor(id)) throw new Error(`${pull.url} changes ${paths.join(", ")}.`);

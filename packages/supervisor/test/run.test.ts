@@ -11,7 +11,7 @@ test("brings the agent's commits to the host on the attempt's branch and deletes
   const run = repo.run();
 
   expect(run.exitCode, run.stdout + run.stderr).toBe(0);
-  expect(run.stdout).toContain("Draft pull request");
+  expect(run.stdout).toContain("Pull request: ");
   expect(run.stdout).toContain("autopilot/ticket-3-attempt-1");
   const clone = repo.ownClone();
   expect(git(clone, "log", "--format=%s", "main..autopilot/ticket-3-attempt-1")).toBe("Do the ticket");
@@ -66,9 +66,9 @@ test("creates a fresh sandbox in clone mode with the kit, no shared skills and n
 
   const created = repo.sbxCalls().filter(([command]) => command === "create");
 
-  // Each run creates one sandbox for the attempt and one for the verdict.
-  expect(created).toHaveLength(4);
-  const [first, , second] = created.map((args) => args.join(" "));
+  // Each run creates one sandbox for the attempt, one for the verdict and one for each review.
+  expect(created).toHaveLength(10);
+  const [first, , , , , second] = created.map((args) => args.join(" "));
   expect(first).toContain("--clone");
   expect(first).toMatch(/--kit \S+sandbox\/kit /);
   expect(first).toContain("--skills off --static-mcp none claude .");
@@ -82,10 +82,11 @@ test("allows the runner's host and main's additional hosts for this sandbox only
 
   repo.run();
 
-  const [worked, judged] = repo.sbxCalls().filter(([command]) => command === "create").map((args) => args[3]);
+  const [worked, judged, ...reviewers] = repo.sbxCalls().filter(([command]) => command === "create").map((args) => args[3]);
   expect(repo.sbxCalls().filter(([command, second]) => command === "policy" && second !== "ls")).toEqual([
     ["policy", "allow", "network", "api.anthropic.com:443,registry.npmjs.org:443", "--sandbox", worked],
     ["policy", "allow", "network", "registry.npmjs.org:443", "--sandbox", judged],
+    ...reviewers.map((sandbox) => ["policy", "allow", "network", "api.anthropic.com:443", "--sandbox", sandbox]),
   ]);
 });
 
@@ -286,10 +287,31 @@ test("logs each step of the run and its outcome, outside the target repo", () =>
     "gate.finished",
     "sandbox.deleted",
     "verdict",
+    "sandbox.creating",
+    "sandbox.created",
+    "hosts.allowed",
+    "agent.started",
+    "agent.finished",
+    "sandbox.deleted",
+    "review.finished",
+    "sandbox.creating",
+    "sandbox.created",
+    "hosts.allowed",
+    "agent.started",
+    "agent.finished",
+    "sandbox.deleted",
+    "review.finished",
+    "sandbox.creating",
+    "sandbox.created",
+    "hosts.allowed",
+    "agent.started",
+    "agent.finished",
+    "sandbox.deleted",
+    "review.finished",
     "branch.pushed",
     "run.outcome",
   ]);
-  expect(events.at(-1)).toMatchObject({ outcome: "draft pull request" });
+  expect(events.at(-1)).toMatchObject({ outcome: "pull request" });
   expect(events.every((event) => typeof event["time"] === "string")).toBe(true);
   expect(run.stdout).toContain(join(repo.home, "logs"));
 });

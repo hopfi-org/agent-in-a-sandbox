@@ -17,6 +17,7 @@ import { killAll } from "./process.ts";
 import { openPullRequest } from "./pull-request.ts";
 import { postQuestion } from "./question.ts";
 import { Sbx } from "./sbx.ts";
+import { runReviews } from "./review.ts";
 import { findSetupProblem } from "./setup.ts";
 import { acceptTicket } from "./ticket.ts";
 
@@ -118,8 +119,18 @@ async function perform({ number, checkout, overrides, home, log, sbx, finished }
         return await postQuestion({ tracker, ticket: number, approvalId, attempt });
       }
       if (attempt.kind === "passed") {
-        finished.push(`Verdict: pass. Look on GitHub: a pull request may have been opened.\n${attempt.report}`);
-        return await openPullRequest({ tracker, ticket: { number, title }, clone, attempt, log });
+        finished.push(`Verdict: pass. The reviews haven't finished.\n${attempt.report}`);
+        const { base, verdict } = attempt;
+        const reviewed = await runReviews({ ticket, clone, base, tip: verdict.tip, model: config.reviewModel, sbx, log });
+        const kept = reviewed.keptSandboxes.map((sandbox) => ` The sandbox ${sandbox} could not be deleted.`).join("");
+        const passed = { ...attempt, report: `${attempt.report}${kept}` };
+        if (reviewed.kind === "stopped") {
+          const stopped = "The work passed, but wasn't reviewed in full. Nothing was pushed.";
+          return { kind: "stopped early", message: `${reviewed.reason}\n${stopped}\n${passed.report}` };
+        }
+        finished.length = 0;
+        finished.push(`Verdict: pass. Look on GitHub: a pull request may have been opened.\n${passed.report}`);
+        return await openPullRequest({ tracker, ticket: { number, title }, clone, attempt: passed, reviews: reviewed, log });
       }
       if (attempt.kind !== "failed") return attempt;
 

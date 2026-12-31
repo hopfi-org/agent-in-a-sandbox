@@ -11,6 +11,7 @@ const usage = `Usage: autopilot <command>
   run <ticket>  work on a ticket of the repo you are in
       --planning-model <model>        plan with this model, this run only
       --implementation-model <model>  implement with this model, this run only
+      --review-model <model>          review with this model, this run only
   live-check <repo>
                 check Autopilot against the real sbx, Claude and GitHub,
                 in a throwaway GitHub repo
@@ -49,21 +50,26 @@ function readRun(args: string[]): { ticket: number; overrides: Overrides } | nul
   try {
     parsed = parseArgs({
       args,
-      options: { "planning-model": model, "implementation-model": model },
+      options: { "planning-model": model, "implementation-model": model, "review-model": model },
       allowPositionals: true,
     });
   } catch {
     return null;
   }
   const [ticket = "", ...rest] = parsed.positionals;
-  const { "planning-model": planningModel, "implementation-model": implementationModel } = parsed.values;
+  const {
+    "planning-model": planningModel,
+    "implementation-model": implementationModel,
+    "review-model": reviewModel,
+  } = parsed.values;
   if (!/^[1-9]\d*$/.test(ticket) || rest.length > 0) return null;
-  if ([planningModel, implementationModel].some((name) => name?.trim() === "")) return null;
+  if ([planningModel, implementationModel, reviewModel].some((name) => name?.trim() === "")) return null;
   return {
     ticket: Number(ticket),
     overrides: {
       ...(planningModel !== undefined && { planningModel }),
       ...(implementationModel !== undefined && { implementationModel }),
+      ...(reviewModel !== undefined && { reviewModel }),
     },
   };
 }

@@ -80,9 +80,14 @@ function readSummary(summary: unknown): string[] {
   return summary.map((point) => point.trim()).filter((point) => point !== "");
 }
 
-function assignmentText({ ticket: { number, body, comments }, earlierBranch }: Assignment): string {
+/** The ticket as an agent reads it. */
+export function ticketText({ number, body, comments }: Ticket): string {
   const said = comments.map((comment) => `### ${comment.author} wrote\n\n${comment.body}`);
-  const parts = [`# Ticket #${String(number)}`, body, ...(said.length > 0 ? ["## Comments", ...said] : [])];
+  return [`# Ticket #${String(number)}`, body, ...(said.length > 0 ? ["## Comments", ...said] : [])].join("\n\n");
+}
+
+function assignmentText({ ticket, earlierBranch }: Assignment): string {
+  const parts = [ticketText(ticket)];
   if (earlierBranch !== undefined) {
     parts.push(
       "# Earlier work",

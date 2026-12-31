@@ -16,15 +16,15 @@ function attempt(work: string, options: Options = {}) {
   return { repo, ...run, body: repo.pullRequests()[0]?.body ?? "" };
 }
 
-test("opens one draft pull request against main that closes the ticket", () => {
+test("opens one pull request against main that closes the ticket", () => {
   const repo = targetRepo();
   const { main } = repo.remoteBranches();
 
   const run = repo.run();
 
   expect(run.exitCode, run.stdout).toBe(0);
-  expect(run.stdout).toContain("Draft pull request: https://github.com/owner/repo/pull/101");
-  expect(repo.pullRequests()).toMatchObject([{ title: "Make a thing", head: branch, base: "main", draft: true }]);
+  expect(run.stdout).toContain("Pull request: https://github.com/owner/repo/pull/101");
+  expect(repo.pullRequests()).toMatchObject([{ title: "Make a thing", head: branch, base: "main", draft: false }]);
   expect(repo.pullRequests()[0]?.body).toMatch(/^Closes #3$/m);
   expect(repo.pullRequests()[0]?.body).toContain("Do the ticket");
   // The judged commit is on GitHub, and main hasn't moved.
@@ -204,7 +204,7 @@ test.each(["answer lost", "log broken"] as const)("reports the pull request that
 
   expect(repo.pullRequests()).toHaveLength(1);
   expect(run.exitCode, run.stdout).toBe(0);
-  expect(run.stdout).toContain("Draft pull request: https://github.com/owner/repo/pull/101");
+  expect(run.stdout).toContain("Pull request: https://github.com/owner/repo/pull/101");
 });
 
 test("pushes nothing when the ticket got a pull request during the attempt", () => {

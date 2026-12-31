@@ -59,14 +59,16 @@ test("judges in a new sandbox without an agent and deletes it", () => {
   const { repo } = attempt("echo fine > feature.txt", { config: { allowedHosts: ["registry.npmjs.org:443"] } });
 
   const created = repo.sbxCalls().filter(([command]) => command === "create");
-  expect(created).toHaveLength(2);
+  // The attempt's, the verdict's and one for each review.
+  expect(created).toHaveLength(5);
   const [worked, judged] = created.map((args) => ({ name: args[3], agent: args.at(-2) }));
   expect(judged?.name).not.toBe(worked?.name);
   expect(judged?.agent).toBe("shell");
   // The attempt's sandbox is gone before the verdict begins, and no agent runs in the new one.
   const calls = repo.sbxCalls().map((args) => args.join(" "));
-  const judging = calls.slice(calls.findIndex((call) => call.startsWith(`create --clone --name ${String(judged?.name)}`)));
-  expect(calls.indexOf(`rm --force ${String(worked?.name)}`)).toBeLessThan(calls.length - judging.length);
+  const start = calls.findIndex((call) => call.startsWith(`create --clone --name ${String(judged?.name)}`));
+  const judging = calls.slice(start, calls.indexOf(`rm --force ${String(judged?.name)}`) + 1);
+  expect(calls.indexOf(`rm --force ${String(worked?.name)}`)).toBeLessThan(start);
   expect(judging.join("\n")).not.toContain(String(worked?.name));
   expect(judging.filter((call) => call.startsWith("exec") && call.includes(" claude "))).toEqual([]);
   // Only the target repo's hosts: there is no model to reach.

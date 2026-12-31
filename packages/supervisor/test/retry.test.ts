@@ -35,8 +35,9 @@ test("follows a failed attempt with one that learns from it, in the same run", (
   // The next attempt starts from main, in a sandbox of its own.
   expect(git(repo.ownClone(), "show", "autopilot/ticket-3-attempt-2:files.txt")).toBe("autopilot.config.json\ngate.sh");
   const created = repo.sbxCalls().filter(([command]) => command === "create").map((args) => args[3]);
-  expect(created).toHaveLength(4);
-  expect(new Set(created).size).toBe(4);
+  // Two for each attempt, and one for each review of the one that passed.
+  expect(created).toHaveLength(7);
+  expect(new Set(created).size).toBe(7);
   // Nothing on the ticket: it isn't stuck.
   expect(repo.ticket()).toMatchObject({ comments: [], labels: ["ready-for-agent"] });
 });

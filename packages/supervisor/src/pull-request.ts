@@ -4,8 +4,9 @@ import type { EventLog } from "./event-log.ts";
 import { git } from "./git.ts";
 import { code } from "./markdown.ts";
 import type { Outcome } from "./outcome.ts";
+import { reviewNames, type Finding, type Reviews } from "./review.ts";
 import { blockedLabel, expectNoPullRequest } from "./ticket.ts";
-import type { PullRequestDraft, Tracker } from "./tracker.ts";
+import type { NewPullRequest, Tracker } from "./tracker.ts";
 import type { Verdict } from "./verdict.ts";
 
 export interface PullRequestInput {
@@ -13,17 +14,23 @@ export interface PullRequestInput {
   ticket: { number: number; title: string };
   clone: string;
   attempt: PassedAttempt;
+  reviews: Reviews;
   log: EventLog;
 }
 
-/** Pushes the branch of a passed attempt and opens a draft pull request for it. */
-export async function openPullRequest({ tracker, ticket, clone, attempt, log }: PullRequestInput): Promise<Outcome> {
+/**
+ * Pushes the branch of a passed attempt and opens a pull request for it. It is
+ * a draft unless all reviews finished and left nothing that must be fixed.
+ */
+export async function openPullRequest({ tracker, ticket, clone, attempt, reviews, log }: PullRequestInput): Promise<Outcome> {
   const { base, branch, verdict, summary } = attempt;
   const { tip } = verdict;
+  const why = whyDraft(reviews);
   let pushed = false;
   let url: string;
   try {
-    const body = descriptionOf(ticket.number, summary, await subjects(clone, base, tip), verdict);
+    const commits = await subjects(clone, base, tip);
+    const body = descriptionOf(ticket.number, reviewSection(reviews, why), summary, commits, verdict);
     await expectNoPullRequest(tracker, ticket.number);
     // A ticket with a pull request no longer waits for a human's answer.
     await tracker.removeLabel(ticket.number, blockedLabel);
@@ -31,22 +38,23 @@ export async function openPullRequest({ tracker, ticket, clone, attempt, log }: 
     await git(clone, "push", "--quiet", "origin", `${tip}:refs/heads/${branch}`);
     pushed = true;
     log.record("branch.pushed", { branch, commit: tip });
-    url = await open(tracker, { branch, title: ticket.title, body });
+    url = await open(tracker, { branch, title: ticket.title, body, draft: why !== null });
   } catch (error) {
     const where = pushed ? ` ${branch} is already pushed.` : "";
     const reason = `The work passed, but no pull request could be opened.${where} ${(error as Error).message}`;
     return { kind: "stopped early", message: `${reason}\n${attempt.report}` };
   }
-  return { kind: "draft pull request", message: `${url}\nVerdict: pass. ${attempt.report}` };
+  const state = why === null ? "Ready for review." : why;
+  return { kind: "pull request", message: `${url}\n${state}\nVerdict: pass. ${attempt.report}` };
 }
 
-/** Opens a draft pull request. If that seems to fail, GitHub is asked whether it did. */
-async function open(tracker: Tracker, draft: PullRequestDraft): Promise<string> {
+/** Opens a pull request. If that seems to fail, GitHub is asked whether it did. */
+async function open(tracker: Tracker, pullRequest: NewPullRequest): Promise<string> {
   try {
-    return await tracker.openDraftPullRequest(draft);
+    return await tracker.openPullRequest(pullRequest);
   } catch (error) {
     const existing = await tracker.listOpenPullRequests().catch(() => []);
-    const opened = existing.find(({ branch }) => branch === draft.branch);
+    const opened = existing.find(({ branch }) => branch === pullRequest.branch);
     if (opened) return opened.url;
     throw error;
   }
@@ -58,7 +66,49 @@ async function subjects(clone: string, base: string, tip: string): Promise<strin
   return messages.split("\0").map((message) => message.trim().split("\n")[0] ?? "").filter((line) => line !== "");
 }
 
-function descriptionOf(ticket: number, summary: string[], commits: string[], { changes, protectedChanges }: Verdict): string {
+/** Why the pull request is a draft, or null if it is ready for review. */
+function whyDraft({ findings, missing }: Reviews): string | null {
+  const open = findings.filter(({ level }) => level === "must fix").length;
+  const reasons = [
+    ...(open > 0 ? [`${String(open)} ${open === 1 ? "finding" : "findings"} must be fixed`] : []),
+    ...(missing.length > 0 ? [`${String(missing.length)} ${missing.length === 1 ? "review is" : "reviews are"} missing`] : []),
+  ];
+  return reasons.length === 0 ? null : `Draft: ${reasons.join(" and ")}.`;
+}
+
+function reviewSection({ findings, missing }: Reviews, why: string | null): string[] {
+  if (why === null && findings.length === 0) return ["The three reviews found nothing."];
+  const of = (level: Finding["level"]) => findings.filter((finding) => finding.level === level).map(shown);
+  const lists = [
+    ["Must fix:", of("must fix")],
+    ["Missing reviews:", missing.map((review) => `${reviewNames[review]}: it didn't finish in two tries.`)],
+    ["Notes:", of("note")],
+  ] as const;
+  return [
+    ...(why === null ? [] : [why]),
+    ...(findings.length > 0 ? ["In the reviewers' words, not checked."] : []),
+    ...lists.filter(([, items]) => items.length > 0).flatMap(([title, items]) => [title, list(items)]),
+  ];
+}
+
+/** A finding as a line of a list. Each text is cut, so that one huge finding can't crowd out the others. */
+function shown({ review, level, place, explanation, reason }: Finding): string {
+  const words = (text: string, most: number) => {
+    const characters = Array.from(text);
+    return code(characters.length > most ? `${characters.slice(0, most).join("")}…` : text);
+  };
+  const at = place === undefined ? "" : `, at ${words(place, 200)}`;
+  const because = level === "must fix" && reason !== undefined ? ` Because of: ${words(reason, 500)}` : "";
+  return `${reviewNames[review]}${at}: ${words(explanation, 1_000)}${because}`;
+}
+
+function descriptionOf(
+  ticket: number,
+  reviewed: string[],
+  summary: string[],
+  commits: string[],
+  { changes, protectedChanges }: Verdict,
+): string {
   // Someone who looks for weakened tests has to see a moved one too.
   const tests = changes
     .filter(({ path, kind }) => kind !== "added" && isTest(path))
@@ -77,14 +127,19 @@ function descriptionOf(ticket: number, summary: string[], commits: string[], { c
   const done =
     summary.length > 0 ? ["In the agent's words, not checked:", list(summary.map(code)), "Commits:", titles] : [titles];
 
-  const sections = [`Closes #${String(ticket)}`, "## What was done", ...done, "## Look closely at", ...found];
+  const sections = [
+    `Closes #${String(ticket)}`,
+    ...["## Review", ...reviewed],
+    ...["## What was done", ...done],
+    ...["## Look closely at", ...found],
+  ];
   return `${sections.join("\n\n")}\n`;
 }
 
 const withKind = ({ path, kind }: Change) => `${code(path)} (${kind})`;
 
-/** GitHub takes 65,536 characters. The description has at most five lists. */
-const longestList = 12_000;
+/** GitHub takes 65,536 characters. The description has at most seven long lists, and one of up to three lines. */
+const longestList = 8_500;
 
 function list(items: readonly string[]): string {
   const lines: string[] = [];

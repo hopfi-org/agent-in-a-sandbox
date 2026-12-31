@@ -66,11 +66,12 @@ export function claudeRunner(sbx: Sbx, log: EventLog): Runner {
     log.record("agent.finished", { step, exitCode: finished.exitCode, stderr: finished.stderr });
 
     const died = `Claude Code exited with ${String(finished.exitCode)}`;
-    const failed = (reason: string) => ({ ok: false, reason, timedOut: finished.timedOut }) as const;
+    // It can also be rejected and go on, if the user pays for more.
+    const usedUp = quota?.status === "rejected" && (result?.is_error === true || finished.exitCode !== 0);
+    const failed = (reason: string) => ({ ok: false, reason, timedOut: finished.timedOut, outOfQuota: usedUp }) as const;
     if (finished.timedOut) return failed("Claude Code was stopped at the time limit.");
     if (finished.interrupted && finished.exitCode !== 0) return failed(interruptedText);
-    // It can also be rejected and go on, if the user pays for more.
-    if (quota?.status === "rejected" && (result?.is_error || finished.exitCode !== 0)) return failed(outOfQuota(quota.resetsAt));
+    if (usedUp) return failed(outOfQuota(quota?.resetsAt));
     if (result?.is_error) return failed(`Claude Code reported an error: ${result.result ?? died}`);
     if (finished.exitCode !== 0) return failed(`${died}: ${finished.stderr.trim()}`);
     if (result === undefined) return failed(`${died} without a result.`);
