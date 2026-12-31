@@ -5,7 +5,7 @@
  * missing sandbox exits 125, and `rm` also removes the Git remote.
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { hangTime } from "../limits.ts";
@@ -25,6 +25,8 @@ export interface Scenario {
   /** The agent also leaves a commit that isn't on the attempt's branch. */
   strayCommit?: boolean;
   globalAllow?: string[];
+  /** `create` is refused, as just after waking, unless `policy refresh` was called since the last one. */
+  refusesUntilRefreshed?: boolean;
   /** Subcommands that fail, such as "create" or "policy allow"; "create:shell" only without an agent. */
   fail?: string[];
   /** Makes the sandbox's commits impossible to fetch. */
@@ -49,6 +51,8 @@ const sandbox = (name: string) => join(state, "sandboxes", name);
 const print = (value: unknown) => {
   console.log(JSON.stringify(value));
 };
+/** Exists from a refresh until the next sandbox is created. */
+const refreshed = join(state, "refreshed");
 const option = (name: string) => args[args.indexOf(name) + 1] ?? "";
 
 function fail(code: number, message: string): never {
@@ -91,6 +95,10 @@ switch (subcommand) {
   case "create": {
     const name = option("--name");
     const source = process.cwd();
+    if (scenario.refusesUntilRefreshed) {
+      if (!existsSync(refreshed)) fail(1, "mount policy denied: … fs:mount:read denied: denied by policy");
+      rmSync(refreshed);
+    }
     if (scenario.slowCreate) await setTimeout(2_000);
     git("clone", "--quiet", source, sandbox(name));
     git("-C", source, "remote", "add", `sandbox-${name}`, scenario.breakRemote ? "/nowhere" : sandbox(name));
@@ -98,6 +106,10 @@ switch (subcommand) {
     break;
   }
   case "policy allow":
+    break;
+  case "policy refresh":
+    writeFileSync(refreshed, "");
+    console.log("Refreshed policies");
     break;
   case "exec": {
     // Only with `-i` does the program in the sandbox get our input.

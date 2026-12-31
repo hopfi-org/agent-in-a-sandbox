@@ -84,7 +84,7 @@ test("allows the runner's host and main's additional hosts for this sandbox only
   repo.run();
 
   const [worked, judged, ...reviewers] = repo.sbxCalls().filter(([command]) => command === "create").map((args) => args[3]);
-  expect(repo.sbxCalls().filter(([command, second]) => command === "policy" && second !== "ls")).toEqual([
+  expect(repo.sbxCalls().filter(([command, second]) => command === "policy" && second === "allow")).toEqual([
     ["policy", "allow", "network", "api.anthropic.com:443,registry.npmjs.org:443", "--sandbox", worked],
     ["policy", "allow", "network", "registry.npmjs.org:443", "--sandbox", judged],
     ...reviewers.map((sandbox) => ["policy", "allow", "network", "api.anthropic.com:443", "--sandbox", sandbox]),
