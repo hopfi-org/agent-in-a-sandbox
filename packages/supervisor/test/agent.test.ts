@@ -200,3 +200,14 @@ test("says where the commits are when the agent's result is invalid", () => {
 
   expect(run.stdout).toContain(`Branch autopilot/ticket-3-attempt-1 is in ${repo.ownClone()}`);
 });
+
+test("offers the implementation step a summary, without requiring it or restricting its shape", () => {
+  const repo = targetRepo();
+
+  repo.run();
+
+  const schema = JSON.parse(given(repo, "--json-schema")[1] ?? "") as { properties: { summary: object }; required: string[] };
+  expect(schema.required).toEqual(["status"]);
+  // A summary that the schema rejects would cost the attempt its whole result.
+  expect(Object.keys(schema.properties.summary)).toEqual(["description"]);
+});

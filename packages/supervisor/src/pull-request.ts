@@ -18,12 +18,12 @@ export interface PullRequestInput {
 
 /** Pushes the branch of a passed attempt and opens a draft pull request for it. */
 export async function openPullRequest({ tracker, ticket, clone, attempt, log }: PullRequestInput): Promise<Outcome> {
-  const { base, branch, verdict } = attempt;
+  const { base, branch, verdict, summary } = attempt;
   const { tip } = verdict;
   let pushed = false;
   let url: string;
   try {
-    const body = descriptionOf(ticket.number, await subjects(clone, base, tip), verdict);
+    const body = descriptionOf(ticket.number, summary, await subjects(clone, base, tip), verdict);
     await expectNoPullRequest(tracker, ticket.number);
     // A ticket with a pull request no longer waits for a human's answer.
     await tracker.removeLabel(ticket.number, blockedLabel);
@@ -58,7 +58,7 @@ async function subjects(clone: string, base: string, tip: string): Promise<strin
   return messages.split("\0").map((message) => message.trim().split("\n")[0] ?? "").filter((line) => line !== "");
 }
 
-function descriptionOf(ticket: number, done: string[], { changes, protectedChanges }: Verdict): string {
+function descriptionOf(ticket: number, summary: string[], commits: string[], { changes, protectedChanges }: Verdict): string {
   // Someone who looks for weakened tests has to see a moved one too.
   const tests = changes
     .filter(({ path, kind }) => kind !== "added" && isTest(path))
@@ -73,14 +73,18 @@ function descriptionOf(ticket: number, done: string[], { changes, protectedChang
   const found = highlights.filter(([, items]) => items.length > 0).flatMap(([title, items]) => [title, list(items)]);
   if (found.length === 0) found.push("No existing test, `package.json` or protected path was changed.");
 
-  const sections = [`Closes #${String(ticket)}`, "## What was done", list(done.map(code)), "## Look closely at", ...found];
+  const titles = list(commits.map(code));
+  const done =
+    summary.length > 0 ? ["In the agent's words, not checked:", list(summary.map(code)), "Commits:", titles] : [titles];
+
+  const sections = [`Closes #${String(ticket)}`, "## What was done", ...done, "## Look closely at", ...found];
   return `${sections.join("\n\n")}\n`;
 }
 
 const withKind = ({ path, kind }: Change) => `${code(path)} (${kind})`;
 
-/** GitHub takes 65,536 characters. The description has at most four lists. */
-const longestList = 15_000;
+/** GitHub takes 65,536 characters. The description has at most five lists. */
+const longestList = 12_000;
 
 function list(items: readonly string[]): string {
   const lines: string[] = [];

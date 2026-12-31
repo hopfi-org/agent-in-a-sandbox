@@ -42,6 +42,8 @@ export interface PassedAttempt extends EndedAttempt {
   kind: "passed";
   base: string;
   verdict: Verdict;
+  /** What the agent says it did. Nobody has checked it. */
+  summary: string[];
 }
 
 /** An attempt that ended with a question. */
@@ -174,7 +176,7 @@ export async function runAttempt({
   }
   const kept = verdict.keptSandbox === undefined ? "" : ` The sandbox ${verdict.keptSandbox} could not be deleted.`;
   const report = `${work}${kept}`;
-  if (verdict.passed) return { kind: "passed", base, branch, verdict, report };
+  if (verdict.passed) return { kind: "passed", base, branch, verdict, summary: result.summary, report };
   const { gateOutput } = verdict;
   const reason = `Verdict: fail. ${verdict.reason}`;
   return { kind: "failed", failure: { branch, reason, ...(gateOutput !== undefined && { gateOutput }) }, report };
