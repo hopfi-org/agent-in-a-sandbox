@@ -2,7 +2,7 @@
 
 Autopilot takes tickets that a human has approved and turns them into pull requests without supervision. This page lists the steps to get there, in order. Terms are defined in [GLOSSARY.md](../GLOSSARY.md); the reasons behind the main decisions are in [adr/](adr/).
 
-**Status (2026-12-31):** steps 1 to 6 of Stage 0 are built. Step 7 is left: pass the [live check](live-check.md) on GitHub, make the [first release](releases.md) and fly it.
+**Status (2026-12-31):** Stage 0 is done. Autopilot v0.1.0 passed the [live check](live-check.md) and completed its [first flight](research/2026-12-31-first-flight.md). Next is the design session for Stage 1.
 
 ## How it works
 
