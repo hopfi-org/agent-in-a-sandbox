@@ -1,6 +1,6 @@
 # One fresh sandbox per attempt
 
-Every attempt gets a new Docker Sandbox (`sbx`) created in clone mode, and the sandbox is deleted once the supervisor has fetched its commits. We chose this over one long-lived sandbox with a `git worktree` per ticket: each sandbox already has a private clone, so worktrees add nothing, and no state leaks between tickets.
+Every attempt gets a new Docker Sandbox (`sbx`) created in clone mode, and the sandbox is deleted once the supervisor has fetched its commits. We chose this over one long-lived sandbox with a `git worktree` per ticket: each sandbox already has a private clone, so worktrees add nothing, and no state leaks between tickets. Verdicts, reviews and fix rounds each get a fresh sandbox too.
 
 ## Consequences
 

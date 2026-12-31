@@ -39,6 +39,8 @@ Break the work into **tracer bullet** tickets.
 
 Give each ticket its **blocking edges**: the other tickets that must complete before it can start. A ticket with no blockers can start immediately.
 
+**Cut wide, not deep.** A ticket starts only once its blockers are merged, and nobody merges overnight, so a chain gets one ticket done per night. Add an edge only where a ticket can't be built without the other. Where several tickets need the same groundwork, put it in one small ticket that they all wait for. Keep independent tickets from changing the same code, because their pull requests would conflict.
+
 **Wide refactors are the exception to vertical slicing.** A **wide refactor** is one mechanical change (rename a column, retype a shared symbol) whose **blast radius** fans across the whole codebase, so a single edit breaks thousands of call sites at once and no vertical slice can land green. Don't force it into a tracer bullet; sequence it as **expand–contract**. First expand: add the new form beside the old so nothing breaks. Then migrate the call sites over in batches sized by blast radius (per package, per directory), each batch its own ticket blocked by the expand, keeping CI green batch to batch because the old form still exists. Finally contract: delete the old form once no caller remains, in a ticket blocked by every migrate batch. Every ticket merges to `main` on its own, so size the batches until each one lands green alone; if none can, raise it with the user.
 
 ### 4. Set the limits of each ticket
