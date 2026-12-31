@@ -25,6 +25,8 @@ export interface Issue {
   /** Every time a label was applied, oldest first. */
   labeled: { label: string; actor: Actor | null }[];
   blockedBy: { number: number; state: "OPEN" | "CLOSED" }[];
+  /** The issue that this one is a sub-issue of. GitHub fails if it isn't among the issues. */
+  parent?: number;
   /** `editors`: who edited the comment after it was written, oldest first. */
   comments: { author: Actor | null; editors?: Actor[]; body: string }[];
 }
@@ -131,6 +133,11 @@ if (args[0] === "repo" && args[1] === "view") {
   const from = Number(field("cursor") ?? 0);
   const to = from + commentsPerPage;
   const onePage = <T>(nodes: T[]) => ({ pageInfo: { hasNextPage: false }, nodes });
+  const parentOf = (parent: number) => {
+    const { body, author, editors } = github.issues[parent] ?? fail("gh: stand-in: something went wrong (HTTP 502)");
+    const url = `https://${host}/owner/repo/issues/${String(parent)}`;
+    return { number: parent, url, body, author, userContentEdits: onePage(editors.map((editor) => ({ editor }))) };
+  };
   print({
     data: {
       repository: {
@@ -143,6 +150,8 @@ if (args[0] === "repo" && args[1] === "view") {
           labels: { nodes: issue.labels.map((name) => ({ name })) },
           timelineItems: { nodes: issue.labeled.map((e, i) => ({ id: `LE_${String(i)}`, label: { name: e.label }, actor: e.actor })) },
           blockedBy: onePage(issue.blockedBy),
+          // Only a query that asks for it gets it, or fails on it.
+          ...(field("query")?.includes("parent {") && { parent: issue.parent === undefined ? null : parentOf(issue.parent) }),
           comments: {
             pageInfo: { hasNextPage: to < issue.comments.length, endCursor: String(to) },
             nodes: issue.comments.slice(from, to).map((c, i) => ({

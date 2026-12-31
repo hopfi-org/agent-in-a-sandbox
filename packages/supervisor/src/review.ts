@@ -6,7 +6,7 @@ import { agentFiles } from "./kit.ts";
 import type { Runner } from "./runner.ts";
 import { allowHosts, createSandbox, removeSandbox, sandboxName } from "./sandbox.ts";
 import type { Sbx } from "./sbx.ts";
-import type { Ticket } from "./ticket.ts";
+import type { Spec, Ticket } from "./ticket.ts";
 
 /** The reviews of passing work, in the order they run, by what each is called. */
 export const reviewNames = { standards: "Standards", spec: "Spec", checks: "Checks" } as const;
@@ -64,6 +64,8 @@ const resultSchema = {
 
 export interface ReviewInput {
   ticket: Ticket;
+  /** What the ticket was cut from. Only the spec review gets it. */
+  spec: Spec | undefined;
   clone: string;
   /** The commit of `main` the work started from. */
   base: string;
@@ -117,7 +119,7 @@ export async function runReviews(input: ReviewInput): Promise<ReviewsResult> {
 
 /** One try of one review, in a sandbox of its own. Nothing is ever fetched from it. */
 async function tryReview(
-  { ticket, clone, base, tip, model, sbx, log }: ReviewInput,
+  { ticket, spec, clone, base, tip, model, sbx, log }: ReviewInput,
   runner: Runner,
   review: ReviewName,
   keptSandboxes: string[],
@@ -131,7 +133,7 @@ async function tryReview(
     // Only what the model needs: the target repo's hosts are for building its work, not for judging it.
     await allowHosts(sbx, log, sandbox, runner.hosts);
     await sbx.callOrThrow(["exec", sandbox, "git", "checkout", "--quiet", "--detach", tip]);
-    const prompt = reviewPrompt(ticket, review, base);
+    const prompt = reviewPrompt(ticket, review, base, review === "spec" ? spec : undefined);
     const step = await runner.run({ name: "review", sandbox, model, prompt, resultSchema, seconds });
     if (!step.ok) return failed(step.reason, step.outOfQuota);
     const findings = readFindings(review, step.structured);
@@ -146,12 +148,20 @@ async function tryReview(
   }
 }
 
-const reviewPrompt = (ticket: Ticket, review: ReviewName, base: string) =>
+const reviewPrompt = (ticket: Ticket, review: ReviewName, base: string, spec: Spec | undefined) =>
   `Review the work done on the ticket below. First read ${agentFiles}/skills/review/SKILL.md, ` +
   `and follow its common part and the part "${reviewNames[review]}". ` +
   `The base commit is ${base}: the work to review is \`${base}..HEAD\`.
 
-${ticketText(ticket)}`;
+${ticketText(ticket)}${spec ? specText(spec) : ""}`;
+
+const specText = ({ number, body }: Spec) => `
+
+# The spec (#${String(number)})
+
+The ticket was cut from this spec. It shows what the ticket is for. Where the two differ, the ticket counts.
+
+${body}`;
 
 /** The findings of a result, or null if it can't be used. */
 function readFindings(review: ReviewName, result: unknown): Finding[] | null {

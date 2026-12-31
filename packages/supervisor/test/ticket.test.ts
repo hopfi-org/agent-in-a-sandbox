@@ -159,6 +159,17 @@ test("names every unmet condition at once", () => {
   expect(run.stdout).toContain("it doesn't have the label");
 });
 
+test("stops early when the ticket's parent can't be read", () => {
+  // GitHub has no issue #2 to answer with.
+  const repo = targetRepo({ github: gitHubWith({ parent: 2 }) });
+
+  const run = repo.run();
+
+  expect(run.exitCode, run.stdout).toBe(12);
+  expect(run.stdout).toContain("Stopped early: GitHub could not be read");
+  expect(sandboxCreated(repo)).toBe(false);
+});
+
 test.each([
   ["there is no such ticket", { github: gitHubWith() }, ["run", "99"], "There is no ticket #99"],
   ["gh is not installed", { ghInstalled: false }, ["run", "3"], "gh is not installed"],

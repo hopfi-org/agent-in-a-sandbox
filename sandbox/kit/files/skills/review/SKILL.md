@@ -33,6 +33,13 @@ In `reason`, name the standard and the file where it is written.
 
 Look for requirements of the ticket that are missing or done wrong, and for work that nobody asked for. Check each requirement, acceptance criterion and invariant of the ticket against the code.
 
+The prompt may also hold the spec that the ticket was cut from. If it doesn't, judge by the ticket alone. If it does:
+
+- Use it to understand what the ticket is for, and look for work that fits the ticket's words but misses that purpose.
+- Where the ticket and the spec differ, the ticket counts. Report the difference as a `note`, never as `must fix`.
+- What the spec asks for beyond the ticket belongs to other tickets. It isn't missing here.
+- A `must fix` still names a requirement of the ticket, not of the spec.
+
 In `reason`, name the requirement. For work that wasn't asked for, say which part of the ticket it goes beyond.
 
 ## Checks

@@ -47,4 +47,6 @@ export interface TrackedTicket extends TrackedText {
   labelled: { id: string; label: string; by: Login | null }[];
   blockers: { number: number; open: boolean }[];
   comments: (TrackedText & { url: string; author: string })[];
+  /** The issue that this one is a sub-issue of. */
+  parent: (TrackedText & { number: number; url: string }) | null;
 }

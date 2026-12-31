@@ -33,12 +33,20 @@ export interface Ticket {
   allowedProtectedPaths: string[];
 }
 
+/** The issue that a ticket was cut from: its parent on GitHub. Collaborators' words only. */
+export interface Spec {
+  number: number;
+  body: string;
+}
+
 /** The title is for the pull request only: nobody checks who wrote it, so no attempt sees it. */
 export type Acceptance =
   | {
       accepted: true;
       title: string;
       ticket: Ticket;
+      /** For the spec review only: a ticket is meant to be complete, so no attempt sees it. */
+      spec: Spec | undefined;
       /** Identifies the time the label was last applied. Applying it again is a new approval. */
       approvalId: string;
     }
@@ -84,9 +92,15 @@ export async function acceptTicket(tracker: Tracker, number: number, log: EventL
     if (await byCollaborators(comment)) comments.push({ author: comment.author, body: comment.body });
     else log.record("comment.ignored", { author: comment.author, url: comment.url });
   }
+  let spec: Spec | undefined;
+  const { parent } = tracked;
+  if (parent !== null && parent.body.trim() !== "") {
+    if (await byCollaborators(parent)) spec = { number: parent.number, body: parent.body };
+    else log.record("spec.ignored", { number: parent.number, url: parent.url });
+  }
   const allowedProtectedPaths = listedPaths(sections.get(pathsHeading.toLowerCase()) ?? []);
   const ticket = { number, body: tracked.body, comments, allowedProtectedPaths };
-  return { accepted: true, title: tracked.title, ticket, approvalId: lastLabelled.id };
+  return { accepted: true, title: tracked.title, ticket, spec, approvalId: lastLabelled.id };
 }
 
 /**
