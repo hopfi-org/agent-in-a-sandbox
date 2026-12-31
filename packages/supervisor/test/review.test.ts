@@ -302,9 +302,10 @@ test("keeps the reviewers' words from acting on GitHub or changing the descripti
 });
 
 test.each([
-  ["findings", {}],
-  ["missing reviews", { Standards: { crash: true } }],
-])("stays within GitHub's limit with every list too long, with %s", (_case, missing: Agent["reviews"]) => {
+  ["findings and the author's reasons", {}, {}],
+  ["missing reviews", { Standards: { crash: true } }, {}],
+  ["a dropped fix", {}, { result: { text: "`x ".repeat(2_000) } }],
+])("stays within GitHub's limit with every list too long, with %s", (_case, missing: Agent["reviews"], fix: Agent["fix"]) => {
   const long = "long".repeat(40);
   const hundred = Array.from({ length: 100 }, (_, i) => String(i));
   const files = Object.fromEntries(
@@ -316,10 +317,11 @@ test.each([
     git rm -qr test packages ci`;
   const huge = "`x ".repeat(2_000);
   const findings = [mustFix, { level: "note" }].flatMap(({ level }) =>
-    hundred.slice(0, 30).map(() => ({ level, place: huge, explanation: huge, reason: huge })),
+    hundred.slice(0, 30).map(() => ({ level, place: huge, explanation: huge, reason: huge, repeats: 1 })),
   );
+  const answers = [{ finding: 1, fixed: false, reason: huge }];
   const { body, stdout, exitCode } = reviewed(
-    { work, result: { status: "finished", summary: hundred.map((i) => `${i} ${long}`) }, reviews: { Spec: { findings }, Checks: { findings }, ...missing } },
+    { work, result: { status: "finished", summary: hundred.map((i) => `${i} ${long}`) }, reviews: { Spec: { findings }, Checks: { findings }, ...missing }, fix: { answers, ...fix } },
     {
       files,
       config: { protectedPaths: ["ci/"] },
@@ -331,6 +333,7 @@ test.each([
 
   expect(exitCode, stdout).toBe(0);
   expect(body.length).toBeLessThan(65_536);
+  expect(body).toContain("result" in (fix ?? {}) ? "A fix was dropped." : "The author's reason for not fixing it:");
   // Cut to size, more than one of the huge findings is shown.
   for (const title of ["Must fix:", "Notes:"]) {
     const list = body.split(`${title}\n\n`)[1]?.split("\n\n")[0]?.split("\n") ?? [];

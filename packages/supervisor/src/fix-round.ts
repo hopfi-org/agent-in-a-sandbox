@@ -1,9 +1,9 @@
 import type { AttemptInput, PassedAttempt } from "./attempt.ts";
-import { runFix } from "./fix.ts";
+import { runFix, type Answer } from "./fix.ts";
 import { git } from "./git.ts";
 import { interruptedText } from "./interruption.ts";
 import type { Outcome } from "./outcome.ts";
-import { runReviews, type Reviews, type ReviewsResult } from "./review.ts";
+import { runReviews, type Finding, type Reviews, type ReviewsResult, type Unresolved } from "./review.ts";
 import type { Spec } from "./ticket.ts";
 import { reachVerdict } from "./verdict.ts";
 
@@ -49,15 +49,16 @@ export async function reviewAndFix(input: Input): Promise<Reviewed | Outcome> {
     attempt: { ...attempt, verdict, report: report() },
     reviews,
   });
-  const review = async (): Promise<ReviewsResult> => {
-    const reviews = await runReviews({ ticket, spec, clone, base, tip: verdict.tip, model: config.reviewModel, sbx, log });
+  const review = async (unresolved: Unresolved[]): Promise<ReviewsResult> => {
+    const work = { clone, base, tip: verdict.tip };
+    const reviews = await runReviews({ ticket, spec, ...work, unresolved, model: config.reviewModel, sbx, log });
     reviews.keptSandboxes.forEach(couldNotDelete);
     onProgress(report());
     return reviews;
   };
 
   onProgress(report());
-  const first = await review();
+  const first = await review([]);
   if (first.kind === "stopped") return notReviewed(first.reason);
   const findings = first.findings.filter(({ level }) => level === "must fix");
   if (findings.length === 0) return reviewed(first);
@@ -66,6 +67,7 @@ export async function reviewAndFix(input: Input): Promise<Reviewed | Outcome> {
     log.record("fix.dropped", { reason });
     return reviewed({ ...first, droppedFix: reason });
   };
+  let unresolved: Unresolved[];
   try {
     const fix = await runFix({ attempt, findings, ticket, clone, config, sbx, log });
     fixBranch = fix.branch;
@@ -74,6 +76,7 @@ export async function reviewAndFix(input: Input): Promise<Reviewed | Outcome> {
     if (fix.kind === "stopped") return notFixed(fix.reason);
     if (fix.kind === "dropped") return withoutFix(fix.reason);
 
+    unresolved = unresolvedOf(findings, fix.answers);
     let fixed = verdict;
     if ((await git(clone, "rev-parse", fix.branch)) !== verdict.tip) {
       try {
@@ -101,6 +104,15 @@ export async function reviewAndFix(input: Input): Promise<Reviewed | Outcome> {
   }
 
   // Whatever these find: there is never a second fix round.
-  const second = await review();
+  const second = await review(unresolved);
   return second.kind === "stopped" ? notReviewed(second.reason) : reviewed(second);
+}
+
+/** The findings that the agent gave a reason for not fixing. */
+function unresolvedOf(findings: Finding[], answers: Answer[]): Unresolved[] {
+  return findings.flatMap((finding, index) => {
+    const number = index + 1;
+    const reason = answers.find((answer) => answer.finding === number)?.reason;
+    return reason === undefined ? [] : [{ number, finding, reason }];
+  });
 }

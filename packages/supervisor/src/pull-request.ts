@@ -44,7 +44,8 @@ export async function openPullRequest({ tracker, ticket, clone, attempt, reviews
     const reason = `The work passed, but no pull request could be opened.${where} ${(error as Error).message}`;
     return { kind: "stopped early", message: `${reason}\n${attempt.report}` };
   }
-  const state = why === null ? "Ready for review." : why;
+  const dropped = reviews.droppedFix === undefined ? "" : `\nA fix was dropped: ${reviews.droppedFix}`;
+  const state = `${why ?? "Ready for review."}${dropped}`;
   return { kind: "pull request", message: `${url}\n${state}\nVerdict: pass. ${attempt.report}` };
 }
 
@@ -76,7 +77,7 @@ function whyDraft({ findings, missing }: Reviews): string | null {
   return reasons.length === 0 ? null : `Draft: ${reasons.join(" and ")}.`;
 }
 
-function reviewSection({ findings, missing }: Reviews, why: string | null): string[] {
+function reviewSection({ findings, missing, droppedFix }: Reviews, why: string | null): string[] {
   if (why === null && findings.length === 0) return ["The three reviews found nothing."];
   const of = (level: Finding["level"]) => findings.filter((finding) => finding.level === level).map(shown);
   const lists = [
@@ -84,22 +85,35 @@ function reviewSection({ findings, missing }: Reviews, why: string | null): stri
     ["Missing reviews:", missing.map((review) => `${reviewNames[review]}: it didn't finish in two tries.`)],
     ["Notes:", of("note")],
   ] as const;
+  const disclaimer = findings.some(answered)
+    ? "In the words of the reviewers and the author, not checked."
+    : "In the reviewers' words, not checked.";
   return [
     ...(why === null ? [] : [why]),
-    ...(findings.length > 0 ? ["In the reviewers' words, not checked."] : []),
+    ...(droppedFix === undefined
+      ? []
+      : [`A fix was dropped. The commits are the ones from before it. Reason: ${words(droppedFix, 500)}`]),
+    ...(findings.length > 0 ? [disclaimer] : []),
     ...lists.filter(([, items]) => items.length > 0).flatMap(([title, items]) => [title, list(items)]),
   ];
 }
 
+/** Whether the author's side is shown too. A note doesn't hold anything up, so it needs no answer. */
+const answered = ({ level, authorsReason }: Finding) => level === "must fix" && authorsReason !== undefined;
+
+/** An agent's words, cut to this many characters. */
+function words(text: string, most: number): string {
+  const characters = Array.from(text);
+  return code(characters.length > most ? `${characters.slice(0, most).join("")}…` : text);
+}
+
 /** A finding as a line of a list. Each text is cut, so that one huge finding can't crowd out the others. */
-function shown({ review, level, place, explanation, reason }: Finding): string {
-  const words = (text: string, most: number) => {
-    const characters = Array.from(text);
-    return code(characters.length > most ? `${characters.slice(0, most).join("")}…` : text);
-  };
+function shown(finding: Finding): string {
+  const { review, level, place, explanation, reason, authorsReason = "" } = finding;
   const at = place === undefined ? "" : `, at ${words(place, 200)}`;
   const because = level === "must fix" && reason !== undefined ? ` Because of: ${words(reason, 500)}` : "";
-  return `${reviewNames[review]}${at}: ${words(explanation, 1_000)}${because}`;
+  const answer = answered(finding) ? ` The author's reason for not fixing it: ${words(authorsReason, 500)}` : "";
+  return `${reviewNames[review]}${at}: ${words(explanation, 1_000)}${because}${answer}`;
 }
 
 function descriptionOf(
