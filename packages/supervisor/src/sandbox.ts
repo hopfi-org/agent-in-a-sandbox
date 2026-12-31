@@ -14,11 +14,24 @@ export async function createSandbox(
   log: EventLog,
   { name, agent, clone }: { name: string; agent: "claude" | "shell"; clone: string },
 ): Promise<void> {
+  // `sbx` checks its Docker login in the background. After a failed check, such as just after waking,
+  // it refuses new sandboxes until it repeats the check, which a refresh makes it do at once.
+  const refreshed = await sbx.call(["policy", "refresh"]);
   const options = ["--clone", "--name", name, "--kit", kit, "--skills", "off", "--static-mcp", "none"];
   sbx.sandboxes.add(name);
   // Recorded first: a call that is cut off can still leave a sandbox.
   log.record("sandbox.creating", { sandbox: name });
-  await sbx.callOrThrow(["create", ...options, agent, "."], { cwd: clone });
+  try {
+    await sbx.callOrThrow(["create", ...options, agent, "."], { cwd: clone });
+  } catch (error) {
+    if (refreshed.exitCode === 0) throw error;
+    const reasons = [
+      `sbx policy refresh failed: ${refreshed.stderr.trim()}`,
+      error instanceof Error ? error.message : String(error),
+      "sbx may not have been able to check its Docker login. If the computer has just woken up, it can help to try again in a minute.",
+    ];
+    throw new Error(reasons.join("\n"), { cause: error });
+  }
   log.record("sandbox.created", { sandbox: name });
 }
 
