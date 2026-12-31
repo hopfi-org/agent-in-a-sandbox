@@ -7,6 +7,15 @@ import { afterAll, beforeAll, expect, test } from "vitest";
 const repo = join(import.meta.dirname, "../../..");
 let copy: string;
 
+// The only test files the copy gets. Its gate needs some tests, to show that it passes
+// when they pass, and it runs once for every case here, so only quick ones are named.
+// The others stay out because they are slow: most start whole runs of Autopilot. This
+// test stays out too, or the gate would run itself for ever. A new test file stays out
+// unless it is named here. The repo's own gate still runs every test file.
+const quickTests = new Set(
+  ["cli", "config", "install", "live-check"].map((name) => `packages/supervisor/test/${name}.test.ts`),
+);
+
 /** Stands in for a fresh clone: every file Git would keep, and nothing installed. */
 beforeAll(() => {
   copy = mkdtempSync(join(tmpdir(), "autopilot-gate-"));
@@ -15,9 +24,8 @@ beforeAll(() => {
     encoding: "utf8",
   });
   for (const file of files.split("\0")) {
-    // This test stays out of the copy, or the gate would run itself for ever. The
-    // slow tests, which start whole runs, stay out too: the copy's gate runs once for every case here.
-    if (file === "" || /(agent|gate|interrupt|pull-request|question|retry|run|ticket|verdict)\.test\.ts$/.test(file) || !existsSync(join(repo, file))) continue;
+    const leftOut = /\.test\.(ts|mts|cts|tsx)$/.test(file) && !quickTests.has(file);
+    if (file === "" || leftOut || !existsSync(join(repo, file))) continue;
     mkdirSync(dirname(join(copy, file)), { recursive: true });
     cpSync(join(repo, file), join(copy, file));
   }
