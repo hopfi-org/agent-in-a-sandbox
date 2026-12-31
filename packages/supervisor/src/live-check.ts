@@ -11,9 +11,10 @@ import { git } from "./git.ts";
 import { autopilotHome } from "./home.ts";
 import { interruptedText, listenForInterruption, type Interruption } from "./interruption.ts";
 import { findRepo, gh, LiveTicket } from "./live-github.ts";
-import { probeSandbox, sandboxPoints, type Check } from "./live-sandbox.ts";
+import { probeSandbox, sandboxKinds, sandboxPoints, type Check } from "./live-sandbox.ts";
 import { acquireLock } from "./lock.ts";
 import { killAll } from "./process.ts";
+import { reviewNames, type ReviewName } from "./review.ts";
 import { Sbx } from "./sbx.ts";
 import { findSetupProblem } from "./setup.ts";
 import { branchPrefix } from "./ticket.ts";
@@ -22,9 +23,10 @@ const guide = join(import.meta.dirname, "../../../docs/live-check.md");
 
 const setUp = "sbx and the Claude login are set up";
 const pullRequest = "A ticket becomes a pull request";
+const reviewed = "The work was reviewed";
 const mainUnmoved = "`main` didn't move";
 const nothingLeft = "Nothing is left over";
-const points = [setUp, ...sandboxPoints, pullRequest, mainUnmoved, nothingLeft];
+const points = [setUp, ...sandboxPoints, pullRequest, reviewed, mainUnmoved, nothingLeft];
 
 /** The results so far. Each is printed as soon as it is known. */
 class Report {
@@ -126,8 +128,8 @@ async function checkAll({ repo, checkout, home, interruption }: CheckInput): Pro
       return "";
     });
     if (report.allPassed()) {
-      for (const agent of ["claude", "shell"] as const) {
-        await probeSandbox(agent, { sbx, log, clone: checkout, allowedHosts, report: report.check });
+      for (const kind of sandboxKinds) {
+        await probeSandbox(kind, { sbx, log, clone: checkout, allowedHosts, report: report.check });
       }
     }
     interruption.signal.throwIfAborted();
@@ -135,7 +137,11 @@ async function checkAll({ repo, checkout, home, interruption }: CheckInput): Pro
     if (report.allPassed()) {
       mayHaveTicket = true;
       const opened = (ticket = await LiveTicket.open(repo, title, ticketBody(id)));
+      const logs = join(home, "logs");
+      const earlier = new Set(readdirSync(logs));
       await report.check(pullRequest, () => runTicket(opened, { id, checkout, home, interruption }));
+      // Whatever became of the pull request, this shows whether the reviews were to blame.
+      await report.check(reviewed, () => Promise.resolve(findReviews(logs, earlier, opened.number)));
     }
   } catch (error) {
     console.log(`The live check stopped: ${(error as Error).message}`);
@@ -210,6 +216,23 @@ async function runTicket(ticket: LiveTicket, { id, checkout, home, interruption 
   return pull.url;
 }
 
+/** Names the reviews that finished with usable findings, whatever these are. Throws if one is missing. */
+function findReviews(logs: string, earlier: Set<string>, ticket: number): string {
+  // Logs of earlier live checks stay, and another throwaway repo can have a ticket with the same number.
+  const file = readdirSync(logs).find((name) => !earlier.has(name) && name.includes(`-ticket-${String(ticket)}-`));
+  if (file === undefined) throw new Error("The run left no event log.");
+  const events = readEvents(join(logs, file), ["reviews.started", "review.finished"]);
+  const start = events.findLastIndex(({ type }) => type === "reviews.started");
+  if (start === -1) throw new Error("No review was started.");
+  // After a fix round, only the second reviews are of the work as it is now.
+  const finished = new Set(events.slice(start).map(({ review }) => review));
+  const names = (reviews: ReviewName[]) => reviews.map((review) => reviewNames[review]).join(", ");
+  const all = Object.keys(reviewNames) as ReviewName[];
+  const missing = all.filter((review) => !finished.has(review));
+  if (missing.length > 0) throw new Error(`Missing: ${names(missing)}.`);
+  return names(all);
+}
+
 interface CleanUpInput {
   sbx: Sbx;
   checkout: string;
@@ -276,11 +299,25 @@ async function cleanUp({ sbx, checkout, home, findTicket }: CleanUpInput): Promi
 function sandboxesMade(logs: string): Set<string> {
   const names = new Set<string>();
   for (const file of readdirSync(logs)) {
-    for (const line of readFileSync(join(logs, file), "utf8").split("\n")) {
-      if (!line.includes("sandbox.creating")) continue;
-      const { type, sandbox } = JSON.parse(line) as { type: string; sandbox?: string };
-      if (type === "sandbox.creating" && sandbox !== undefined) names.add(sandbox);
+    for (const { sandbox } of readEvents(join(logs, file), ["sandbox.creating"])) {
+      if (sandbox !== undefined) names.add(sandbox);
     }
   }
   return names;
+}
+
+interface LoggedEvent {
+  type: string;
+  sandbox?: string;
+  review?: string;
+}
+
+/** The events of these types in a log, oldest first. */
+function readEvents(log: string, types: string[]): LoggedEvent[] {
+  return readFileSync(log, "utf8")
+    .split("\n")
+    // Most lines are something else. Those aren't worth parsing.
+    .filter((line) => types.some((type) => line.includes(type)))
+    .map((line) => JSON.parse(line) as LoggedEvent)
+    .filter(({ type }) => types.includes(type));
 }

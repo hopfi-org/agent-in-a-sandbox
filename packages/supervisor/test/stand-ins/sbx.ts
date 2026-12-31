@@ -39,6 +39,13 @@ export interface Scenario {
   slowCreate?: boolean;
   /** Nothing in a sandbox can be stopped from outside. */
   unstoppable?: boolean;
+  // Each of these goes for the sandboxes whose name contains the given part.
+  /** Hosts that can be reached although nobody allowed them, by part of the name. */
+  opens?: Record<string, string[]>;
+  /** Holds a real login token. */
+  holdsToken?: string;
+  /** Can't be deleted. */
+  keeps?: string;
 }
 
 const state = process.env["STANDIN_SBX"] ?? "";
@@ -98,6 +105,11 @@ switch (subcommand) {
     });
     break;
   }
+  case "ls": {
+    const all = join(state, "sandboxes");
+    print(existsSync(all) ? readdirSync(all).map((name) => ({ name })) : []);
+    break;
+  }
   case "create": {
     const name = option("--name");
     const source = process.cwd();
@@ -112,6 +124,7 @@ switch (subcommand) {
     break;
   }
   case "policy allow":
+    appendFileSync(join(state, "allowed"), `${option("--sandbox")}\t${option("network")}\n`);
     break;
   case "policy refresh":
     writeFileSync(refreshed, "");
@@ -141,6 +154,7 @@ switch (subcommand) {
   }
   case "rm": {
     const name = args.at(-1) ?? "";
+    if (scenario.keeps !== undefined && name.includes(scenario.keeps)) fail(1, `stand-in: ${name} can't be deleted`);
     rmSync(sandbox(name), { recursive: true, force: true });
     if (scenario.breakLog) {
       const logs = join(process.env["AUTOPILOT_HOME"] ?? "", "logs");

@@ -1,8 +1,9 @@
 /**
- * Stands in for GitHub's `gh`. It answers only the reads the supervisor needs,
- * in the shapes that `gh` 2.83 and GitHub's APIs returned when tried. The only
- * writes it knows are opening a pull request, commenting on a ticket and changing
- * its labels. Anything else fails.
+ * Stands in for GitHub's `gh`. It answers only the reads the supervisor and the
+ * live check need, in the shapes that `gh` 2.83 and GitHub's APIs returned when
+ * tried. The only writes it knows are opening a pull request, commenting on a
+ * ticket and changing its labels, and for the live check, opening a ticket and
+ * closing it or a pull request. Anything else fails.
  */
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -109,6 +110,10 @@ function afterwards() {
 const field = (name: string) => args.find((a) => a.startsWith(`${name}=`))?.slice(name.length + 1);
 
 const host = github.host ?? "github.com";
+const inRepo = option("--repo") === `${host}/owner/repo`;
+/** Whether the call is this command, in the repo, and asks for exactly these fields, if any. */
+const isCall = (group: string, action: string, fields?: string) =>
+  args[0] === group && args[1] === action && inRepo && (fields === undefined || option("--json") === fields);
 const permission = /^repos\/owner\/repo\/collaborators\/([^/]+)\/permission$/.exec(args.at(-1) ?? "");
 const labels = /^repos\/owner\/repo\/issues\/(\d+)\/labels(?:\/(.+))?$/.exec(args.find((a) => a.startsWith("repos/")) ?? "");
 // `gh api` asks github.com unless told otherwise, wherever the repo is.
@@ -196,6 +201,50 @@ if (args[0] === "repo" && args[1] === "view") {
   save({ pullRequests: [...pullRequests, opened] });
   afterwards();
   console.log(pullRequestUrl(pullRequests.length));
+} else if (isCall("label", "list", "name")) {
+  print([{ name: "ready-for-agent" }, { name: "blocked-needs-human" }]);
+} else if (isCall("issue", "create") && option("--body-file") === "-") {
+  const number = Math.max(0, ...Object.keys(github.issues).map(Number)) + 1;
+  const label = option("--label");
+  const opened: Issue = {
+    state: "OPEN",
+    title: option("--title"),
+    body: readFileSync(0, "utf8"),
+    author: me,
+    editors: [],
+    labels: [label],
+    labeled: [{ label, actor: me }],
+    blockedBy: [],
+    comments: [],
+  };
+  save({ issues: { ...github.issues, [number]: opened } });
+  console.log(`https://${host}/owner/repo/issues/${String(number)}`);
+} else if (isCall("issue", "list", "number,title") && option("--state") === "open") {
+  const open = Object.entries(github.issues).filter(([, issue]) => issue.state === "OPEN");
+  print(open.map(([number, { title }]) => ({ number: Number(number), title })));
+} else if (isCall("issue", "view", "state")) {
+  const { state } = github.issues[Number(args[2])] ?? fail("GraphQL: Could not resolve to an issue or pull request");
+  print({ state });
+} else if (isCall("issue", "close")) {
+  const number = Number(args[2]);
+  const issue = github.issues[number] ?? fail("GraphQL: Could not resolve to an issue or pull request");
+  save({ issues: { ...github.issues, [number]: { ...issue, state: "CLOSED" } } });
+} else if (isCall("pr", "list", "number,url,baseRefName,headRefName,files") && option("--state") === "open") {
+  const filesOf = ({ base, head }: PullRequest) =>
+    execFileSync("git", ["-C", process.env["STANDIN_REMOTE"] ?? "", "diff", "--name-only", `${base}...${head}`], { encoding: "utf8" })
+      .split("\n")
+      .flatMap((path) => (path === "" ? [] : [{ path }]));
+  print(
+    pullRequests.flatMap((pull, index) =>
+      pull.open
+        ? [{ number: 101 + index, url: pullRequestUrl(index), baseRefName: pull.base, headRefName: pull.head, files: filesOf(pull) }]
+        : [],
+    ),
+  );
+} else if (isCall("pr", "close")) {
+  const closed = Number(args[2]) - 101;
+  if (!pullRequests[closed]) fail("GraphQL: Could not resolve to a PullRequest");
+  save({ pullRequests: pullRequests.map((pull, index) => (index === closed ? { ...pull, open: false } : pull)) });
 } else if (args[0] === "issue" && args[1] === "comment" && option("--repo") === `${host}/owner/repo` && option("--body-file") === "-") {
   if (github.trouble === "refused") fail("GraphQL: stand-in refuses (addComment)");
   const number = Number(args[2]);

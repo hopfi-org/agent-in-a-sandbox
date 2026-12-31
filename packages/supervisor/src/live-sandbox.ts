@@ -22,37 +22,56 @@ export interface ProbeInput {
   report: (point: string, check: Check) => Promise<void>;
 }
 
-type Kind = "claude" | "shell";
-
 interface SandboxPoint {
   point: string;
   check: (inside: Inside) => Promise<string>;
 }
 
-const everywhere: SandboxPoint[] = [
-  { point: "Node is available", check: findNode },
+const closed: SandboxPoint[] = [
   { point: "a blocked host can't be reached", check: (inside) => expectBlocked(inside, blockedHosts) },
   { point: "GitHub can't be reached", check: (inside) => expectBlocked(inside, gitHubHosts) },
   { point: "no real login token is present", check: findTokens },
+];
+const forWork: SandboxPoint[] = [
+  { point: "Node is available", check: findNode },
+  ...closed,
   { point: "no SSH key can be used", check: findSshKeys },
 ];
 const named = (where: string, points: SandboxPoint[]) => points.map(({ point, check }) => ({ point: `${where}: ${point}`, check }));
 
-/** What is checked in sandboxes made like the agent's and like the verdict's. Only the agent's always reaches a host. */
-const checks: Record<Kind, SandboxPoint[]> = {
-  claude: named("Agent's sandbox", [{ point: "an allowed host can be reached", check: reachClaude }, ...everywhere]),
-  shell: named("Verdict's sandbox", everywhere),
-};
-export const sandboxPoints = [...checks.claude, ...checks.shell].map(({ point }) => point);
+interface Kind {
+  /** What `sbx` makes the sandbox for. */
+  agent: "claude" | "shell";
+  /** What a run lets it reach, given the hosts that the target repo's configuration allows. */
+  hosts: (allowedHosts: string[]) => string[];
+  points: SandboxPoint[];
+}
+
+/** The sandboxes of a run that are checked, each made as a run makes it. Only the agent's always reaches a host. */
+const kinds = {
+  agent: {
+    agent: "claude",
+    hosts: (allowedHosts) => [...claudeHosts, ...allowedHosts],
+    points: named("Agent's sandbox", [{ point: "an allowed host can be reached", check: reachClaude }, ...forWork]),
+  },
+  verdict: { agent: "shell", hosts: (allowedHosts) => allowedHosts, points: named("Verdict's sandbox", forWork) },
+  // Reviewers don't get the target repo's hosts.
+  reviewer: { agent: "claude", hosts: () => claudeHosts, points: named("Reviewer's sandbox", closed) },
+} satisfies Record<string, Kind>;
+
+export type SandboxKind = keyof typeof kinds;
+export const sandboxKinds = Object.keys(kinds) as SandboxKind[];
+export const sandboxPoints = Object.values(kinds).flatMap(({ points }) => points.map(({ point }) => point));
 
 /** Makes a sandbox as a run does, and checks from inside what it can reach and what it holds. */
-export async function probeSandbox(agent: Kind, { sbx, log, clone, allowedHosts, report }: ProbeInput) {
-  const sandbox = sandboxName(`live-check-${agent}`);
+export async function probeSandbox(kind: SandboxKind, { sbx, log, clone, allowedHosts, report }: ProbeInput) {
+  const { agent, hosts, points } = kinds[kind];
+  const sandbox = sandboxName(`live-check-${kind}`);
   await createSandbox(sbx, log, { name: sandbox, agent, clone });
   try {
-    await allowHosts(sbx, log, sandbox, [...(agent === "claude" ? claudeHosts : []), ...allowedHosts]);
+    await allowHosts(sbx, log, sandbox, hosts(allowedHosts));
     const inside = (script: string, ...args: string[]) => sbx.call(["exec", sandbox, "sh", "-c", script, "sh", ...args]);
-    for (const { point, check } of checks[agent]) {
+    for (const { point, check } of points) {
       sbx.interrupted.throwIfAborted();
       await report(point, () => check(inside));
     }
