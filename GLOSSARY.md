@@ -61,11 +61,15 @@ The isolated machine in which exactly one attempt, verdict, review or fix round 
 _Avoid_: Container, VM, environment
 
 **Quota**:
-How much the user's Claude subscription allows within 5 hours and within a week.
+How much work the user's plan for an agent program allows. It consists of any number of quota windows, or none.
 _Avoid_: Budget, rate limit, credits
 
+**Quota window**:
+A part of the quota that covers one period, with its own use and its own reset.
+_Avoid_: Limit, bucket
+
 **Quota limit**:
-The share of the quota from which Autopilot starts no new attempt, so that the user keeps the rest.
+The share of any quota window from which Autopilot starts no new attempt, so that the user keeps the rest.
 _Avoid_: Threshold, reserve
 
 ### Trust
