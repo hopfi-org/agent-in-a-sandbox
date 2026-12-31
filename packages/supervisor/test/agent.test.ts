@@ -8,6 +8,8 @@ type Repo = ReturnType<typeof targetRepo>;
 
 /** The value each start of the agent gave this option. */
 const given = (repo: Repo, option: string) => repo.agentCalls().map(({ args }) => args[args.indexOf(option) + 1]);
+/** The same for the two steps of the attempt, without the three reviews that follow. */
+const attemptGiven = (repo: Repo, option: string) => given(repo, option).slice(0, 2);
 
 /** Where a file of the sandbox kit is on the host. */
 const inKit = (path: string) =>
@@ -22,12 +24,12 @@ test("plans and then implements in the same sandbox, each with its configured mo
   const run = repo.run();
 
   expect(run.exitCode, run.stdout).toBe(0);
-  expect(given(repo, "--model")).toEqual(["opus", "haiku"]);
+  expect(attemptGiven(repo, "--model")).toEqual(["opus", "haiku"]);
   const [planning, implementation] = repo.agentCalls();
   expect(planning?.prompt).not.toContain("Change one thing");
   expect(implementation?.prompt).toContain("Change one thing, then another.");
   // Both steps run in the attempt's sandbox, not the verdict's.
-  const started = repo.sbxCalls().filter((args) => args[0] === "exec" && args.includes("claude"));
+  const started = repo.sbxCalls().filter((args) => args[0] === "exec" && args.includes("claude")).slice(0, 2);
   expect(new Set(started.map(([, , sandbox]) => sandbox)).size).toBe(1);
 });
 
@@ -58,12 +60,27 @@ test.each([
   const run = repo.run(["run", "3", ...overrides]);
 
   expect(run.exitCode, run.stdout + run.stderr).toBe(0);
-  expect(given(repo, "--model")).toEqual(models);
+  expect(attemptGiven(repo, "--model")).toEqual(models);
+});
+
+test.each([
+  ["the implementation model when nothing else is set", { implementationModel: "haiku" }, [], "haiku"],
+  ["an overridden implementation model", {}, ["--implementation-model", "opus"], "opus"],
+  ["the configured review model", { reviewModel: "fable" }, ["--implementation-model", "opus"], "fable"],
+  ["an overridden review model", { reviewModel: "fable" }, ["--review-model=opus"], "opus"],
+])("reviews with %s", (_case, config, overrides, model) => {
+  const repo = targetRepo({ config });
+
+  const run = repo.run(["run", "3", ...overrides]);
+
+  expect(run.exitCode, run.stdout + run.stderr).toBe(0);
+  expect(given(repo, "--model").slice(2)).toEqual([model, model, model]);
 });
 
 test.each([
   [["--planning-model"]],
   [["--planning-model="]],
+  [["--review-model= "]],
   [["--model", "opus"]],
 ])("refuses the options %j and shows the usage", (options) => {
   const repo = targetRepo();
@@ -80,7 +97,7 @@ test("starts the agent with only Bash, a short system prompt and no MCP servers 
 
   repo.run();
 
-  expect(given(repo, "--tools")).toEqual(["Bash", "Bash"]);
+  expect(given(repo, "--tools")).toEqual(["Bash", "Bash", "Bash", "Bash", "Bash"]);
   for (const { args } of repo.agentCalls()) {
     expect(args).toContain("--strict-mcp-config");
     expect(args).toContain("--disable-slash-commands");
@@ -116,7 +133,7 @@ test("gives both steps the ticket with collaborators' comments and nobody else's
 
   repo.run();
 
-  expect(repo.agentCalls()).toHaveLength(2);
+  expect(repo.agentCalls()).toHaveLength(5);
   for (const { args, prompt } of repo.agentCalls()) {
     expect(prompt).toContain("A thing.");
     expect(prompt).toContain("Use a blue one.");
@@ -189,6 +206,9 @@ test("logs the agent's events, commands, token use and quota state for each step
   expect(of("agent.usage")).toMatchObject([
     { step: "planning", usage: { input_tokens: 4, output_tokens: 135 } },
     { step: "implementation", usage: { input_tokens: 4, output_tokens: 135 } },
+    { step: "review" },
+    { step: "review" },
+    { step: "review" },
   ]);
   expect(of("agent.quota")[0]).toMatchObject({ quota: { status: "allowed", resetsAt: 1798671000 } });
 });

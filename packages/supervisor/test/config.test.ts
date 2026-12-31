@@ -17,6 +17,7 @@ test("fills in the default for every setting that is left out", () => {
   expect(JSON.parse(run.stdout)).toEqual({
     planningModel: "sonnet",
     implementationModel: "sonnet",
+    reviewModel: "sonnet",
     gate: "check.sh",
     protectedPaths: [],
     gateFiles: [],
@@ -31,6 +32,7 @@ test("keeps every setting that is given", () => {
   const config = {
     planningModel: "opus",
     implementationModel: "haiku",
+    reviewModel: "fable",
     gate: "check.sh",
     protectedPaths: ["check.sh", ".github/"],
     gateFiles: ["tsconfig.json"],
@@ -52,6 +54,12 @@ test("plans with the implementation model unless a planning model is set", () =>
   expect(JSON.parse(run.stdout)).toMatchObject({ planningModel: "opus" });
 });
 
+test("reviews with the implementation model unless a review model is set", () => {
+  const run = readConfig(`{ "gate": "check.sh", "implementationModel": "opus", "planningModel": "haiku" }`);
+
+  expect(JSON.parse(run.stdout)).toMatchObject({ reviewModel: "opus" });
+});
+
 function withSetting(setting: object) {
   return JSON.stringify({ gate: "check.sh", ...setting });
 }
@@ -66,6 +74,7 @@ test.each([
   ["another merge policy", withSetting({ mergePolicy: "auto" }), `"mergePolicy" must be "human"`],
   ["a model that isn't text", withSetting({ planningModel: 5 }), `"planningModel" must be a non-empty string`],
   ["an empty model", withSetting({ implementationModel: "" }), `"implementationModel" must be a non-empty string`],
+  ["an empty review model", withSetting({ reviewModel: "" }), `"reviewModel" must be a non-empty string`],
   ["protected paths that aren't a list", withSetting({ protectedPaths: "x" }), `"protectedPaths" must be a list of paths`],
   ["a path that starts with ./", withSetting({ protectedPaths: ["./.github/"] }), `"protectedPaths" must be a list of paths`],
   ["a path from the file system's root", withSetting({ protectedPaths: ["/.github"] }), `"protectedPaths" must be a list of paths`],

@@ -1,6 +1,6 @@
 /** One thing an agent program is asked to do in a sandbox. */
 export interface Step {
-  name: "planning" | "implementation";
+  name: "planning" | "implementation" | "review";
   sandbox: string;
   model: string;
   prompt: string;
@@ -12,7 +12,7 @@ export interface Step {
 
 export type StepResult =
   | { ok: true; text: string; structured: unknown }
-  | { ok: false; reason: string; timedOut: boolean };
+  | { ok: false; reason: string; timedOut: boolean; outOfQuota: boolean };
 
 /** The means by which the supervisor drives a particular agent program. */
 export interface Runner {

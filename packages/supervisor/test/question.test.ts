@@ -41,8 +41,9 @@ test("gives the next attempt the question, collaborators' answers and the earlie
   const run = repo.run();
 
   expect(run.exitCode, run.stdout).toBe(0);
-  const calls = repo.agentCalls().slice(2);
-  expect(calls).toHaveLength(2);
+  // The attempt's two steps, after those of the run that asked. Three reviews follow.
+  expect(repo.agentCalls()).toHaveLength(7);
+  const calls = repo.agentCalls().slice(2, 4);
   for (const { prompt } of calls) {
     expect(prompt).toContain("Which colour?");
     expect(prompt).toContain("Blue, please.");

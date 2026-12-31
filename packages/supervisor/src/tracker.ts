@@ -8,8 +8,8 @@ export interface Tracker {
   canWrite(login: string): Promise<boolean>;
   /** The open pull requests from the target repo's own branches, not from forks. */
   listOpenPullRequests(): Promise<OpenPullRequest[]>;
-  /** Opens a draft pull request from a pushed branch against `main` and returns its URL. */
-  openDraftPullRequest(draft: PullRequestDraft): Promise<string>;
+  /** Opens a pull request from a pushed branch against `main` and returns its URL. */
+  openPullRequest(pullRequest: NewPullRequest): Promise<string>;
   /** Comments on a ticket and returns the comment's URL. */
   comment(ticket: number, body: string): Promise<string>;
   addLabel(ticket: number, label: string): Promise<void>;
@@ -22,10 +22,12 @@ export interface OpenPullRequest {
   branch: string;
 }
 
-export interface PullRequestDraft {
+export interface NewPullRequest {
   branch: string;
   title: string;
   body: string;
+  /** Not yet ready for review. */
+  draft: boolean;
 }
 
 /** A person's login. Where null stands instead, it was a bot or an account that is gone. */

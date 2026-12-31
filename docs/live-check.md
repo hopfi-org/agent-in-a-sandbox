@@ -39,7 +39,7 @@ Each point ends in `pass` or `FAIL`, and the exit code is 0 only if all pass:
   - A blocked host and GitHub can't be reached, even past the proxy.
   - No file or process holds a real login token. If one does, only its place is printed.
   - No key from your Mac's SSH agent can be used.
-- **Ticket:** a tiny ticket becomes a draft pull request with a passing verdict. If an earlier point fails, no ticket is opened, and the rest counts as failed because it wasn't checked.
+- **Ticket:** a tiny ticket becomes a pull request, ready or draft, with a passing verdict. If an earlier point fails, no ticket is opened, and the rest counts as failed because it wasn't checked.
 - **`main`** didn't move.
 - **Nothing is left over:** the sandboxes and branches are deleted, and the ticket and the pull request are closed. GitHub keeps closed ones in its history.
 

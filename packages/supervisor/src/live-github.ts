@@ -19,7 +19,6 @@ export async function findRepo(given: string): Promise<string> {
 export interface OpenedPull {
   number: number;
   url: string;
-  isDraft: boolean;
   baseRefName: string;
   headRefName: string;
   files: { path: string }[];
@@ -63,7 +62,7 @@ export class LiveTicket {
 
   /** The open pull requests from attempts at this ticket. */
   async pulls(): Promise<OpenedPull[]> {
-    const fields = "number,url,isDraft,baseRefName,headRefName,files";
+    const fields = "number,url,baseRefName,headRefName,files";
     const open = await gh(["pr", "list", ...this.inRepo, "--state", "open", "--limit", "1000", "--json", fields]);
     return (JSON.parse(open) as OpenedPull[]).filter((pull) => pull.headRefName.startsWith(branchPrefix(this.number)));
   }
