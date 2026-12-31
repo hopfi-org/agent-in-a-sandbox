@@ -24,7 +24,7 @@ const setUp = "sbx and the Claude login are set up";
 const pullRequest = "A ticket becomes a draft pull request";
 const mainUnmoved = "`main` didn't move";
 const nothingLeft = "Nothing is left over";
-const points = [setUp, ...sandboxPoints("claude"), ...sandboxPoints("shell"), pullRequest, mainUnmoved, nothingLeft];
+const points = [setUp, ...sandboxPoints, pullRequest, mainUnmoved, nothingLeft];
 
 /** The results so far. Each is printed as soon as it is known. */
 class Report {
@@ -65,8 +65,8 @@ export async function liveCheck(given: string): Promise<number> {
   const interruption = listenForInterruption();
   let release: (() => void) | null = null;
   try {
-    release = acquireLock(join(home, "live-check.lock"));
-    if (!release) throw new Error("Another live check is active.");
+    release = acquireLock(join(autopilotHome(), "run.lock"));
+    if (!release) throw new Error("Another run is active.");
     const repo = await findRepo(given);
     if (repo === (await findRepo(packageJson.repository))) throw new Error(refusal(repo));
     await gh(["repo", "clone", repo, checkout, "--", "--quiet"]);
@@ -111,6 +111,8 @@ async function checkAll({ repo, checkout, home, interruption }: CheckInput): Pro
   const sbx = new Sbx(log, interruption.signal);
   const report = new Report();
   const mainOnGitHub = () => git(checkout, "ls-remote", "origin", "refs/heads/main");
+  const title = `Autopilot live check ${id}`;
+  let mayHaveTicket = false;
   let ticket: LiveTicket | undefined;
   let main: string | undefined;
 
@@ -131,20 +133,24 @@ async function checkAll({ repo, checkout, home, interruption }: CheckInput): Pro
     interruption.signal.throwIfAborted();
     // No agent is let into a sandbox that isn't closed, and no quota is spent on it.
     if (report.allPassed()) {
-      const opened = (ticket = await LiveTicket.open(repo, `Autopilot live check ${id}`, ticketBody(id)));
+      mayHaveTicket = true;
+      const opened = (ticket = await LiveTicket.open(repo, title, ticketBody(id)));
       await report.check(pullRequest, () => runTicket(opened, { id, checkout, home, interruption }));
     }
   } catch (error) {
     console.log(`The live check stopped: ${(error as Error).message}`);
   }
 
-  if (main !== undefined) {
+  // Before there is a ticket, nothing could have moved it.
+  if (ticket) {
     await report.check(mainUnmoved, async () => {
       if ((await mainOnGitHub()) !== main) throw new Error("It is at another commit than before.");
       return "";
     });
   }
-  await report.check(nothingLeft, () => cleanUp({ sbx, checkout, home, ticket }));
+  // If only the answer got lost when it was opened, the ticket is there all the same.
+  const findTicket = async () => ticket ?? (mayHaveTicket ? await LiveTicket.find(repo, title) : undefined);
+  await report.check(nothingLeft, () => cleanUp({ sbx, checkout, home, findTicket }));
   const exitCode = report.finish();
   console.log(`Event logs: ${join(home, "logs")}`);
   return exitCode;
@@ -180,14 +186,17 @@ interface RunInput extends Omit<CheckInput, "repo"> {
 
 /** Has Autopilot work on the ticket exactly as a user would, and looks at the result on GitHub. */
 async function runTicket(ticket: LiveTicket, { id, checkout, home, interruption }: RunInput): Promise<string> {
+  interruption.signal.throwIfAborted();
   const cli = join(import.meta.dirname, "cli.ts");
   const args = ["--disable-warning=ExperimentalWarning", cli, "run", String(ticket.number)];
   const child = spawn(process.execPath, args, { cwd: checkout, env: { ...process.env, AUTOPILOT_HOME: home }, stdio: "inherit" });
   // Ctrl-C in a terminal reaches the run by itself. It takes both as one.
-  const pass = () => child.kill("SIGINT");
-  interruption.signal.addEventListener("abort", pass, { once: true });
+  const passOn = () => child.kill("SIGINT");
+  interruption.signal.addEventListener("abort", passOn, { once: true });
+  interruption.insisted.addEventListener("abort", passOn, { once: true });
   const [exitCode] = (await once(child, "close")) as [number | null];
-  interruption.signal.removeEventListener("abort", pass);
+  interruption.signal.removeEventListener("abort", passOn);
+  interruption.insisted.removeEventListener("abort", passOn);
   if (interruption.signal.aborted) throw new Error(interruptedText);
   if (exitCode !== 0) throw new Error(`The run exited with ${String(exitCode)}.`);
 
@@ -206,39 +215,30 @@ interface CleanUpInput {
   sbx: Sbx;
   checkout: string;
   home: string;
-  ticket: LiveTicket | undefined;
+  findTicket: () => Promise<LiveTicket | undefined>;
 }
 
 /** Removes what the live check made, and then looks whether it is gone. */
-async function cleanUp({ sbx, checkout, home, ticket }: CleanUpInput): Promise<string> {
+async function cleanUp({ sbx, checkout, home, findTicket }: CleanUpInput): Promise<string> {
   const problems: string[] = [];
   // Whatever can't be removed, the rest still has to go.
-  const attempt = async (what: string, step: () => Promise<unknown>) => {
+  const tryTo = async (what: string, step: () => Promise<unknown>) => {
     try {
       await step();
     } catch (error) {
-      problems.push(`${what}: ${(error as Error).message}`);
+      problems.push(`couldn't ${what}: ${(error as Error).message}`);
     }
   };
   const expectNone = (left: string[]) => {
     if (left.length > 0) throw new Error(`still there: ${left.join(", ")}`);
   };
 
-  await attempt("sandboxes", async () => {
-    const made = sandboxesMade(join(home, "logs"));
-    const left = async () => {
-      const existing = JSON.parse(await sbx.callOrThrow(["ls", "--json"])) as { name: string }[];
-      return existing.map(({ name }) => name).filter((name) => made.has(name));
-    };
-    for (const name of await left()) await sbx.call(["rm", "--force", name]);
-    expectNone(await left());
-  });
-  if (ticket) {
-    await attempt("pull requests", async () => {
+  const cleanUpTicket = async (ticket: LiveTicket) => {
+    await tryTo("remove the pull requests", async () => {
       for (const pull of await ticket.pulls()) await ticket.closePull(pull);
       expectNone((await ticket.pulls()).map(({ url }) => url));
     });
-    await attempt("branches", async () => {
+    await tryTo("remove the branches", async () => {
       const left = async () => {
         const refs = await git(checkout, "ls-remote", "origin", `refs/heads/${branchPrefix(ticket.number)}*`);
         return refs.split("\n").flatMap((line) => line.split("\t")[1] ?? []);
@@ -247,11 +247,26 @@ async function cleanUp({ sbx, checkout, home, ticket }: CleanUpInput): Promise<s
       if (branches.length > 0) await git(checkout, "push", "--quiet", "origin", "--delete", ...branches);
       expectNone(await left());
     });
-    await attempt("ticket", async () => {
+    await tryTo("close the ticket", async () => {
       await ticket.close();
       if (await ticket.isOpen()) throw new Error(`#${String(ticket.number)} is still open`);
     });
-  }
+  };
+
+  await tryTo("remove the sandboxes", async () => {
+    const made = sandboxesMade(join(home, "logs"));
+    const left = async () => {
+      const existing = JSON.parse(await sbx.callOrThrow(["ls", "--json"])) as { name: string }[];
+      return existing.map(({ name }) => name).filter((name) => made.has(name));
+    };
+    for (const name of await left()) await sbx.call(["rm", "--force", name]);
+    expectNone(await left());
+  });
+  let ticket: LiveTicket | undefined;
+  await tryTo("find the ticket", async () => {
+    ticket = await findTicket();
+  });
+  if (ticket) await cleanUpTicket(ticket);
   // The logs stay, to look into what failed.
   for (const directory of ["clones", "failures"]) rmSync(join(home, directory), { recursive: true, force: true });
   if (problems.length > 0) throw new Error(problems.join("; "));
@@ -263,9 +278,9 @@ function sandboxesMade(logs: string): Set<string> {
   const names = new Set<string>();
   for (const file of readdirSync(logs)) {
     for (const line of readFileSync(join(logs, file), "utf8").split("\n")) {
-      if (!line.includes(`"create"`)) continue;
-      const { args } = JSON.parse(line) as { args?: string[] };
-      if (args?.[0] === "create") names.add(args[args.indexOf("--name") + 1] ?? "");
+      if (!line.includes("sandbox.creating")) continue;
+      const { type, sandbox } = JSON.parse(line) as { type: string; sandbox?: string };
+      if (type === "sandbox.creating" && sandbox !== undefined) names.add(sandbox);
     }
   }
   return names;

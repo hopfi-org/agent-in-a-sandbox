@@ -41,15 +41,15 @@ export class LiveTicket {
     const missing = [readyLabel, blockedLabel].filter((label) => !labels.some(({ name }) => name === label));
     if (missing.length > 0) throw new Error(`The repo lacks the label ${missing.join(" and ")}.`);
     const create = ["issue", "create", "--repo", repo, "--title", title, "--label", readyLabel, "--body-file", "-"];
-    try {
-      return new LiveTicket(repo, Number((await gh(create, body)).split("/").at(-1)));
-    } catch (error) {
-      // It may be there all the same, if only the answer got lost.
-      const list = ["issue", "list", "--repo", repo, "--state", "open", "--limit", "100", "--json", "number,title"];
-      const open = JSON.parse(await gh(list)) as { number: number; title: string }[];
-      for (const { number } of open.filter((ticket) => ticket.title === title)) await new LiveTicket(repo, number).close();
-      throw error;
-    }
+    return new LiveTicket(repo, Number((await gh(create, body)).split("/").at(-1)));
+  }
+
+  /** The open ticket with this title, if there is one. */
+  static async find(repo: string, title: string): Promise<LiveTicket | undefined> {
+    const list = ["issue", "list", "--repo", repo, "--state", "open", "--limit", "1000", "--json", "number,title"];
+    const open = JSON.parse(await gh(list)) as { number: number; title: string }[];
+    const found = open.find((ticket) => ticket.title === title);
+    return found && new LiveTicket(repo, found.number);
   }
 
   async isOpen(): Promise<boolean> {

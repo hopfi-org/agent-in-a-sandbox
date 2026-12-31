@@ -16,6 +16,8 @@ export async function createSandbox(
 ): Promise<void> {
   const options = ["--clone", "--name", name, "--kit", kit, "--skills", "off", "--static-mcp", "none"];
   sbx.sandboxes.add(name);
+  // Recorded first: a call that is cut off can still leave a sandbox.
+  log.record("sandbox.creating", { sandbox: name });
   await sbx.callOrThrow(["create", ...options, agent, "."], { cwd: clone });
   log.record("sandbox.created", { sandbox: name });
 }

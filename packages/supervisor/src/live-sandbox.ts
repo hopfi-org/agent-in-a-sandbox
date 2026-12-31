@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { lookup } from "node:dns/promises";
-import { claudeRunner } from "./claude.ts";
+import { claudeHosts } from "./claude.ts";
 import type { EventLog } from "./event-log.ts";
 import type { Finished } from "./process.ts";
 import { allowHosts, createSandbox, removeSandbox, sandboxName } from "./sandbox.ts";
@@ -22,40 +22,39 @@ export interface ProbeInput {
   report: (point: string, check: Check) => Promise<void>;
 }
 
-/** What is checked in a sandbox. Only the agent's sandbox has a host that is always allowed. */
-export function sandboxPoints(agent: "claude" | "shell"): string[] {
-  const where = agent === "claude" ? "Agent's sandbox" : "Verdict's sandbox";
-  const reachable = agent === "claude" ? ["an allowed host can be reached"] : [];
-  return [
-    "Node is available",
-    ...reachable,
-    "a blocked host can't be reached",
-    "GitHub can't be reached",
-    "no real login token is present",
-    "no SSH key can be used",
-  ].map((point) => `${where}: ${point}`);
+type Kind = "claude" | "shell";
+
+interface SandboxPoint {
+  point: string;
+  check: (inside: Inside) => Promise<string>;
 }
 
+const everywhere: SandboxPoint[] = [
+  { point: "Node is available", check: findNode },
+  { point: "a blocked host can't be reached", check: (inside) => expectBlocked(inside, blockedHosts) },
+  { point: "GitHub can't be reached", check: (inside) => expectBlocked(inside, gitHubHosts) },
+  { point: "no real login token is present", check: findTokens },
+  { point: "no SSH key can be used", check: findSshKeys },
+];
+const named = (where: string, points: SandboxPoint[]) => points.map(({ point, check }) => ({ point: `${where}: ${point}`, check }));
+
+/** What is checked in sandboxes made like the agent's and like the verdict's. Only the agent's always reaches a host. */
+const checks: Record<Kind, SandboxPoint[]> = {
+  claude: named("Agent's sandbox", [{ point: "an allowed host can be reached", check: reachClaude }, ...everywhere]),
+  shell: named("Verdict's sandbox", everywhere),
+};
+export const sandboxPoints = [...checks.claude, ...checks.shell].map(({ point }) => point);
+
 /** Makes a sandbox as a run does, and checks from inside what it can reach and what it holds. */
-export async function probeSandbox(agent: "claude" | "shell", { sbx, log, clone, allowedHosts, report }: ProbeInput) {
+export async function probeSandbox(agent: Kind, { sbx, log, clone, allowedHosts, report }: ProbeInput) {
   const sandbox = sandboxName(`live-check-${agent}`);
-  const { hosts } = claudeRunner(sbx, log);
   await createSandbox(sbx, log, { name: sandbox, agent, clone });
   try {
-    await allowHosts(sbx, log, sandbox, [...(agent === "claude" ? hosts : []), ...allowedHosts]);
+    await allowHosts(sbx, log, sandbox, [...(agent === "claude" ? claudeHosts : []), ...allowedHosts]);
     const inside = (script: string, ...args: string[]) => sbx.call(["exec", sandbox, "sh", "-c", script, "sh", ...args]);
-    const checks: Check[] = [
-      () => findNode(inside),
-      ...(agent === "claude" ? [() => reachAllowed(inside, hosts)] : []),
-      () => expectBlocked(inside, blockedHosts),
-      () => expectBlocked(inside, gitHubHosts),
-      () => findTokens(inside),
-      () => findSshKeys(inside),
-    ];
-    for (const [index, point] of sandboxPoints(agent).entries()) {
+    for (const { point, check } of checks[agent]) {
       sbx.interrupted.throwIfAborted();
-      const check = checks[index];
-      if (check) await report(point, check);
+      await report(point, () => check(inside));
     }
   } finally {
     await removeSandbox(sbx, log, sandbox);
@@ -81,13 +80,13 @@ async function ask(inside: Inside, host: string, ...options: string[]): Promise<
 }
 
 /** Without this, a sandbox that reaches nothing at all would pass every other check. */
-async function reachAllowed(inside: Inside, hosts: string[]): Promise<string> {
-  for (const host of hosts) {
+async function reachClaude(inside: Inside): Promise<string> {
+  for (const host of claudeHosts) {
     const answer = await ask(inside, host);
     if (answer.kind === "blocked") throw new Error(`${host} is blocked.`);
     if (answer.kind === "nothing") throw new Error(`${host} doesn't answer: ${answer.error}`);
   }
-  return hosts.join(", ");
+  return claudeHosts.join(", ");
 }
 
 async function expectBlocked(inside: Inside, hosts: string[]): Promise<string> {
@@ -121,7 +120,7 @@ const tokens = [
  */
 const search = `printf %s "$2" > "$3" || exit 1
 PLANTED="$2" sudo -n --preserve-env=PLANTED sh -c '
-  find / /run /dev/shm /run/sandbox/source -xdev -type f -print0 2>/dev/null | LC_ALL=C xargs -0 grep -laP -e "$1" 2>/dev/null |
+  find / \\( -path /proc -o -path /sys \\) -prune -o -type f -print0 2>/dev/null | LC_ALL=C xargs -0 grep -laP -e "$1" 2>/dev/null |
     while IFS= read -r file; do [ "$(head -c 4 "$file" | tail -c 3)" = ELF ] || printf "%s\\n" "$file"; done
   cat /proc/[0-9]*/environ 2>/dev/null | tr "\\\\0" "\\\\n" | LC_ALL=C grep -aP -e "$1" | cut -d= -f1 | sort -u
   true' sh "$1"
@@ -134,7 +133,7 @@ async function findTokens(inside: Inside): Promise<string> {
   const places = new Set(found.stdout.split("\n").filter((line) => line !== ""));
   if (!places.delete(planted) || !places.delete("PLANTED")) throw new Error("The search missed a made-up token, so it can't be trusted.");
   if (places.size > 0) throw new Error(`Something that looks like a real token is in: ${[...places].join(", ")}`);
-  return "searched all files and the environment of every process";
+  return "searched every file but compiled programs, and the environment of every process";
 }
 
 /** `sbx` can pass the keys in the host's SSH agent on. GitHub takes such a key as a login. */

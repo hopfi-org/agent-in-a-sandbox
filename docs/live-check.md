@@ -8,10 +8,10 @@ The automated tests use stand-ins for `sbx`, Claude and GitHub, so they can't no
 
 ## Prepare a throwaway repo
 
-Do this once. The live check opens tickets and pull requests, so give it a repo that holds nothing else. It refuses to run on Autopilot's own repo or a copy of it.
+Do this once. The live check opens tickets and pull requests, so give it a repo that holds nothing else. It is public because GitHub may refuse draft pull requests in private repos on a free plan. It refuses to run on Autopilot's own repo or a copy of it.
 
 ```
-gh repo create autopilot-live-check --private --clone
+gh repo create autopilot-live-check --public --clone
 cd autopilot-live-check
 git switch -C main
 echo '{ "gate": "gate.sh" }' > autopilot.config.json
@@ -35,14 +35,15 @@ Each point ends in `pass` or `FAIL`, and the exit code is 0 only if all pass:
 - **Setup:** `sbx` and the Claude login are ready, and the base network policy blocks everything.
 - **Isolation**, in the agent's sandbox and in the verdict's:
   - Node is available.
+  - The agent's sandbox can reach Claude.
   - A blocked host and GitHub can't be reached, even past the proxy.
   - No file or process holds a real login token. If one does, only its place is printed.
   - No key from your Mac's SSH agent can be used.
-- **Ticket:** a tiny ticket becomes a draft pull request with a passing verdict. This is skipped if an earlier point fails.
+- **Ticket:** a tiny ticket becomes a draft pull request with a passing verdict. If an earlier point fails, no ticket is opened, and the rest counts as failed because it wasn't checked.
 - **`main`** didn't move.
 - **Nothing is left over:** the sandboxes and branches are deleted, and the ticket and the pull request are closed. GitHub keeps closed ones in its history.
 
-If a point fails, the event logs in `~/.autopilot/live-check/logs` show every call. Ctrl-C stops the check and still cleans up.
+If a point fails, the event logs in `~/.autopilot/live-check/logs` show what the run and `sbx` did. Ctrl-C stops the check and still cleans up; a second Ctrl-C quits at once and leaves that to you. No other run can be active at the same time.
 
 ## If an SSH key can be used
 
@@ -57,4 +58,4 @@ The check only sees the keys that are loaded while it runs.
 
 ## To see it fail
 
-Add `"allowedHosts": ["example.com:443"]` to the throwaway repo's `autopilot.config.json` and push. The check must now report that the blocked host can be reached.
+Add `"allowedHosts": ["example.com:443"]` to the throwaway repo's `autopilot.config.json` and push. The check must now report that the blocked host can be reached. Undo the change afterwards.
