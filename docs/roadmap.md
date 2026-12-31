@@ -92,7 +92,7 @@ Each stage starts with its own design session, spec and tickets. The open questi
 **Done when** `autopilot work <spec>` has worked through a real spec of at least four tickets, some of them independent. It ran overnight, stopped only for questions and merges, and waited for at least one real quota reset.
 
 - Work through the frontier of one spec in the order listed on GitHub, still one attempt at a time. Tickets [wait until their blockers are merged](adr/0009-tickets-wait-for-merged-blockers.md).
-- Leave part of the quota to the user, wait for the 5-hour limit to reset, and end at the weekly limit. Waiting does not count towards the time or attempt limit.
+- Leave part of the quota to the user, wait if it resets soon, and end if it doesn't. The supervisor knows the quota only through an interface. Waiting does not count towards the time or attempt limit.
 - Review passing work in three separate passes: coding standards, match with the spec, and weakened checks. Must-fix findings get one fix round. Pull requests with nothing left to fix open as ready for review instead of draft. [The verdict still decides](adr/0010-reviews-advise-the-verdict-decides.md).
 - Collect notes in one ticket for a later session.
 - Redo pull requests that conflict with `main`, and leave rejected ones until a human makes the ticket ready again.
