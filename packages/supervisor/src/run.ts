@@ -1,7 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { runAttempt } from "./attempt.ts";
 import { configFileName, parseConfig, type Overrides } from "./config.ts";
 import { EventLog } from "./event-log.ts";
@@ -9,6 +8,7 @@ import { Failures } from "./failures.ts";
 import { git } from "./git.ts";
 import { githubTracker } from "./github.ts";
 import { giveUp } from "./give-up.ts";
+import { autopilotHome } from "./home.ts";
 import { interruptedText, listenForInterruption } from "./interruption.ts";
 import { acquireLock } from "./lock.ts";
 import { exitCodes, type Outcome } from "./outcome.ts";
@@ -22,7 +22,7 @@ import { acceptTicket } from "./ticket.ts";
 
 /** Takes one ticket through a run, reports its outcome and returns the exit code. */
 export async function run(ticket: number, checkout: string, overrides: Overrides): Promise<number> {
-  const home = resolve(process.env["AUTOPILOT_HOME"] ?? join(homedir(), ".autopilot"));
+  const home = autopilotHome();
   let log: EventLog | undefined;
   let outcome: Outcome;
   const interruption = listenForInterruption();

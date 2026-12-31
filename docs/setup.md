@@ -87,4 +87,6 @@ In each target repo, create the label that Autopilot puts on a ticket when it ha
 gh label create blocked-needs-human --description "Autopilot stopped and needs a human to continue" --color D93F0B
 ```
 
+To check the whole setup with a real ticket in a throwaway repo, run the [live check](live-check.md).
+
 Don't store a GitHub secret in `sbx`: sandboxes could use it, so Autopilot refuses to run. Remove one with `sbx secret rm github`.

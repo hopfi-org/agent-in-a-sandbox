@@ -5,6 +5,9 @@ import type { Runner, Step, StepResult } from "./runner.ts";
 import { execWithin } from "./sandbox.ts";
 import type { Sbx } from "./sbx.ts";
 
+/** What Claude Code has to reach. */
+export const claudeHosts = ["api.anthropic.com:443"];
+
 /** What the agent may do and how it is set up, the same for every step. */
 const options = [
   ["--tools", "Bash"],
@@ -74,7 +77,7 @@ export function claudeRunner(sbx: Sbx, log: EventLog): Runner {
     return { ok: true, text: result.result ?? "", structured: result.structured_output };
   }
 
-  return { hosts: ["api.anthropic.com:443"], run };
+  return { hosts: claudeHosts, run };
 }
 
 function outOfQuota(resetsAt: number | undefined): string {
