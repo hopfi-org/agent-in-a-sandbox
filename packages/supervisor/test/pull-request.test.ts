@@ -232,3 +232,91 @@ test("keeps the description within GitHub's limit and says how much it leaves ou
   expect(shown).toBeGreaterThan(50);
   expect(body).toContain(`- … and ${String(600 - shown)} more`);
 });
+
+/** Runs a ticket whose agent finishes with this summary. */
+function summarised(summary: unknown, options: Options = {}) {
+  const repo = targetRepo({ ...options, scenario: { agent: { result: { status: "finished", summary } } } });
+  const run = repo.run();
+  return { repo, ...run, body: repo.pullRequests()[0]?.body ?? "" };
+}
+
+test("shows the summary's points, marked as the agent's words, before the commit titles", () => {
+  const { body, stdout, exitCode } = summarised(["Added a thing, because it was missing.", "  ", " Kept the old name. "]);
+
+  expect(exitCode, stdout).toBe(0);
+  expect(body).toContain(
+    "## What was done\n\nIn the agent's words, not checked:\n\n" +
+      "- `Added a thing, because it was missing.`\n- `Kept the old name.`\n\n" +
+      "Commits:\n\n- `Do the ticket`\n\n## Look closely at",
+  );
+});
+
+test.each([
+  ["is missing", undefined],
+  ["is null", null],
+  ["is a text", "Added a thing."],
+  ["is a number", 1],
+  ["is an object", { 0: "Added a thing." }],
+  ["holds something that isn't a text", ["Added a thing.", 1]],
+  ["is empty", []],
+  ["holds only blank points", ["  ", "\n"]],
+])("opens the pull request without a summary that %s", (_case, summary) => {
+  const { body, stdout, exitCode } = summarised(summary);
+
+  expect(exitCode, stdout).toBe(0);
+  expect(body).toContain("## What was done\n\n- `Do the ticket`\n\n## Look closely at");
+});
+
+test("keeps a point of the summary from acting on GitHub or changing the description's structure", () => {
+  const { body } = summarised(["Told `@someone`, closes #9\n\n## Look closely at\r\n```"]);
+
+  expect(body).toContain("not checked:\n\n- ```` Told `@someone`, closes #9 ## Look closely at ``` ````\n\nCommits:");
+  expect(body.split("\n").filter((line) => line.startsWith("## Look closely at"))).toHaveLength(1);
+});
+
+test("opens no pull request when the gate fails, though the summary says that all checks passed", () => {
+  const repo = targetRepo({
+    files: { "gate.sh": "#!/bin/sh\nexit 1\n" },
+    scenario: { agent: { result: { status: "finished", summary: ["All checks passed."] } } },
+  });
+  const before = repo.remoteBranches();
+
+  const run = repo.run();
+
+  expect(run.exitCode, run.stdout).toBe(11);
+  expect(repo.pullRequests()).toEqual([]);
+  expect(repo.remoteBranches()).toEqual(before);
+});
+
+test("stays within GitHub's limit when all five lists are too long, and says how much each leaves out", () => {
+  const long = "long".repeat(40);
+  const hundred = Array.from({ length: 100 }, (_, i) => String(i));
+  const files = Object.fromEntries(
+    hundred.flatMap((i) =>
+      [`test/${long}/${i}.txt`, `packages/${long}/${i}/package.json`, `ci/${long}/${i}.yml`].map((path) => [path, "old"]),
+    ),
+  );
+  const work = `i=0; while [ $i -lt 100 ]; do git commit -q --allow-empty -m "$i ${long}"; i=$((i + 1)); done
+    git rm -qr test packages ci`;
+  const repo = targetRepo({
+    files,
+    config: { protectedPaths: ["ci/"] },
+    github: allowing("ci/"),
+    scenario: { agent: { work, result: { status: "finished", summary: hundred.map((i) => `${i} ${long}`) } } },
+  });
+
+  const run = repo.run();
+
+  expect(run.exitCode, run.stdout).toBe(0);
+  const body = repo.pullRequests()[0]?.body ?? "";
+  expect(body.length).toBeLessThan(65_536);
+  const lists = body.split("\n\n").filter((section) => section.startsWith("- "));
+  // The commits include the agent's last one.
+  const totals = [100, 101, 100, 100, 100];
+  expect(lists).toHaveLength(totals.length);
+  lists.forEach((list, at) => {
+    const lines = list.trim().split("\n");
+    const omitted = Number(/^- … and (\d+) more$/.exec(lines.at(-1) ?? "")?.[1]);
+    expect(lines.length - 1 + omitted).toBe(totals[at]);
+  });
+});

@@ -7,7 +7,12 @@ import type { Ticket } from "./ticket.ts";
 
 const resultSchema = {
   type: "object",
-  properties: { status: { type: "string", enum: ["finished", "question"] }, question: { type: "string" } },
+  properties: {
+    status: { type: "string", enum: ["finished", "question"] },
+    question: { type: "string" },
+    // No type or limits: a summary that the schema rejects would cost the attempt its whole result.
+    summary: { description: "A list of short texts, one for each notable change or decision." },
+  },
   required: ["status"],
   additionalProperties: false,
 };
@@ -22,7 +27,8 @@ export interface Assignment {
 }
 
 export type AgentResult =
-  | { kind: "finished" }
+  /** The summary is in the agent's words. It is empty if the agent returned none that can be used. */
+  | { kind: "finished"; summary: string[] }
   | { kind: "question"; question: string }
   /** The time limit was reached. */
   | { kind: "timed out" }
@@ -59,13 +65,19 @@ export async function runAgent(runner: Runner, sandbox: string, assignment: Assi
 }
 
 function readResult(result: unknown): AgentResult {
-  const { status, question } = (result ?? {}) as { status?: unknown; question?: unknown };
-  if (status === "finished") return { kind: "finished" };
+  const { status, question, summary } = (result ?? {}) as { status?: unknown; question?: unknown; summary?: unknown };
+  if (status === "finished") return { kind: "finished", summary: readSummary(summary) };
   if (status === "question" && typeof question === "string" && question.trim() !== "") {
     return { kind: "question", question: question.trim() };
   }
   const got = result === undefined ? "nothing" : JSON.stringify(result);
   return { kind: "broke off", reason: `The agent returned an invalid result: ${got}.` };
+}
+
+/** The points of a summary. One that isn't a list of texts has none. */
+function readSummary(summary: unknown): string[] {
+  if (!Array.isArray(summary) || !summary.every((point) => typeof point === "string")) return [];
+  return summary.map((point) => point.trim()).filter((point) => point !== "");
 }
 
 function assignmentText({ ticket: { number, body, comments }, earlierBranch }: Assignment): string {
