@@ -9,11 +9,11 @@ let root: string;
 let copy: string;
 
 // All that the copy gets. Its gate runs once for every case here, so it has only what that needs: how the checks are
-// set up, a source file, a quick test that passes and the one that finds timers. The repo's own gate runs every test.
+// set up, a source file and a quick test that passes. The repo's own gate runs every test.
 const files = [
   ...["package.json", "package-lock.json", "packages/supervisor/package.json"],
   ...["tsconfig.json", "eslint.config.js", "vitest.config.ts", "scripts/gate.sh"],
-  ...["src/clock.ts", "test/clock.test.ts", "test/limits.ts", "test/timers.test.ts"].map((file) => `packages/supervisor/${file}`),
+  ...["src/clock.ts", "test/clock.test.ts"].map((file) => `packages/supervisor/${file}`),
 ];
 
 /** Stands in for `npm`: it keeps its arguments and links what is installed here. The repo's own gate installs for real. */
@@ -22,14 +22,16 @@ echo "$*" > "$STANDIN_NPM/npm-call"
 ln -sfn "$STANDIN_NPM/installed" node_modules
 `;
 
+function copyOver(file: string) {
+  mkdirSync(dirname(join(copy, file)), { recursive: true });
+  cpSync(join(repo, file), join(copy, file));
+}
+
 /** Stands in for a fresh clone, with nothing installed. */
 beforeAll(() => {
   root = mkdtempSync(join(tmpdir(), "autopilot-gate-"));
   copy = join(root, "copy");
-  for (const file of files) {
-    mkdirSync(dirname(join(copy, file)), { recursive: true });
-    cpSync(join(repo, file), join(copy, file));
-  }
+  for (const file of files) copyOver(file);
   mkdirSync(join(root, "bin"));
   writeFileSync(join(root, "bin/npm"), npm, { mode: 0o755 });
   symlinkSync(join(repo, "node_modules"), join(root, "installed"));
@@ -44,7 +46,7 @@ function gate() {
   const run = spawnSync(join(copy, "scripts/gate.sh"), {
     cwd: tmpdir(),
     encoding: "utf8",
-    env: { ...process.env, CI: "", PATH: `${join(root, "bin")}${delimiter}${process.env["PATH"] ?? ""}`, STANDIN_NPM: root },
+    env: { ...process.env, CI: "", PATH: `${join(root, "bin")}${delimiter}${process.env["PATH"] ?? ""}`, STANDIN_NPM: root, NODE_COMPILE_CACHE: join(root, "compiled") },
   });
   return { exitCode: run.status, output: `${run.stdout}${run.stderr}` };
 }
@@ -85,12 +87,6 @@ test.each([
     `import { expect, test } from "vitest";\n\ntest("is broken", () => {\n  expect(1).toBe(2);\n});\n`,
     "is broken",
   ],
-  [
-    "a fixed pause in a test",
-    "test/pause.test.ts",
-    `import { setTimeout } from "node:timers/promises";\nimport { expect, test } from "vitest";\n\ntest("is fine", async () => {\n  await setTimeout(1);\n  expect(1).toBe(1);\n});\n`,
-    "supervisor/test/pause.test.ts:5",
-  ],
 ])("fails when there is %s", (_case, file, source, reported) => {
   const path = join(copy, "packages/supervisor", file);
   mkdirSync(dirname(path), { recursive: true });
@@ -103,4 +99,18 @@ test.each([
   } finally {
     rmSync(path);
   }
+});
+
+test("fails when there is a fixed pause in a test", () => {
+  // The one test that looks for it, with the limits it allows.
+  for (const file of ["timers.test.ts", "limits.ts"]) copyOver(`packages/supervisor/test/${file}`);
+  const pause = `import { setTimeout } from "node:timers/promises";\nimport { expect, test } from "vitest";\n\ntest("is fine", async () => {\n  await setTimeout(1);\n  expect(1).toBe(1);\n});\n`;
+  writeFileSync(join(copy, "packages/supervisor/test/pause.test.ts"), pause);
+
+  const run = gate();
+
+  expect(run.exitCode).not.toBe(0);
+  expect(run.output).toContain("supervisor/test/pause.test.ts:5");
+  // Nothing else is wrong: the test with the pause passes.
+  expect(run.output).toContain("1 failed");
 });

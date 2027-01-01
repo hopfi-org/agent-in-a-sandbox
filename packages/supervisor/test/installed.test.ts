@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { expect, onTestFinished, test } from "vitest";
 import { emptyDirectory } from "./autopilot.ts";
 import { git, interruptionsApart, targetRepo, withoutNetwork } from "./target-repo.ts";
-import { gitHubWithSpec } from "./tickets.ts";
+import { gitHubWith, gitHubWithSpec } from "./tickets.ts";
 import { isWritten, reached } from "./until.ts";
 
 // Autopilot as a process of its own, which starts `sbx`, `gh` and the agent as programs. Only what depends on
@@ -99,16 +99,15 @@ test("`autopilot live-check` asks the real `gh`, and exits with 1 when it is ref
 });
 
 test("`autopilot live-check` runs its ticket as a process of its own, in its own home, and takes over its exit code", async () => {
-  // A question is the quickest end of a run with an exit code that nothing else has.
-  const result = { status: "question", question: "Which file?" };
-  const repo = targetRepo({ scenario: { agent: { idle: true, result } } });
+  // Refusing the ticket is the quickest end of a run, with an exit code that the live check itself doesn't have.
+  const repo = targetRepo({ github: { ...gitHubWith(), permissions: {} } });
 
   const { exitCode, stdout } = await repo.startProcess(["live-check", "owner/repo"], withoutNetwork).ended;
 
-  expect(stdout).toContain("FAIL  A ticket becomes a pull request: The run exited with 10.");
+  expect(stdout).toContain("FAIL  A ticket becomes a pull request: The run exited with 12.");
   expect(exitCode).toBe(1);
   // The run's own output reaches the terminal, and its log is in the live check's home.
-  expect(stdout).toContain("Which file?");
+  expect(stdout).toContain("Stopped early: ");
   expect(readdirSync(join(repo.home, "live-check/logs")).filter((file) => file.includes("-ticket-"))).not.toEqual([]);
   expect(existsSync(join(repo.home, "logs"))).toBe(false);
   expect(stdout).toContain("pass  Nothing is left over");

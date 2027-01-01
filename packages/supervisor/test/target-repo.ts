@@ -175,7 +175,8 @@ export function targetRepo(
     return issue;
   }
 
-  const lines = (path: string) => (existsSync(path) ? readFileSync(path, "utf8").trim().split("\n") : []);
+  /** The whole lines of a file. What follows the last line break is still being written. */
+  const lines = (path: string) => (existsSync(path) ? readFileSync(path, "utf8").split("\n").slice(0, -1) : []);
   const ownClone = () => {
     const clones = join(home, "clones");
     const [name] = readdirSync(clones);
