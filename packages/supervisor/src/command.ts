@@ -5,6 +5,7 @@ import { ConfigError, configFileName, parseConfig, type Overrides } from "./conf
 import { liveCheck } from "./live-check.ts";
 import { run } from "./run.ts";
 import type { Parts } from "./runner.ts";
+import { workThrough } from "./work-spec.ts";
 
 const usage = `Usage: autopilot <command>
 
@@ -12,6 +13,7 @@ const usage = `Usage: autopilot <command>
       --planning-model <model>        plan with this model, this run only
       --implementation-model <model>  implement with this model, this run only
       --review-model <model>          review with this model, this run only
+  work <spec>   work through the tickets of a spec until all are closed
   live-check <repo>
                 check Autopilot against the real sbx, Claude and GitHub,
                 in a throwaway GitHub repo
@@ -35,8 +37,11 @@ async function carryOut(args: string[], parts: Parts): Promise<number> {
     if (asked) return run(asked.ticket, process.cwd(), asked.overrides, parts);
   }
 
-  const [name, repo, ...rest] = args;
-  if (name === "live-check" && repo !== undefined && !repo.startsWith("-") && rest.length === 0) return liveCheck(repo);
+  const [name, target, ...rest] = args;
+  if (name === "work" && target !== undefined && isNumber(target) && rest.length === 0) {
+    return workThrough(Number(target), process.cwd(), parts);
+  }
+  if (name === "live-check" && target !== undefined && !target.startsWith("-") && rest.length === 0) return liveCheck(target);
 
   const command = args.length === 1 ? args[0] : undefined;
 
@@ -53,6 +58,9 @@ async function carryOut(args: string[], parts: Parts): Promise<number> {
   console.error(usage);
   return 1;
 }
+
+/** Whether this can be the number of an issue on GitHub. */
+const isNumber = (text: string) => /^[1-9]\d*$/.test(text);
 
 /** What `run` was asked to do, or null if the arguments make no sense. */
 function readRun(args: string[]): { ticket: number; overrides: Overrides } | null {
@@ -73,7 +81,7 @@ function readRun(args: string[]): { ticket: number; overrides: Overrides } | nul
     "implementation-model": implementationModel,
     "review-model": reviewModel,
   } = parsed.values;
-  if (!/^[1-9]\d*$/.test(ticket) || rest.length > 0) return null;
+  if (!isNumber(ticket) || rest.length > 0) return null;
   if ([planningModel, implementationModel, reviewModel].some((name) => name?.trim() === "")) return null;
   return {
     ticket: Number(ticket),

@@ -4,6 +4,8 @@ export interface Tracker {
   repo: string;
   /** The ticket with this number, or null if there is none. */
   readTicket(number: number): Promise<TrackedTicket | null>;
+  /** The spec with this number and its tickets, or null if there is none. */
+  readSpec(number: number): Promise<TrackedSpec | null>;
   /** Whether this person has write access to the target repo. */
   canWrite(login: string): Promise<boolean>;
   /** The open pull requests from the target repo's own branches, not from forks. */
@@ -27,6 +29,12 @@ export interface Tracker {
   addLabel(ticket: number, label: string): Promise<void>;
   /** Removing a label that the ticket doesn't have is fine. */
   removeLabel(ticket: number, label: string): Promise<void>;
+}
+
+export interface TrackedSpec {
+  url: string;
+  /** Its sub-issues, in the order that people gave them. The repo is given as `host/owner/name`: it can be another one. */
+  tickets: { number: number; open: boolean; repo: string }[];
 }
 
 export interface OpenPullRequest {

@@ -24,10 +24,13 @@ function findTurnedDown(pulls: TrackedPullRequest[]): TrackedPullRequest | undef
   return latest && !latest.open && !latest.merged ? latest : undefined;
 }
 
-/** Throws if there is one after all: an attempt takes long enough for someone else to have finished another. */
+/** Thrown when a ticket turns out to be one that may not be worked on. */
+export class Refusal extends Error {}
+
+/** Throws a `Refusal` if there is one after all: an attempt takes long enough for someone else to have finished another. */
 export async function expectNoPullRequest(tracker: Tracker, ticket: number): Promise<void> {
   const [other] = ofTicket(await tracker.listOpenPullRequests(), ticket);
-  if (other) throw new Error(`The ticket already has an open pull request: ${other.url}`);
+  if (other) throw new Refusal(`The ticket already has an open pull request: ${other.url}`);
 }
 
 /** The text of a ticket that an attempt may see: collaborators' words only. */
@@ -60,16 +63,28 @@ export type Acceptance =
   | {
       accepted: false;
       reason: string;
+      /** The same without naming the ticket. */
+      problems: string;
       /** Its pull request was closed without being merged, but it still has the label from before that. */
       rejected: boolean;
     };
 
-/** Decides whether a ticket may be worked on. It changes nothing. */
-export async function acceptTicket(tracker: Tracker, number: number, log: EventLog): Promise<Acceptance> {
+/**
+ * Decides whether a ticket may be worked on. It changes nothing. With the URL of
+ * a spec, only tickets of that spec may.
+ */
+export async function acceptTicket(tracker: Tracker, number: number, log: EventLog, specUrl?: string): Promise<Acceptance> {
+  const refuse = (problems: string, rejected = false): Acceptance => {
+    return { accepted: false, reason: `Ticket #${String(number)} was refused: ${problems}.`, problems, rejected };
+  };
   // Before the ticket: a label that is applied in between is then never taken for an older one.
   const pulls = ofTicket(await tracker.listPullRequests(), number);
   const tracked = await tracker.readTicket(number);
-  if (tracked === null) return { accepted: false, reason: `There is no ticket #${String(number)}.`, rejected: false };
+  if (tracked === null) {
+    return { accepted: false, reason: `There is no ticket #${String(number)}.`, problems: "it doesn't exist", rejected: false };
+  }
+  // At once: whatever else is the matter with it is nobody's business here.
+  if (specUrl !== undefined && tracked.parent?.url !== specUrl) return refuse("it isn't a ticket of the spec");
 
   const isCollaborator = async (login: Login | null) => login !== null && (await tracker.canWrite(login));
   const byCollaborators = async ({ writers }: TrackedText) => {
@@ -105,8 +120,7 @@ export async function acceptTicket(tracker: Tracker, number: number, log: EventL
   }
 
   if (problems.length > 0 || !lastLabelled) {
-    const reason = `Ticket #${String(number)} was refused: ${problems.join("; ")}.`;
-    return { accepted: false, reason, rejected: rejected && tracked.labels.includes(readyLabel) };
+    return refuse(problems.join("; "), rejected && tracked.labels.includes(readyLabel));
   }
 
   const keepCollaborators = async <T extends TrackedComment>(all: T[]): Promise<T[]> => {

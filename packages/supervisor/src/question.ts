@@ -2,7 +2,7 @@ import type { AskingAttempt } from "./attempt.ts";
 import { handOver, type HandOverInput } from "./hand-over.ts";
 import { withoutMentions } from "./markdown.ts";
 import type { Outcome } from "./outcome.ts";
-import { readyLabel } from "./ticket.ts";
+import { readyLabel, Refusal } from "./ticket.ts";
 
 /** Posts the agent's question on the ticket and hands the ticket to a human. */
 export async function postQuestion(input: HandOverInput & { attempt: AskingAttempt }): Promise<Outcome> {
@@ -13,7 +13,8 @@ export async function postQuestion(input: HandOverInput & { attempt: AskingAttem
     return { kind: "question", message: `${question}\n${posted}\n${report}` };
   } catch (error) {
     const reason = `The agent has a question, which could not be posted. ${(error as Error).message}`;
-    return { kind: "stopped early", message: `${reason}\nThe question: ${question}\n${report}` };
+    const message = `${reason}\nThe question: ${question}\n${report}`;
+    return { kind: "stopped early", message, ...(error instanceof Refusal && { refused: true }) };
   }
 }
 

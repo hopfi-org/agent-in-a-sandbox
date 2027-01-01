@@ -9,6 +9,7 @@ import type {
   PullRequestComment,
   TrackedComment,
   TrackedPullRequest,
+  TrackedSpec,
   TrackedText,
   TrackedTicket,
   Tracker,
@@ -55,6 +56,18 @@ const textQuery = `query($owner: String!, $name: String!, $number: Int!, $cursor
       body
       author { __typename login }
       userContentEdits(first: 100, after: $cursor) { pageInfo { hasNextPage endCursor } nodes { editor { __typename login } } }
+    }
+  }
+}`;
+
+const specQuery = `query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      url
+      subIssues(first: 100, after: $cursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes { number state repository { nameWithOwner } }
+      }
     }
   }
 }`;
@@ -122,6 +135,11 @@ interface Issue {
   blockedBy: Page<{ number: number; state: string }>;
   parent: { number: number; url: string; body: string; author: Actor; userContentEdits: Page<{ editor: Actor }> } | null;
   comments: Page<Written>;
+}
+
+interface IssueWithSubIssues {
+  url: string;
+  subIssues: Page<{ number: number; state: string; repository: { nameWithOwner: string } }>;
 }
 
 interface PullRequest {
@@ -242,6 +260,25 @@ export async function githubTracker(url: string, log: EventLog): Promise<Tracker
       comments: comments.map(toComment),
       parent: parent && { number: parent.number, url: parent.url, body: parent.body, writers: writersOf(parent) },
     };
+  }
+
+  async function readSpec(number: number): Promise<TrackedSpec | null> {
+    const tickets: TrackedSpec["tickets"] = [];
+    let cursor: string | undefined;
+    for (;;) {
+      const fields = ["-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${String(number)}`];
+      if (cursor !== undefined) fields.push("-f", `cursor=${cursor}`);
+      const answer = (await gh([...api, "graphql", "-f", `query=${specQuery}`, ...fields], "Could not resolve to an Issue")) as {
+        data: { repository: { issue: IssueWithSubIssues } };
+      } | null;
+      if (answer === null) return null;
+      const { url, subIssues } = answer.data.repository.issue;
+      for (const { number, state, repository } of subIssues.nodes) {
+        tickets.push({ number, open: state !== "CLOSED", repo: `${host}/${repository.nameWithOwner}` });
+      }
+      if (!subIssues.pageInfo.hasNextPage) return { url, tickets };
+      cursor = subIssues.pageInfo.endCursor;
+    }
   }
 
   const writeAccess = new Map<string, boolean>();
@@ -383,6 +420,7 @@ export async function githubTracker(url: string, log: EventLog): Promise<Tracker
   return {
     repo: `${host}/${repo.nameWithOwner}`,
     readTicket,
+    readSpec,
     canWrite,
     listOpenPullRequests,
     listPullRequests,

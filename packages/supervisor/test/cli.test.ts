@@ -5,10 +5,11 @@ test("autopilot --version prints the version", () => {
   expect(autopilot(["--version"])).toEqual({ exitCode: 0, stdout: "0.3.0\n", stderr: "" });
 });
 
-test.each([[[]], [["launch"]], [["--version", "extra"]]])("refuses the arguments %j and shows the usage", (args) => {
+test.each([[[]], [["launch"]], [["--version", "extra"]], [["work"]], [["work", "0"]], [["work", "abc"]], [["work", "30", "31"]]])("refuses the arguments %j and shows the usage", (args) => {
   const run = autopilot(args);
 
   expect(run.exitCode).toBe(1);
   expect(run.stdout).toBe("");
   expect(run.stderr).toContain("Usage: autopilot");
+  expect(run.stderr).toContain("work <spec>");
 });

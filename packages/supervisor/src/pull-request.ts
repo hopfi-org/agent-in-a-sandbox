@@ -6,7 +6,7 @@ import { logTrouble, type KeptNotes, type Note } from "./kept-notes.ts";
 import { code, words } from "./markdown.ts";
 import type { Outcome } from "./outcome.ts";
 import { reviewNames, type Finding, type Reviews } from "./review.ts";
-import { blockedLabel, expectNoPullRequest } from "./ticket.ts";
+import { blockedLabel, expectNoPullRequest, Refusal } from "./ticket.ts";
 import type { NewPullRequest, Tracker } from "./tracker.ts";
 import type { Verdict } from "./verdict.ts";
 
@@ -50,7 +50,8 @@ export async function openPullRequest({ tracker, ticket, clone, attempt, reviews
   } catch (error) {
     const where = pushed ? ` ${branch} is already pushed.` : "";
     const reason = `The work passed, but no pull request could be opened.${where} ${(error as Error).message}`;
-    return { kind: "stopped early", message: `${reason}\n${attempt.report}` };
+    const message = `${reason}\n${attempt.report}`;
+    return { kind: "stopped early", message, ...(error instanceof Refusal && { refused: true }) };
   }
   const dropped = reviews.droppedFix === undefined ? "" : `\nA fix was dropped: ${reviews.droppedFix}`;
   const state = `${why ?? "Ready for review."}${dropped}`;

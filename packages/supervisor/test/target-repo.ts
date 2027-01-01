@@ -225,6 +225,8 @@ export function targetRepo(
       Object.entries(gitHub().issues).flatMap(([number, issue]) =>
         issue.title === "Review notes" ? [{ number: Number(number), ...issue }] : [],
       ),
+    /** Any issue as it is on GitHub. */
+    issue: (number: number) => gitHub().issues[number],
     /** What people do to another ticket than #3. */
     changeIssue(number: number, changes: Partial<Issue>) {
       const { issues } = gitHub();

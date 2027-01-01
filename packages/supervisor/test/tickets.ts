@@ -44,3 +44,10 @@ export function readyIssue(changes: Partial<Issue> = {}): Issue {
 export function gitHubWith(changes: Partial<Issue> = {}): GitHub {
   return { issues: { 3: readyIssue(changes) }, permissions: { collaborator: "admin", writer: "write" } };
 }
+
+/** GitHub with spec #30, which lists these of the tickets in this order. */
+export function gitHubWithSpec(subIssues: Issue["subIssues"], tickets: Record<number, Partial<Issue>>): GitHub {
+  const spec = readyIssue({ title: "A spec", body: "Make things.", labels: [], labeled: [], subIssues: subIssues ?? [] });
+  const issues = Object.entries(tickets).map(([number, changes]) => [number, readyIssue(changes)] as const);
+  return { ...gitHubWith(), issues: { ...Object.fromEntries(issues), 30: spec } };
+}
