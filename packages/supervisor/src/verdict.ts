@@ -2,6 +2,7 @@ import { posix } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import type { AttemptInput } from "./attempt.ts";
 import { readChanges, type Change } from "./changes.ts";
+import type { Clock } from "./clock.ts";
 import { configFileName } from "./config.ts";
 import { git } from "./git.ts";
 import { interruptedText } from "./interruption.ts";
@@ -27,6 +28,8 @@ interface VerdictInput extends AttemptInput {
   /** The commit of `main` the attempt started from. */
   base: string;
   branch: string;
+  /** For how long the hosts may take to answer after a failed gate. */
+  clock: Clock;
 }
 
 /**
@@ -132,7 +135,7 @@ done`;
 
 /** Runs main's gate on the attempt's work, in a sandbox of its own. */
 async function runGate(
-  { ticket, clone, base, config, sbx, log }: VerdictInput,
+  { ticket, clone, base, config, sbx, log, clock }: VerdictInput,
   tip: string,
   fromMain: string[],
 ): Promise<{ exitCode: number; timedOut: boolean; output: string; keptSandbox?: string }> {
@@ -158,7 +161,7 @@ async function runGate(
       const probe = await sbx.call(["exec", sandbox, "sh", "-c", ":"]);
       if (probe.exitCode !== 0) throw new Error(`The verdict's sandbox was lost: ${probe.stderr.trim()}`);
       // The gate may have needed a host that nobody could reach. That can't be told from its exit code.
-      const unreachable = await findUnreachable(config.allowedHosts);
+      const unreachable = await findUnreachable(config.allowedHosts, clock);
       if (unreachable.length > 0) {
         throw new Error(`The gate failed, but that may be the network: ${unreachable.join(", ")} can't be reached.`);
       }

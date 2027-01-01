@@ -1,15 +1,12 @@
-import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { setTimeout } from "node:timers/promises";
+import { appendFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { systemPrograms, type Finished, type Options, type Programs } from "../../src/process.ts";
 import type { InProcess } from "../in-process.ts";
+import { isWritten, until, untilExists } from "../until.ts";
 import type { Call, StandIn } from "./call.ts";
 import { claude } from "./claude.ts";
 import { gh } from "./gh.ts";
 import { sbx, type Inside } from "./sbx.ts";
-
-/** How often a file is looked for that a real program writes, in milliseconds. */
-const betweenLooks = 2;
 
 const never = <T>() => new Promise<T>(() => undefined);
 
@@ -18,10 +15,10 @@ export interface StandInPrograms extends Programs {
   inSandboxes: () => string[];
 }
 
-/** `osascript`, which only keeps its arguments. */
-const osascript: StandIn = ({ args, env }) => {
+/** `osascript`, which only keeps its arguments, and then ends or hangs. */
+const osascript = (hangs: boolean): StandIn => ({ args, env }) => {
   appendFileSync(env["STANDIN_OSASCRIPT"] ?? "", `${JSON.stringify(args)}\n`);
-  return Promise.resolve(0);
+  return hangs ? never() : Promise.resolve(0);
 };
 
 /**
@@ -29,12 +26,14 @@ const osascript: StandIn = ({ args, env }) => {
  * `sbx`, `gh` and `osascript` answer without a process,
  * and there are no others.
  */
-export function standInPrograms(command: InProcess, env: Record<string, string>, installed: { sbx: boolean; gh: boolean; osascript: boolean }): StandInPrograms {
+export function standInPrograms(command: InProcess, env: Record<string, string>, installed: { sbx: boolean; gh: boolean; osascript: boolean | "hangs" }): StandInPrograms {
   const real = systemPrograms();
   /** Ends each call that is going on. */
   const calls = new Set<() => void>();
-  /** What `timeout` runs in each sandbox, by the sandbox's directory, and how to end it. */
-  const limited = new Map<string, () => void>();
+  /** What `timeout` runs, by the marker it was given: the sandbox's directory, and how to end it. */
+  const limited = new Map<string, { directory: string; stop: () => void }>();
+  /** The markers of what was stopped. Like the real thing, it doesn't start any more if that came first. */
+  const stoppedMarkers = new Set<string>();
 
   function killAll(): void {
     real.killAll();
@@ -42,22 +41,18 @@ export function standInPrograms(command: InProcess, env: Record<string, string>,
   }
   command.onEnd.push(killAll);
 
-  /** A call of a stand-in. Once `isOver`, nothing it waits for comes back. */
-  function callOf(given: Pick<Call, "args" | "cwd" | "env" | "input" | "write" | "writeError">, isOver: () => boolean, hang: Call["hang"]): Call {
+  /** A call of a stand-in. Once it is over, nothing it waits for comes back. */
+  function callOf(given: Pick<Call, "args" | "cwd" | "env" | "input" | "write" | "writeError">, over: AbortSignal, hang: Call["hang"]): Call {
     const unlessOver = async <T>(result: Promise<T>): Promise<T> => {
       const value = await command.unlessOver(result);
-      return isOver() ? never<T>() : value;
+      return over.aborted ? never<T>() : value;
     };
     return {
       ...given,
       run: (program, args, options) => unlessOver(real.execute(program, args, { cwd: given.cwd, env: given.env, ...options })),
       pause: () => unlessOver(command.moment()),
       waitFor: (path) =>
-        unlessOver(
-          (async () => {
-            while (!existsSync(path) && !isOver()) await setTimeout(betweenLooks);
-          })(),
-        ),
+unlessOver(untilExists(path, over)),
       hang,
       killSupervisor() {
         command.exit(null);
@@ -70,28 +65,28 @@ export function standInPrograms(command: InProcess, env: Record<string, string>,
    * Plays `timeout` in a sandbox: runs the agent or a real program until it ends,
    * is stopped or, if it hangs and nobody will stop it, reaches the time limit.
    */
-  async function runLimited(call: Call, { directory, env: inside }: Inside, [, , seconds, program = "", ...args]: string[]): Promise<number> {
+  async function runLimited(call: Call, { directory, env: inside }: Inside, marker: string, [, , seconds, program = "", ...args]: string[]): Promise<number> {
     const hangingFile = join(env["STANDIN_SBX"] ?? "", "hanging");
     let stopped: number | undefined;
     let ignoresTerm = false;
-    let stop: () => void = () => undefined;
+    const stop = new AbortController();
     const stopping = new Promise<void>((resolve) => {
-      stop = resolve;
+      stop.signal.addEventListener("abort", () => { resolve(); }, { once: true });
     });
     const end = (code: number) => {
       // What has to be killed gets past the limit first.
       if (ignoresTerm || code === 124) command.late += Number(seconds) * 1000;
       stopped ??= ignoresTerm ? 137 : code;
-      stop();
+      stop.abort();
     };
-    limited.set(directory, () => { end(143); });
+    limited.set(marker, { directory, stop: () => { end(143); } });
     const hangs = async () => {
       await command.unlessOver(command.moment());
       if (!command.waitsToBeStopped) end(124);
     };
     try {
       if (program === "claude") {
-        const agent = callOf({ ...call, args, cwd: directory, env: inside }, () => stopped !== undefined, async (state, ignores) => {
+        const agent = callOf({ ...call, args, cwd: directory, env: inside }, stop.signal, async (state, ignores) => {
           ignoresTerm = ignores;
           writeFileSync(join(state, "hanging"), "The agent hangs.");
           await hangs();
@@ -107,31 +102,28 @@ export function standInPrograms(command: InProcess, env: Record<string, string>,
       void stopping.then(kill);
       command.onEnd.push(kill);
       calls.add(kill);
-      const looking = setInterval(() => {
-        if (!existsSync(hangingFile) || readFileSync(hangingFile, "utf8").trim() === "") return;
-        clearInterval(looking);
-        void hangs();
-      }, betweenLooks);
+      const ended = new AbortController();
+      void until(dirname(hangingFile), () => isWritten(hangingFile), ended.signal).then(() => (ended.signal.aborted ? undefined : hangs()));
       const run = await own.execute(program, args, { cwd: directory, env: inside });
-      clearInterval(looking);
+      ended.abort();
       calls.delete(kill);
       call.write(run.stdout);
       call.writeError(run.stderr);
       return stopped ?? run.exitCode ?? 1;
     } finally {
-      limited.delete(directory);
+      limited.delete(marker);
     }
   }
 
   async function execInSandbox(call: Call, inside: Inside): Promise<number> {
     const { directory, env: insideEnv, program, args } = inside;
-    const [, script = "", , ...rest] = args;
+    const [, script = "", , marker = "", ...rest] = args;
     // The supervisor runs the agent and the gate in this way, and stops them in that.
-    if (rest[0] === "timeout") return runLimited(call, inside, rest);
+    if (rest[0] === "timeout") return stoppedMarkers.has(marker) ? 143 : runLimited(call, inside, marker, rest);
     if (script.includes("kill -TERM")) {
-      const stop = limited.get(directory);
-      stop?.();
-      return stop ? 0 : 1;
+      stoppedMarkers.add(marker);
+      limited.get(marker)?.stop();
+      return 0;
     }
     const { exitCode, stdout, stderr } = await call.run(program, args, { cwd: directory, env: insideEnv });
     call.write(stdout);
@@ -142,14 +134,14 @@ export function standInPrograms(command: InProcess, env: Record<string, string>,
   const standIns: Record<string, StandIn | false> = {
     sbx: installed.sbx && sbx(execInSandbox),
     gh: installed.gh && gh,
-    osascript: installed.osascript && osascript,
+    osascript: installed.osascript && osascript(installed.osascript === "hangs"),
   };
 
-  async function answer(program: string, perform: StandIn, args: string[], { cwd, env: given, input = "", onLine }: Options): Promise<Finished> {
+  async function answer(program: string, perform: StandIn, args: string[], { cwd, env: given, input = "", stop, onLine }: Options): Promise<Finished> {
     const output = { stdout: "", stderr: "" };
     let pending = "";
     let failed: Error | undefined;
-    let over = false;
+    const over = new AbortController();
     // As with a real program, what the listener throws is passed on at the end.
     const tell = (line: string) => {
       try {
@@ -169,7 +161,7 @@ export function standInPrograms(command: InProcess, env: Record<string, string>,
         ...{ args, cwd: cwd ?? command.cwd, env: { ...given, ...env }, input: () => input, write },
         writeError: (text) => void (output.stderr += text),
       },
-      () => over,
+      over.signal,
       () => Promise.reject(new Error(`Nothing can stop ${program}, so it mustn't hang.`)),
     );
     let kill: () => void = () => undefined;
@@ -177,8 +169,11 @@ export function standInPrograms(command: InProcess, env: Record<string, string>,
       kill = () => { resolve(null); };
     });
     calls.add(kill);
+    stop?.addEventListener("abort", kill, { once: true });
+    if (stop?.aborted) kill();
     const exitCode = await Promise.race([perform(call), killed]);
-    over = true;
+    over.abort();
+    stop?.removeEventListener("abort", kill);
     calls.delete(kill);
     tell(pending);
     if (failed) throw failed;
@@ -196,5 +191,5 @@ export function standInPrograms(command: InProcess, env: Record<string, string>,
     );
   }
 
-  return { execute, killAll, inSandboxes: () => [...limited.keys()] };
+  return { execute, killAll, inSandboxes: () => [...limited.values()].map(({ directory }) => directory) };
 }

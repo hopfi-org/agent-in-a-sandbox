@@ -107,7 +107,7 @@ export async function reviewAndFix(input: Input): Promise<Reviewed | Outcome> {
       let fixed = verdict;
       if ((await git(parts.programs, clone, "rev-parse", fix.branch)) !== verdict.tip) {
         try {
-          fixed = await reachVerdict({ ticket, clone, base, branch: fix.branch, config, sbx, log });
+          fixed = await reachVerdict({ ticket, clone, base, branch: fix.branch, config, sbx, log, clock: parts.clock });
         } catch (error) {
           if (sbx.interrupted.aborted) return notFixed({ reason: interruptedText });
           return withoutFix(`No verdict could be reached on the fix. ${(error as Error).message}`);

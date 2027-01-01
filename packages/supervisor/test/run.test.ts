@@ -2,10 +2,10 @@ import type { ChildProcess } from "node:child_process";
 import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { expect, test, vi } from "vitest";
+import { expect, test } from "vitest";
 import { emptyDirectory } from "./autopilot.ts";
-import { reachLimit } from "./limits.ts";
 import { git, targetRepo } from "./target-repo.ts";
+import { reached } from "./until.ts";
 
 test("brings the agent's commits to the host on the attempt's branch and deletes the sandbox", async () => {
   const repo = targetRepo();
@@ -180,9 +180,7 @@ test("refuses a second run while one is active", async () => {
   const release = join(emptyDirectory(), "release");
   const repo = targetRepo({ scenario: { waitFor: release } });
   const first = repo.start();
-  await vi.waitFor(() => {
-    expect(repo.sandboxes()).toHaveLength(1);
-  }, reachLimit);
+  await reached(repo.sbxState, () => repo.sbxCalls().some(([command]) => command === "exec"));
 
   // A different time zone and language must not make the lock look stale.
   const second = await repo.run(["run", "3"], { TZ: "Asia/Tokyo", LC_ALL: "de_DE.UTF-8" });
@@ -200,9 +198,7 @@ test("runs again after a run that crashed", async () => {
   const release = join(emptyDirectory(), "release");
   const repo = targetRepo({ scenario: { waitFor: release } });
   const crashed = repo.startProcess();
-  await vi.waitFor(() => {
-    expect(repo.sbxCalls().some(([command, , program]) => command === "exec" && program === "git")).toBe(true);
-  }, reachLimit);
+  await reached(repo.sbxState, () => repo.sbxCalls().some(([command, , program]) => command === "exec" && program === "git"));
   // Also between two processes, only one can have a run.
   expect((await repo.run()).stdout).toContain("Another run is active");
   crashed.kill("SIGKILL");

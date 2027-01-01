@@ -147,7 +147,7 @@ test("has macOS show only the number of things to do", async () => {
   const { repo, work } = setUp([3, 4], { 3: {}, 4: { title: "Secret title" } });
   const calls = repo.installOsascript();
 
-  await work({ implementation: asking("Which colour?") }, { notifier: repo.macNotifier });
+  await work({ implementation: asking("Which colour?") }, { notifier: repo.macNotifier() });
 
   expect(calls()).toEqual([["-e", 'display notification "2 things to do" with title "Autopilot"']]);
 });
@@ -156,10 +156,25 @@ test("goes on where there is no osascript", async () => {
   const { repo, during, work } = setUp([3], { 3: {} });
   during.push(() => { repo.changeTicket(closed); });
 
-  const { exitCode, stdout } = await work({}, { notifier: repo.macNotifier });
+  const { exitCode, stdout } = await work({}, { notifier: repo.macNotifier() });
 
   expect(exitCode, stdout).toBe(0);
   expect(repo.logs().flat().filter(({ type }) => type === "notification.failed")).toHaveLength(1);
+});
+
+test("goes on when osascript hangs, and stops it", async () => {
+  const { repo, during, work } = setUp([3], { 3: {} });
+  during.push(() => { repo.changeTicket(closed); });
+  const calls = repo.installOsascript({ hangs: true });
+  const clock = fakeClock("2030-05-01T12:00:00Z");
+
+  const { exitCode, stdout } = await work({}, { notifier: repo.macNotifier(clock) });
+
+  expect(exitCode, stdout).toBe(0);
+  expect(calls()).toHaveLength(1);
+  expect(clock.waits).toEqual(["2030-05-01T12:00:10.000Z"]);
+  const failed = repo.logs().flat().filter(({ type }) => type === "notification.failed");
+  expect(failed).toMatchObject([{ reason: "osascript couldn't be started or was stopped." }]);
 });
 
 test("lists what failed for good, what waits for what, and the use of the quota", async () => {

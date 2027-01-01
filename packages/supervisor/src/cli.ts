@@ -12,7 +12,7 @@ const programs = systemPrograms();
 process.exitCode = await main(process.argv.slice(2), {
   ...claudeRunner(),
   clock: systemClock,
-  notifier: macNotifier(programs),
+  notifier: macNotifier(programs, systemClock),
   programs,
   startAutopilot,
 });

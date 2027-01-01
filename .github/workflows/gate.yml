@@ -11,8 +11,7 @@ permissions:
   contents: read
 
 # CI doesn't call scripts/gate.sh: that runs every step one after another on one machine.
-# These jobs run the same commands at the same time, with the test files split between
-# several machines. The script is still the whole gate for developers and for the verdict.
+# These jobs run the same commands at the same time. The script is still the whole gate for developers and for the verdict.
 # packages/supervisor/test/workflow.test.ts fails if CI falls behind it.
 jobs:
   checks:
@@ -32,10 +31,6 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -44,7 +39,7 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: node node_modules/vitest/vitest.mjs run --config vitest.config.ts --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+      - run: node node_modules/vitest/vitest.mjs run --config vitest.config.ts
 
   gate:
     needs: [checks, test]

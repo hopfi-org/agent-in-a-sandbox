@@ -1,11 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
-import { setImmediate } from "node:timers/promises";
 import { vi } from "vitest";
 import { main } from "../src/command.ts";
 import type { Parts } from "../src/runner.ts";
-import { runLimit } from "./limits.ts";
+import { atMost, reachLimit, runLimit } from "./limits.ts";
 
 const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
@@ -40,7 +39,6 @@ const running: InProcess[] = [];
 /** The variables that the supervisor's own code depends on. */
 const ownVariables = ["AUTOPILOT_HOME", "TZ", "LC_ALL"] as const;
 const before = { cwd: process.cwd(), env: Object.fromEntries(ownVariables.map((name) => [name, process.env[name]])) };
-const realNow = performance.now.bind(performance);
 let restore: (() => void) | undefined;
 
 /** Gives the process the directory and the variables of the latest command, or its own if there is none. */
@@ -65,7 +63,7 @@ function interceptProcess(): () => void {
   const spies = [
     vi.spyOn(console, "log").mockImplementation((text: string) => { command()?.print("stdout", text); }),
     vi.spyOn(console, "error").mockImplementation((text: string) => { command()?.print("stderr", text); }),
-    vi.spyOn(performance, "now").mockImplementation(() => realNow() + (command()?.late ?? 0)),
+    vi.spyOn(performance, "now").mockImplementation(() => command()?.late ?? 0),
     vi.spyOn(process, "exit").mockImplementation(((code: number) => command()?.exit(code)) as typeof process.exit),
   ];
   return () => {
@@ -79,12 +77,16 @@ export class InProcess {
   readonly env: Record<string, string>;
   readonly output: { stdout: string; stderr: string };
   readonly patient: boolean;
-  /** How far its clock for measuring time is ahead, in milliseconds. */
+  /**
+   * Its clock for measuring time, in milliseconds. It stands still unless it is
+   * moved, so that no time limit is reached because the computer is slow.
+   */
   late = 0;
   /** Resolves with the exit code, or null if it was killed, and everything it printed. */
   readonly ended: Promise<{ exitCode: number | null; stdout: string; stderr: string }>;
   /** Called once the command is over, however it ended. */
   readonly onEnd: (() => void)[] = [];
+  private readonly onPrint: (() => void)[] = [];
   private over = false;
   private readonly interrupter: Interrupter | undefined;
   private interrupted = false;
@@ -104,12 +106,6 @@ export class InProcess {
     const ended = new Promise<number | null>((resolve) => {
       this.finish = resolve;
     });
-    let limit: NodeJS.Timeout | undefined;
-    const tooLong = new Promise<never>((_, reject) => {
-      limit = setTimeout(() => {
-        reject(new Error(`The run didn't end: ${this.output.stdout}${this.output.stderr}`));
-      }, runLimit);
-    });
     running.push(this);
     try {
       useLatest();
@@ -119,13 +115,16 @@ export class InProcess {
       for (const [index, signal] of signals.entries()) {
         this.listeners.set(signal, process.listeners(signal).filter((listener) => !earlier[index]?.includes(listener)));
       }
-      const exitCode = await Promise.race([command, ended, tooLong]);
+      const exitCode = await atMost(
+        runLimit,
+        () => `The run didn't end: ${this.output.stdout}${this.output.stderr}`,
+        Promise.race([command, ended]),
+      );
       if (this.interrupter && !this.interrupted) {
         throw new Error(`The run never got there: ${this.output.stdout}${this.output.stderr}`);
       }
       return { exitCode, ...this.output };
     } finally {
-      clearTimeout(limit);
       this.end(null);
       for (const [signal, listeners] of this.listeners) for (const listener of listeners) process.off(signal, listener);
       running.splice(running.indexOf(this), 1);
@@ -134,7 +133,21 @@ export class InProcess {
   }
 
   print(stream: "stdout" | "stderr", text: string): void {
-    if (!this.over) this.output[stream] += `${text}\n`;
+    if (this.over) return;
+    this.output[stream] += `${text}\n`;
+    for (const look of this.onPrint) look();
+  }
+
+  /** Resolves once it has printed this. */
+  printed(text: string): Promise<void> {
+    const printed = new Promise<void>((resolve) => {
+      const look = () => {
+        if (`${this.output.stdout}${this.output.stderr}`.includes(text)) resolve();
+      };
+      this.onPrint.push(look);
+      look();
+    });
+    return atMost(reachLimit, () => `It never printed "${text}": ${this.output.stdout}${this.output.stderr}`, printed);
   }
 
   /** Nothing of it goes on after this. */
@@ -167,7 +180,9 @@ export class InProcess {
       this.interrupt(interrupter.signal);
     }
     // What that sets off comes first.
-    await setImmediate();
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
   }
 
   /** What hangs has to be stopped: it doesn't reach its time limit. */

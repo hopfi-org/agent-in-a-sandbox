@@ -33,8 +33,12 @@ export interface Scenario {
   breakLog?: boolean;
   /** `exec` waits until this file exists. */
   waitFor?: string;
+  /** The agent is only started once this file exists. */
+  holdAgent?: string;
   /** `create` takes long enough to be interrupted in it. */
   slowCreate?: boolean;
+  /** `rm` takes long enough to be interrupted in it. */
+  slowRemove?: boolean;
   /** Nothing in a sandbox can be stopped from outside. */
   unstoppable?: boolean;
   // Each of these goes for the sandboxes whose name contains the given part.
@@ -164,6 +168,7 @@ export const sbx = (exec: (call: Call, inside: Inside) => Promise<number>): Stan
         if (!existsSync(sandbox(name))) fail(125, `error: sandbox '${name}' not found`);
         if (scenario.unstoppable && rest.some((arg) => arg.includes("kill "))) fail(1, "stand-in: nothing can be stopped");
         if (scenario.waitFor !== undefined) await call.waitFor(scenario.waitFor);
+        if (scenario.holdAgent !== undefined && limited && claude) await call.waitFor(scenario.holdAgent);
         const exitCode = await exec(call, { directory: sandbox(name), env: inside(name), program, args: rest, interactive });
         if (scenario.strayCommit && claude) {
           await git("-C", sandbox(name), "checkout", "--quiet", "-b", "elsewhere");
@@ -174,6 +179,7 @@ export const sbx = (exec: (call: Call, inside: Inside) => Promise<number>): Stan
       case "rm": {
         const name = args.at(-1) ?? "";
         if (scenario.keeps !== undefined && name.includes(scenario.keeps)) fail(1, `stand-in: ${name} can't be deleted`);
+        if (scenario.slowRemove) await call.pause();
         rmSync(sandbox(name), { recursive: true, force: true });
         if (scenario.breakLog) {
           const logs = join(env["AUTOPILOT_HOME"] ?? "", "logs");

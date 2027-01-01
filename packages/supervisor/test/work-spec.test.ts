@@ -1,13 +1,13 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test, vi } from "vitest";
+import { expect, test } from "vitest";
 import type { QuotaWindow } from "../src/quota.ts";
 import type { Step, StepResult } from "../src/runner.ts";
 import { fakeClock, fakeParts, fakeQuota, type fakeRunner } from "./fakes.ts";
-import { reachLimit } from "./limits.ts";
 import type { Issue } from "./stand-ins/gh.ts";
 import { git, targetRepo } from "./target-repo.ts";
 import { collaborator, gitHubWithSpec, readyIssue } from "./tickets.ts";
+import { reached } from "./until.ts";
 
 type Repo = ReturnType<typeof targetRepo>;
 type Answers = Parameters<typeof fakeRunner>[0];
@@ -274,7 +274,7 @@ test("doesn't start while `autopilot run` is active", async () => {
   const { repo, work } = setUp([4], { 3: {}, 4: {} }, { scenario: { agent: { hang: "planning" } } });
   const active = repo.start();
   try {
-    await vi.waitFor(() => { expect(existsSync(join(repo.sbxState, "hanging"))).toBe(true); }, reachLimit);
+    await reached(repo.sbxState, () => existsSync(join(repo.sbxState, "hanging")));
 
     const { exitCode, stdout } = await work();
 
