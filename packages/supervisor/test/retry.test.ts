@@ -73,6 +73,13 @@ test("starts the next attempt from the current main and its configuration", asyn
   expect(git(repo.ownClone(), "log", "--format=%s", "autopilot/ticket-3-attempt-2")).toBe("Do the ticket\nlater\nfirst");
 });
 
+/** The seconds that `timeout` was given for each program of this name. */
+const limits = (repo: ReturnType<typeof targetRepo>, program: string) =>
+  repo.sbxCalls().flatMap((args) => {
+    const at = args.indexOf("timeout");
+    return at >= 0 && args.slice(at + 3).includes(program) ? [Number(args[at + 2])] : [];
+  });
+
 test("stops an agent that never finishes at the time limit and keeps its commits", async () => {
   const repo = repoWith({
     config: { timeLimitMinutes: 0.1, failedAttemptLimit: 1 },
@@ -88,6 +95,10 @@ test("stops an agent that never finishes at the time limit and keeps its commits
   expect(repo.ticket().comments[0]?.body).toContain("time limit of 0.1 minutes");
   // Passing work or not, an attempt out of time gets no verdict and no pull request.
   expect(repo.pullRequests()).toEqual([]);
+  // The stand-in ends what hangs at once, whatever the limit is. Both steps share the 6 seconds.
+  const [planning = 0, implementation = 0] = limits(repo, "claude");
+  expect(planning).toBeCloseTo(6, 0);
+  expect(implementation).toBeLessThanOrEqual(planning);
 });
 
 test("the time limit is for both steps together", async () => {
@@ -127,6 +138,7 @@ test("fails work that makes the gate run for ever", async () => {
   expect(run.exitCode, run.stdout).toBe(11);
   expect(run.stdout).toContain("The gate didn't finish within 0.05 minutes");
   expect(repo.sandboxes()).toEqual([]);
+  expect(limits(repo, "gate.sh")).toEqual([3]);
 });
 
 /** A first run that fails once and then can't go on, for reasons of the machine. */
