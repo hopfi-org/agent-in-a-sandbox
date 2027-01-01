@@ -1,6 +1,8 @@
+import { once } from "node:events";
 import { existsSync } from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
-import { expect, test } from "vitest";
+import { expect, onTestFinished, test } from "vitest";
 import { claudeRunner } from "../src/claude.ts";
 import { fakeClock, fakeNotifier } from "./fakes.ts";
 import { endless, git, targetRepo } from "./target-repo.ts";
@@ -259,5 +261,37 @@ test("counts no failed gate while the network is down", async () => {
   expect(run.exitCode, run.stdout).toBe(12);
   expect(run.stdout).toContain("127.0.0.1:1 can't be reached");
   expect(run.stdout).toContain(`Branch ${branch} is in`);
+  expectUntouched(repo);
+});
+
+/** A target repo whose gate fails, and which needs a host that accepts connections. */
+async function needingHost() {
+  const server = createServer((socket) => socket.destroy());
+  await once(server.listen(0, "127.0.0.1"), "listening");
+  onTestFinished(() => void server.close());
+  const host = `127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+  return { host, repo: targetRepo({ config: { allowedHosts: [host] }, files: failingGate, scenario: { agent: good } }) };
+}
+
+test("counts a failed gate while the network is up", async () => {
+  const { repo } = await needingHost();
+
+  const run = await repo.run();
+
+  expect(run.stdout).toContain("Verdict: fail.");
+  expect(run.stdout).not.toContain("can't be reached");
+  expect(repo.failures()).not.toEqual([]);
+});
+
+test("counts no failed gate when a host doesn't answer in time", async () => {
+  const { host, repo } = await needingHost();
+  // Its time is up at once, before any host can answer.
+  const clock = fakeClock("2030-05-01T12:00:00Z");
+
+  const run = await repo.runHere({ ...claudeRunner(), clock, notifier: fakeNotifier() });
+
+  expect(run.exitCode, run.stdout).toBe(12);
+  expect(run.stdout).toContain(`${host} can't be reached`);
+  expect(clock.waits).toEqual(["2030-05-01T12:00:05.000Z"]);
   expectUntouched(repo);
 });

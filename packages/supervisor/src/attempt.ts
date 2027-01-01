@@ -177,7 +177,7 @@ export async function runAttempt({
   let verdict: Verdict;
   try {
     sbx.interrupted.throwIfAborted();
-    verdict = await reachVerdict({ ticket, clone, base, branch, config, sbx, log });
+    verdict = await reachVerdict({ ticket, clone, base, branch, config, sbx, log, clock: parts.clock });
   } catch (error) {
     return { kind: "stopped early", message: `${(error as Error).message}\n${work}` };
   }
