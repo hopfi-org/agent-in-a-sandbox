@@ -55,7 +55,8 @@ export async function openPullRequest({ tracker, ticket, clone, attempt, reviews
   }
   const dropped = reviews.droppedFix === undefined ? "" : `\nA fix was dropped: ${reviews.droppedFix}`;
   const state = `${why ?? "Ready for review."}${dropped}`;
-  return { kind: "pull request", message: `${url}\n${state}\nVerdict: pass. ${attempt.report}` };
+  const message = `${url}\n${state}\nVerdict: pass. ${attempt.report}`;
+  return { kind: "pull request", message, entry: { kind: "pull requests", pulls: [{ url, draft: why !== null }] } };
 }
 
 interface KeepInput extends Pick<PullRequestInput, "tracker" | "keptNotes" | "log"> {

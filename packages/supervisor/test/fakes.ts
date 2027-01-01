@@ -1,4 +1,5 @@
 import type { Clock } from "../src/clock.ts";
+import type { Notifier } from "../src/notifier.ts";
 import type { Quota, QuotaWindow } from "../src/quota.ts";
 import type { Parts, Runner, Step, StepResult } from "../src/runner.ts";
 
@@ -23,6 +24,18 @@ export function fakeClock(time: string, onWait: () => void = () => undefined): C
       onWait();
       if (!interrupted.aborted && until > now) now = until;
       return Promise.resolve();
+    },
+  };
+}
+
+/** Keeps the numbers it was told. If it fails, it does so each time. */
+export function fakeNotifier(fail = false): Notifier & { told: number[] } {
+  const told: number[] = [];
+  return {
+    told,
+    waiting(things) {
+      told.push(things);
+      return fail ? Promise.reject(new Error("Notifications are broken.")) : Promise.resolve();
     },
   };
 }
@@ -66,6 +79,7 @@ export function fakeParts({ answers = {}, ...parts }: Partial<Parts> & { answers
     }),
     quota: fakeQuota(),
     clock: fakeClock("2030-05-01T12:00:00Z"),
+    notifier: fakeNotifier(),
     ...parts,
   };
 }

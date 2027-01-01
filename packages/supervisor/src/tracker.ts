@@ -34,7 +34,7 @@ export interface Tracker {
 export interface TrackedSpec {
   url: string;
   /** Its sub-issues, in the order that people gave them. The repo is given as `host/owner/name`: it can be another one. */
-  tickets: { number: number; open: boolean; repo: string }[];
+  tickets: { number: number; url: string; open: boolean; repo: string }[];
 }
 
 export interface OpenPullRequest {
@@ -46,6 +46,8 @@ export interface TrackedPullRequest extends OpenPullRequest {
   /** A later pull request has a higher number. */
   number: number;
   open: boolean;
+  /** Not yet ready for review. */
+  draft: boolean;
   merged: boolean;
   /** The time in ISO format, or null if it is open. */
   closedAt: string | null;

@@ -1,13 +1,18 @@
+import { once } from "node:events";
 import { join } from "node:path";
+import type { EventLog } from "./event-log.ts";
 import { githubTracker } from "./github.ts";
 import { KeptNotes } from "./kept-notes.ts";
 import { oneLine, reportOf, type Outcome } from "./outcome.ts";
 import { findOrigin } from "./own-clone.ts";
+import { killAll } from "./process.ts";
 import { recordNotes } from "./review-notes.ts";
 import { settleRefused, workOn } from "./run.ts";
 import type { Parts } from "./runner.ts";
+import { say } from "./say.ts";
 import { checkSetup, inSession, type Session } from "./session.ts";
-import { acceptTicket, readyLabel } from "./ticket.ts";
+import { Summary } from "./summary.ts";
+import { acceptTicket, readyLabel, type Acceptance } from "./ticket.ts";
 import type { TrackedSpec, Tracker } from "./tracker.ts";
 import { isTrouble, outcomeOf, Trouble } from "./trouble.ts";
 
@@ -17,13 +22,69 @@ const minutesBetweenLooks = 5;
 /** The approval under which each ticket's last result was reported, by ticket. */
 type Reported = Map<number, string>;
 
+type SpecTicket = TrackedSpec["tickets"][number];
+
 /** Works through the tickets of a spec until all are closed, and returns the exit code. */
 export async function workThrough(spec: number, checkout: string, parts: Parts): Promise<number> {
-  return inSession({ about: `spec-${String(spec)}`, started: { spec, checkout }, parts }, async (session) => {
-    const outcome = await workUntilOver(spec, checkout, session).catch(outcomeOf);
+  const progress: Progress = { reported: new Map(), saidWhy: false, notified: false, summary: new Summary({ spec, ...parts }) };
+  const closing = (log: EventLog, insisted: AbortSignal) => summarizeEnd({ spec, checkout, progress, log, insisted });
+  return inSession({ about: `spec-${String(spec)}`, started: { spec, checkout }, parts, closing }, async (session) => {
+    const outcome = await workUntilOver(spec, checkout, session, progress).catch(outcomeOf);
     return namingKept(outcome, session.sbx.keptWithWork);
   });
 }
+
+interface EndInput {
+  spec: number;
+  checkout: string;
+  progress: Progress;
+  log: EventLog;
+  insisted: AbortSignal;
+}
+
+/** Shows the summary as things are at the end, or as they were last known if that can't be found out. */
+async function summarizeEnd({ insisted, ...input }: EndInput): Promise<void> {
+  const { summary } = input.progress;
+  const outdated = (why: string) => `This may be out of date, because ${why}`;
+  const quit = outdated("GitHub wasn't read again after you interrupted twice.");
+  let warning: string | undefined = quit;
+  if (!insisted.aborted) {
+    warning = await Promise.race([
+      readAgain(input).then(
+        () => undefined,
+        (error: unknown) => outdated(`the tickets couldn't be read again: ${(error as Error).message}`),
+      ),
+      once(insisted, "abort").then(() => {
+        killAll();
+        return quit;
+      }),
+    ]);
+  }
+  summary.show(input.log.path, warning);
+}
+
+/** Brings the summary up to date. It changes nothing on GitHub. */
+async function readAgain({ spec, checkout, progress: { reported, summary }, log }: Omit<EndInput, "insisted">): Promise<void> {
+  const tracker = await githubTracker(await findOrigin(checkout), log);
+  const tracked = await tracker.readSpec(spec);
+  const open = tracked?.tickets.filter((ticket) => ticket.open) ?? [];
+  summary.follow(tracker, open);
+  for (const ticket of open) {
+    if (ticket.repo !== tracker.repo) summary.note(ticket, elsewhere);
+    else {
+      const acceptance = await acceptTicket(tracker, ticket.number, log, tracked?.url);
+      const reason = acceptance.accepted ? (alreadyDone(acceptance, reported) ?? readyReason) : acceptance.problems;
+      await summary.look(tracker, ticket, acceptance, reason);
+    }
+  }
+}
+
+const elsewhere = { kind: "waiting", reason: "it is in another repo", onlyBlocked: false } as const;
+const readyReason = "it is ready to be worked on";
+
+/** Why an accepted ticket still isn't worked on, if it isn't. GitHub may have refused to change the label, or not have closed the ticket yet after a merge. */
+const alreadyDone = ({ ticket, approvalId }: Acceptance & { accepted: true }, reported: Reported) =>
+  reported.get(ticket.number) === approvalId ? `it was already worked on, and ${readyLabel} hasn't been applied since` : undefined;
 
 /** Names the sandboxes that were kept on the way, which the user may have missed. */
 function namingKept(outcome: Outcome, sandboxes: Set<string>): Outcome {
@@ -33,11 +94,10 @@ function namingKept(outcome: Outcome, sandboxes: Set<string>): Outcome {
 }
 
 /** Goes from ticket to ticket, and waits out trouble in between. */
-async function workUntilOver(spec: number, checkout: string, session: Session): Promise<Outcome> {
+async function workUntilOver(spec: number, checkout: string, session: Session, progress: Progress): Promise<Outcome> {
   const { interrupted } = session.sbx;
   const origin = await findOrigin(checkout);
   const trouble = new Trouble(session);
-  const progress: Progress = { reported: new Map(), saidWhy: false };
   for (;;) {
     interrupted.throwIfAborted();
     const outcome = await workOnNext({ spec, origin, session, trouble, progress }).catch(outcomeOf);
@@ -54,6 +114,9 @@ interface Progress {
   reported: Reported;
   /** What the open tickets wait for was printed, and nothing has happened since. */
   saidWhy: boolean;
+  /** The user was notified, and no work was done since. Trouble and refused tickets in between don't count as work. */
+  notified: boolean;
+  summary: Summary;
 }
 
 interface NextInput {
@@ -67,12 +130,13 @@ interface NextInput {
 /** Reads everything again and works on the next ticket, or waits for one. Returns an outcome only if the command can't simply go on. */
 async function workOnNext({ spec, origin, session, trouble, progress }: NextInput): Promise<Outcome | undefined> {
   const { log, sbx } = session;
-  const { reported } = progress;
+  const { reported, summary } = progress;
   await checkSetup(session);
   // A new one each time: it remembers who has write access, and this can go on for days.
   const tracker = await githubTracker(origin, log);
   const keptNotes = new KeptNotes(join(session.home, "notes", tracker.repo));
   const tracked = await tracker.readSpec(spec);
+  summary.follow(tracker, tracked?.tickets ?? []);
   const lookAfterNotes = () => recordNotes({ tracker, keptNotes, log, interrupted: sbx.interrupted });
   // After the spec was read: once its last ticket is closed, that one's pull request is known to be merged.
   await lookAfterNotes();
@@ -84,11 +148,18 @@ async function workOnNext({ spec, origin, session, trouble, progress }: NextInpu
     return { kind: "done", message: `Every ticket of spec #${String(spec)} is closed.` };
   }
 
-  const { next, waiting } = await choose(tracked, { session, tracker, reported });
+  const { next, waiting } = await choose(tracked, { session, tracker, reported, summary });
   if (next === undefined) {
+    // Nobody who has just stopped the command wants to be told that it waits.
+    sbx.interrupted.throwIfAborted();
     trouble.over();
-    if (!progress.saidWhy) console.log(waitingText(waiting));
+    if (!progress.saidWhy) {
+      say(`No ticket can be worked on now.\nLooking at GitHub every ${String(minutesBetweenLooks)} minutes.`);
+      summary.show(log.path);
+    }
     progress.saidWhy = true;
+    if (!progress.notified) await notify(session, summary);
+    progress.notified = true;
     await waitForNextLook(session, waiting);
     return undefined;
   }
@@ -103,10 +174,11 @@ async function workOnNext({ spec, origin, session, trouble, progress }: NextInpu
     trouble.over();
   };
   const outcome = await workOn({
-    ...{ session, number: next, overrides: {}, origin, tracker, keptNotes, specUrl: tracked.url },
+    ...{ session, number: next.number, overrides: {}, origin, tracker, keptNotes, specUrl: tracked.url },
     ...{ onAccepted, onAttemptFinished },
   }).catch(outcomeOf);
-  const result = { ...outcome, ticket: next };
+  const result = { ...outcome, ticket: next.number };
+  if (result.entry) summary.note(next, result.entry);
   // It is all in the result.
   session.finished.length = 0;
   if (isTrouble(result) && !sbx.interrupted.aborted) return result;
@@ -115,9 +187,12 @@ async function workOnNext({ spec, origin, session, trouble, progress }: NextInpu
     return result;
   }
   trouble.over();
-  console.log(reportOf(result));
-  if (!result.refused) reported.set(next, approvalId);
-  log.record("ticket.outcome", { ticket: next, outcome: result.kind, message: result.message });
+  say(reportOf(result));
+  if (!result.refused) {
+    reported.set(next.number, approvalId);
+    progress.notified = false;
+  }
+  log.record("ticket.outcome", { ticket: next.number, outcome: result.kind, message: result.message });
   return undefined;
 }
 
@@ -125,36 +200,50 @@ interface ChoiceInput {
   session: Session;
   tracker: Tracker;
   reported: Reported;
+  summary: Summary;
+}
+
+/** Tells the user that the command waits for them. Nothing depends on whether that works. */
+async function notify({ log, parts }: Session, summary: Summary): Promise<void> {
+  try {
+    await parts.notifier.waiting(summary.thingsToDo());
+  } catch (error) {
+    try {
+      log.record("notification.failed", { reason: (error as Error).message });
+    } catch {
+      // The summary was printed, which matters more.
+    }
+  }
 }
 
 /** The first ticket that may be worked on, or what each open one waits for. */
 async function choose(
   { url, tickets }: TrackedSpec,
-  { session, tracker, reported }: ChoiceInput,
-): Promise<{ next?: number; waiting: string[] }> {
+  { session, tracker, reported, summary }: ChoiceInput,
+): Promise<{ next?: SpecTicket; waiting: string[] }> {
   const waiting: string[] = [];
-  for (const { number, repo } of tickets.filter(({ open }) => open)) {
+  for (const ticket of tickets.filter(({ open }) => open)) {
+    const { number, repo } = ticket;
     session.sbx.interrupted.throwIfAborted();
     // Its number means another ticket here.
     if (repo !== tracker.repo) {
-      waiting.push(`${repo}#${String(number)}: it is in another repo`);
+      waiting.push(`${repo}#${String(number)}: ${elsewhere.reason}`);
+      summary.note(ticket, elsewhere);
       continue;
     }
     const acceptance = await acceptTicket(tracker, number, session.log, url);
-    if (!acceptance.accepted) {
-      const { problems: reason, rejected } = acceptance;
-      waiting.push(`#${String(number)}: ${oneLine(await settleRefused({ session, tracker, number, reason, rejected }))}`);
+    let reason: string | undefined;
+    if (acceptance.accepted) reason = alreadyDone(acceptance, reported);
+    else {
+      const { problems, rejected } = acceptance;
+      reason = oneLine(await settleRefused({ session, tracker, number, reason: problems, rejected }));
     }
-    // GitHub may have refused to change the label, or not have closed the ticket yet after a merge.
-    else if (reported.get(number) === acceptance.approvalId) {
-      waiting.push(`#${String(number)}: it was already worked on, and ${readyLabel} hasn't been applied since`);
-    } else return { next: number, waiting };
+    await summary.look(tracker, ticket, acceptance, reason ?? readyReason);
+    if (reason === undefined) return { next: ticket, waiting };
+    waiting.push(`#${String(number)}: ${reason}`);
   }
   return { waiting };
 }
-
-const waitingText = (waiting: string[]) =>
-  ["No ticket can be worked on now:", ...waiting, `Looking at GitHub every ${String(minutesBetweenLooks)} minutes.`].join("\n");
 
 async function waitForNextLook({ log, sbx, parts: { clock } }: Session, waiting: string[]): Promise<void> {
   const until = new Date(clock.now().getTime() + minutesBetweenLooks * 60_000);

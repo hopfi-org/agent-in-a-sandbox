@@ -13,6 +13,8 @@ export interface Options {
   env?: NodeJS.ProcessEnv;
   /** Given to the program on its standard input. */
   input?: string;
+  /** After this many milliseconds the program is killed. */
+  timeout?: number;
   /** Called with each line of output as it arrives. */
   onLine?: (line: string) => void;
 }
@@ -32,11 +34,11 @@ export function killAll(): void {
 }
 
 export function execute(program: string, args: string[], options: Options = {}): Promise<Finished> {
-  const { cwd, env, input, onLine } = options;
+  const { cwd, env, input, timeout, onLine } = options;
   return new Promise((resolve, reject) => {
     const stdio = [input === undefined ? "ignore" : "pipe", "pipe", "pipe"] as const;
     // In a process group of its own, so that Ctrl-C reaches us alone and nothing is cut off halfway.
-    const child = spawn(program, args, { cwd, env, stdio: [...stdio], detached: true });
+    const child = spawn(program, args, { cwd, env, stdio: [...stdio], detached: true, timeout, killSignal: "SIGKILL" });
     const { pid } = child;
     if (pid !== undefined) running.add(pid);
     const output = { stdout: "", stderr: "" };

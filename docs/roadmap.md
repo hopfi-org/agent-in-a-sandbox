@@ -103,6 +103,7 @@ Each stage starts with its own design session, spec and tickets. The open questi
 - Merge work that passed everything and go on from the new `main`. What doesn't meet all conditions waits for a human, without holding up independent tickets.
 - Leave rejected pull requests until a human makes the ticket ready again.
 - Run the whole test suite in at most a minute, without waiting for fixed times.
+- Say what a human has to do whenever work can only go on with their help: a summary in the terminal and in a file, and one notification for each wait.
 
 The details are in the [spec](https://github.com/hopfi-org/agent-in-a-sandbox/issues/30). Reviews are built and released first, so that Autopilot already reviews the rest of its work on this stage.
 

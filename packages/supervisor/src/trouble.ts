@@ -1,4 +1,5 @@
 import { LastingProblem, oneLine, type Outcome } from "./outcome.ts";
+import { say } from "./say.ts";
 import type { Session } from "./session.ts";
 
 /** The pauses, in minutes. Each is twice as long as the one before, up to the longest. */
@@ -60,7 +61,7 @@ export class Trouble {
     const { log, sbx, parts } = this.session;
     const where = ticket === undefined ? "" : ` (ticket #${String(ticket)})`;
     const reason = oneLine(message).replace(/[^.!?]$/, "$&.");
-    console.log(`Trouble${where}: ${reason} Trying again in ${String(minutes)} ${minutes === 1 ? "minute" : "minutes"}.`);
+    say(`Trouble${where}: ${reason} Trying again in ${String(minutes)} ${minutes === 1 ? "minute" : "minutes"}.`);
     const until = new Date(parts.clock.now().getTime() + minutes * 60_000);
     try {
       log.record("trouble.waiting", { until, reason: message, ...about });

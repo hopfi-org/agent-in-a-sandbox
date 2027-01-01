@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { EventLog } from "./event-log.ts";
+import { complain } from "./say.ts";
 import { writeWhole } from "./write-file.ts";
 
 /** A note as it is collected, in the reviewer's words. */
@@ -64,7 +65,7 @@ export class KeptNotes {
 /** Reports trouble with notes. It doesn't throw, because the ticket at hand matters more. */
 export function logTrouble(log: EventLog, error: unknown): void {
   const reason = (error as Error).message;
-  console.error(`There was trouble with the review notes: ${reason}`);
+  complain(`There was trouble with the review notes: ${reason}`);
   try {
     log.record("notes.failed", { reason });
   } catch {

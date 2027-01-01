@@ -19,6 +19,7 @@ import { postQuestion } from "./question.ts";
 import { pauseBeforeAttempt, waitForReset } from "./quota.ts";
 import { readKnownNotes, recordNotes } from "./review-notes.ts";
 import type { Parts } from "./runner.ts";
+import { say } from "./say.ts";
 import type { Sbx } from "./sbx.ts";
 import { checkSetup, inSession, type Session } from "./session.ts";
 import { acceptTicket, blockedLabel, expectNoPullRequest, readyLabel, Refusal, type Spec, type Ticket } from "./ticket.ts";
@@ -94,7 +95,7 @@ export async function workOn(input: WorkInput): Promise<Outcome> {
       sbx.interrupted.throwIfAborted();
       if (restored && earlier.approvalId === approvalId && earlier.text === ticketText(ticket)) {
         const { attempt } = earlier;
-        console.log(`Continuing earlier work: ${attempt.branch} has already passed.`);
+        say(`Continuing earlier work: ${attempt.branch} has already passed.`);
         log.record("work.continued", { branch: attempt.branch, commit: currentTip(earlier) });
         // As if the run had never stopped, whatever has become of `main`.
         return await finish(earlier, await configAt(attempt.base));
@@ -137,7 +138,7 @@ export async function workOn(input: WorkInput): Promise<Outcome> {
     }
     if (attempt.kind === "out of quota") {
       // Said at once: the run may be interrupted during the wait, which comes before the next attempt.
-      console.log(`${attempt.reason}\n${attempt.report}`);
+      say(`${attempt.reason}\n${attempt.report}`);
       continue;
     }
     if (attempt.kind !== "failed") return attempt;
@@ -146,7 +147,7 @@ export async function workOn(input: WorkInput): Promise<Outcome> {
     ({ report } = attempt);
     const count = counted.length + 1;
     // Said at once: whatever happens next, the run may end for another reason.
-    console.log(`Failed attempt ${String(count)} of ${String(limit)}: ${failure.reason}\n${report}`);
+    say(`Failed attempt ${String(count)} of ${String(limit)}: ${failure.reason}\n${report}`);
     try {
       failures.record(approvalId, failure);
     } catch (error) {

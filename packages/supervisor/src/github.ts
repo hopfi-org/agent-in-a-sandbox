@@ -67,7 +67,7 @@ const specQuery = `query($owner: String!, $name: String!, $number: Int!, $cursor
       url
       subIssues(first: 100, after: $cursor) {
         pageInfo { hasNextPage endCursor }
-        nodes { number state repository { nameWithOwner } }
+        nodes { number url state repository { nameWithOwner } }
       }
     }
   }
@@ -140,13 +140,14 @@ interface Issue {
 
 interface IssueWithSubIssues {
   url: string;
-  subIssues: Page<{ number: number; state: string; repository: { nameWithOwner: string } }>;
+  subIssues: Page<{ number: number; url: string; state: string; repository: { nameWithOwner: string } }>;
 }
 
 interface PullRequest {
   number: number;
   html_url: string;
   state: string;
+  draft: boolean;
   merged_at: string | null;
   closed_at: string | null;
   /** The repo is null if it was a fork that is gone. */
@@ -279,11 +280,11 @@ export async function githubTracker(url: string, log: EventLog): Promise<Tracker
         data: { repository: { issue: IssueWithSubIssues } };
       } | null;
       if (answer === null) return null;
-      const { url, subIssues } = answer.data.repository.issue;
-      for (const { number, state, repository } of subIssues.nodes) {
-        tickets.push({ number, open: state !== "CLOSED", repo: `${host}/${repository.nameWithOwner}` });
+      const { url: specUrl, subIssues } = answer.data.repository.issue;
+      for (const { number, url, state, repository } of subIssues.nodes) {
+        tickets.push({ number, url, open: state !== "CLOSED", repo: `${host}/${repository.nameWithOwner}` });
       }
-      if (!subIssues.pageInfo.hasNextPage) return { url, tickets };
+      if (!subIssues.pageInfo.hasNextPage) return { url: specUrl, tickets };
       cursor = subIssues.pageInfo.endCursor;
     }
   }
@@ -312,6 +313,7 @@ export async function githubTracker(url: string, log: EventLog): Promise<Tracker
         url: pull.html_url,
         branch: pull.head.ref,
         open: pull.state === "open",
+        draft: pull.draft,
         merged: pull.merged_at !== null,
         closedAt: pull.closed_at,
       }));

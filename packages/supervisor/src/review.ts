@@ -5,6 +5,7 @@ import { agentFiles } from "./kit.ts";
 import { passedWorkShare, pauseAfterUsedUp, waitForReset, type Pause } from "./quota.ts";
 import type { Parts } from "./runner.ts";
 import { allowHosts, createSandbox, removeSandbox, sandboxName } from "./sandbox.ts";
+import { say } from "./say.ts";
 import type { Sbx } from "./sbx.ts";
 import type { Spec, Ticket } from "./ticket.ts";
 
@@ -146,7 +147,7 @@ export async function runReviews(input: ReviewInput): Promise<ReviewsResult> {
           await waitForReset(result.pause, parts.clock, { log, interrupted: sbx.interrupted });
           continue;
         }
-        console.log(`The ${reviewNames[review]} review failed, try ${String(number)} of ${String(tries)}: ${result.reason}`);
+        say(`The ${reviewNames[review]} review failed, try ${String(number)} of ${String(tries)}: ${result.reason}`);
         if (number === tries) end(review, "missing");
         number++;
       }
