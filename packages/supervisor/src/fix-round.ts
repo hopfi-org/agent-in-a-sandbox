@@ -4,12 +4,14 @@ import { git } from "./git.ts";
 import { interruptedText } from "./interruption.ts";
 import type { Outcome } from "./outcome.ts";
 import { runReviews, type Finding, type Reviews, type ReviewsResult, type Unresolved } from "./review.ts";
+import type { Parts } from "./runner.ts";
 import type { Spec } from "./ticket.ts";
 import { reachVerdict } from "./verdict.ts";
 
 interface Input extends AttemptInput {
   attempt: PassedAttempt;
   spec: Spec | undefined;
+  parts: Parts;
   /** Told where the work is, each time that changes. */
   onProgress: (report: string) => void;
 }
@@ -27,7 +29,7 @@ interface Reviewed {
  * used is dropped, so that the work is never worse than it was.
  */
 export async function reviewAndFix(input: Input): Promise<Reviewed | Outcome> {
-  const { attempt, ticket, spec, clone, config, sbx, log, onProgress } = input;
+  const { attempt, ticket, spec, clone, config, sbx, log, parts, onProgress } = input;
   const { base, branch } = attempt;
   let { verdict } = attempt;
   /** The branch with what the fix round made, as long as it isn't on the attempt's. */
@@ -51,7 +53,7 @@ export async function reviewAndFix(input: Input): Promise<Reviewed | Outcome> {
   });
   const review = async (unresolved: Unresolved[]): Promise<ReviewsResult> => {
     const work = { clone, base, tip: verdict.tip };
-    const reviews = await runReviews({ ticket, spec, ...work, unresolved, model: config.reviewModel, sbx, log });
+    const reviews = await runReviews({ ticket, spec, ...work, unresolved, model: config.reviewModel, sbx, log, parts });
     reviews.keptSandboxes.forEach(couldNotDelete);
     onProgress(report());
     return reviews;
@@ -69,7 +71,7 @@ export async function reviewAndFix(input: Input): Promise<Reviewed | Outcome> {
   };
   let unresolved: Unresolved[];
   try {
-    const fix = await runFix({ attempt, findings, ticket, clone, config, sbx, log });
+    const fix = await runFix({ attempt, findings, ticket, clone, config, sbx, log, parts });
     fixBranch = fix.branch;
     kept += fix.kept;
     onProgress(report());

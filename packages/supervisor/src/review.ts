@@ -1,9 +1,9 @@
 import { ticketText } from "./agent.ts";
-import { claudeRunner } from "./claude.ts";
 import type { EventLog } from "./event-log.ts";
 import { interruptedText } from "./interruption.ts";
 import { agentFiles } from "./kit.ts";
-import type { Runner } from "./runner.ts";
+import { failureReason } from "./quota.ts";
+import type { Parts } from "./runner.ts";
 import { allowHosts, createSandbox, removeSandbox, sandboxName } from "./sandbox.ts";
 import type { Sbx } from "./sbx.ts";
 import type { Spec, Ticket } from "./ticket.ts";
@@ -92,6 +92,7 @@ export interface ReviewInput {
   model: string;
   sbx: Sbx;
   log: EventLog;
+  parts: Parts;
 }
 
 type Try =
@@ -104,7 +105,6 @@ type Try =
  */
 export async function runReviews(input: ReviewInput): Promise<ReviewsResult> {
   const { sbx, log } = input;
-  const runner = claudeRunner(sbx, log);
   const findings: Finding[] = [];
   const missing: ReviewName[] = [];
   const keptSandboxes: string[] = [];
@@ -117,7 +117,7 @@ export async function runReviews(input: ReviewInput): Promise<ReviewsResult> {
       let found: Finding[] | undefined;
       for (let number = 1; number <= tries && found === undefined; number++) {
         if (interrupted()) return stopped(interruptedText);
-        const result = await tryReview(input, runner, review, keptSandboxes);
+        const result = await tryReview(input, review, keptSandboxes);
         if (interrupted()) return stopped(interruptedText);
         if (result.ok) {
           found = result.findings;
@@ -139,13 +139,13 @@ export async function runReviews(input: ReviewInput): Promise<ReviewsResult> {
 
 /** One try of one review, in a sandbox of its own. Nothing is ever fetched from it. */
 async function tryReview(
-  { ticket, spec, clone, base, tip, unresolved, model, sbx, log }: ReviewInput,
-  runner: Runner,
+  { ticket, spec, clone, base, tip, unresolved, model, sbx, log, parts }: ReviewInput,
   review: ReviewName,
   keptSandboxes: string[],
 ): Promise<Try> {
   const sandbox = sandboxName(`ticket-${String(ticket.number)}-review-${review}`);
   const failed = (reason: string, outOfQuota = false): Try => ({ ok: false, reason, outOfQuota });
+  const { runner } = parts;
   let created = false;
   try {
     await createSandbox(sbx, log, { name: sandbox, agent: "claude", clone });
@@ -154,8 +154,11 @@ async function tryReview(
     await allowHosts(sbx, log, sandbox, runner.hosts);
     await sbx.callOrThrow(["exec", sandbox, "git", "checkout", "--quiet", "--detach", tip]);
     const prompt = reviewPrompt(ticket, review, base, review === "spec" ? spec : undefined, unresolved);
-    const step = await runner.run({ name: "review", sandbox, model, prompt, resultSchema: resultSchema(unresolved), seconds });
-    if (!step.ok) return failed(step.reason, step.outOfQuota);
+    const step = await runner.run(
+      { name: "review", sandbox, model, prompt, resultSchema: resultSchema(unresolved), seconds },
+      { sbx, log },
+    );
+    if (!step.ok) return failed(failureReason(step, parts), step.outOfQuota);
     const findings = readFindings(review, step.structured, unresolved);
     if (findings) return { ok: true, findings };
     const got = step.structured === undefined ? "nothing" : JSON.stringify(step.structured).slice(0, 500);

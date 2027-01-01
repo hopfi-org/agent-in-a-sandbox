@@ -1,9 +1,8 @@
-import type { EventLog } from "./event-log.ts";
 import { interruptedText } from "./interruption.ts";
 import { agentFiles } from "./kit.ts";
-import type { Runner, Step, StepResult } from "./runner.ts";
+import type { Quota, QuotaWindow } from "./quota.ts";
+import type { Runner } from "./runner.ts";
 import { execWithin } from "./sandbox.ts";
-import type { Sbx } from "./sbx.ts";
 
 /** What Claude Code has to reach. */
 export const claudeHosts = ["api.anthropic.com:443"];
@@ -26,7 +25,7 @@ const options = [
 interface Event {
   type?: string;
   message?: { content?: unknown };
-  rate_limit_info?: { status?: string; resetsAt?: number };
+  rate_limit_info?: unknown;
   is_error?: boolean;
   result?: string;
   structured_output?: unknown;
@@ -34,12 +33,21 @@ interface Event {
   modelUsage?: unknown;
 }
 
-/** The unmodified Claude Code command-line program, in non-interactive mode. */
-export function claudeRunner(sbx: Sbx, log: EventLog): Runner {
-  async function run({ name: step, sandbox, model, prompt, resultSchema, seconds }: Step): Promise<StepResult> {
+/** The names of the quota windows that Claude Code reports. */
+const windowNames = { five_hour: "5-hour", seven_day: "weekly" };
+
+/**
+ * The unmodified Claude Code command-line program, in non-interactive mode, and
+ * the quota of the user's Claude plan, as far as the program has reported it.
+ */
+export function claudeRunner(): { runner: Runner; quota: Quota } {
+  const windows = new Map<string, QuotaWindow>();
+
+  const run: Runner["run"] = async ({ name: step, sandbox, model, prompt, resultSchema, seconds }, { sbx, log }) => {
     const schema = resultSchema === undefined ? [] : ["--json-schema", JSON.stringify(resultSchema)];
     let result: Event | undefined;
-    let quota: Event["rate_limit_info"];
+    /** What the last usable report said. */
+    let quotaStatus: unknown;
     const onLine = (line: string) => {
       const event = parse(line);
       if (event === null) {
@@ -50,8 +58,12 @@ export function claudeRunner(sbx: Sbx, log: EventLog): Runner {
       // What someone reading the log looks for first gets an event of its own.
       for (const command of commands(event)) log.record("agent.command", { step, command });
       if (event.type === "rate_limit_event") {
-        quota = event.rate_limit_info;
-        log.record("agent.quota", { step, quota });
+        const info = event.rate_limit_info;
+        log.record("agent.quota", { step, quota: info });
+        if (isObject(info)) {
+          quotaStatus = info["status"] ?? quotaStatus;
+          updateWindows(windows, info);
+        }
       }
       if (event.type === "result") {
         result = event;
@@ -67,30 +79,55 @@ export function claudeRunner(sbx: Sbx, log: EventLog): Runner {
 
     const died = `Claude Code exited with ${String(finished.exitCode)}`;
     // It can also be rejected and go on, if the user pays for more.
-    const usedUp = quota?.status === "rejected" && (result?.is_error === true || finished.exitCode !== 0);
-    const failed = (reason: string) => ({ ok: false, reason, timedOut: finished.timedOut, outOfQuota: usedUp }) as const;
+    const usedUp = quotaStatus === "rejected" && (result?.is_error === true || finished.exitCode !== 0);
+    const failed = (reason: string, outOfQuota = false) => ({ ok: false, reason, timedOut: finished.timedOut, outOfQuota }) as const;
     if (finished.timedOut) return failed("Claude Code was stopped at the time limit.");
     if (finished.interrupted && finished.exitCode !== 0) return failed(interruptedText);
-    if (usedUp) return failed(outOfQuota(quota?.resetsAt));
+    if (usedUp) return failed("The Claude quota is used up.", true);
     if (result?.is_error) return failed(`Claude Code reported an error: ${result.result ?? died}`);
     if (finished.exitCode !== 0) return failed(`${died}: ${finished.stderr.trim()}`);
     if (result === undefined) return failed(`${died} without a result.`);
     return { ok: true, text: result.result ?? "", structured: result.structured_output };
+  };
+
+  return { runner: { hosts: claudeHosts, run }, quota: { windows: () => [...windows.values()] } };
+}
+
+/** Takes over what a `rate_limit_event` says. Any of its fields can be missing. */
+function updateWindows(windows: Map<string, QuotaWindow>, info: Record<string, unknown>): void {
+  const { status, resetsAt, rateLimitType: type, unifiedWindows } = info;
+  const reported = new Map<string, QuotaWindow>();
+  for (const [key, name] of Object.entries(windowNames)) {
+    const given = isObject(unifiedWindows) ? unifiedWindows[key] : undefined;
+    if (!isObject(given)) continue;
+    const used = given["status"] === "rejected" ? 1 : given["utilization"];
+    if (typeof used === "number") reported.set(name, { name, used, ...readReset(given["resetsAt"]) });
   }
 
-  return { hosts: claudeHosts, run };
+  // The rest of the event is about this one window.
+  const name = typeof type !== "string" ? "unknown" : Object.hasOwn(windowNames, type) ? windowNames[type as keyof typeof windowNames] : type;
+  if (status === "rejected") {
+    // Whatever share is reported, nothing more can be done in it.
+    reported.set(name, { ...reported.get(name), name, used: 1, ...readReset(resetsAt) });
+  } else if (typeof status === "string" && (windows.get(name)?.used ?? 0) >= 1) {
+    // It was full, and isn't any more. Without a reset time, it would otherwise stay so for ever.
+    windows.delete(name);
+  }
+  for (const [key, window] of reported) windows.set(key, window);
 }
 
-function outOfQuota(resetsAt: number | undefined): string {
-  if (resetsAt === undefined) return "The Claude quota is used up.";
-  const when = new Date(resetsAt * 1000).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
-  return `The Claude quota is used up. It resets on ${when}.`;
+/** A time in seconds since 1970, if it is one. */
+function readReset(seconds: unknown): { resetTime?: Date } {
+  const resetTime = new Date(typeof seconds === "number" ? seconds * 1000 : NaN);
+  return Number.isNaN(resetTime.getTime()) ? {} : { resetTime };
 }
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
 function parse(line: string): Event | null {
   try {
     const value: unknown = JSON.parse(line);
-    return typeof value === "object" && value !== null ? value : null;
+    return isObject(value) ? value : null;
   } catch {
     return null;
   }

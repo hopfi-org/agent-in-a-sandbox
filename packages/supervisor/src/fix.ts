@@ -1,11 +1,11 @@
 import { ticketText } from "./agent.ts";
 import type { AttemptInput, PassedAttempt } from "./attempt.ts";
-import { claudeRunner } from "./claude.ts";
 import { git } from "./git.ts";
 import { interruptedText } from "./interruption.ts";
 import { agentFiles } from "./kit.ts";
+import { failureReason } from "./quota.ts";
 import { findingText, type Finding } from "./review.ts";
-import type { StepResult } from "./runner.ts";
+import type { Parts, StepResult } from "./runner.ts";
 import { allowHosts, createSandbox, removeSandbox, sandboxName } from "./sandbox.ts";
 import type { Ticket } from "./ticket.ts";
 import { fetchWork, setIdentity } from "./work.ts";
@@ -57,6 +57,7 @@ interface FixInput extends AttemptInput {
   attempt: PassedAttempt;
   /** What must be fixed. */
   findings: Finding[];
+  parts: Parts;
 }
 
 /**
@@ -64,13 +65,13 @@ interface FixInput extends AttemptInput {
  * the commits that passed. The sandbox is deleted only once there is nothing in
  * it that the host doesn't have.
  */
-export async function runFix({ ticket, clone, config, sbx, log, attempt, findings }: FixInput): Promise<FixResult> {
+export async function runFix({ ticket, clone, config, sbx, log, attempt, findings, parts }: FixInput): Promise<FixResult> {
   const interrupted = () => sbx.interrupted.aborted;
   if (interrupted()) return { kind: "stopped", reason: interruptedText, kept: "" };
 
   const branch = `${attempt.branch}-fix`;
   const sandbox = sandboxName(`ticket-${String(ticket.number)}-fix`);
-  const runner = claudeRunner(sbx, log);
+  const { runner } = parts;
   let created = false;
   let mayHoldWork = false;
   let step: StepResult | undefined;
@@ -92,7 +93,7 @@ export async function runFix({ ticket, clone, config, sbx, log, attempt, finding
       prompt: fixPrompt(ticket, attempt.base, findings),
       resultSchema,
       seconds: config.timeLimitMinutes * 60,
-    });
+    }, { sbx, log });
     // Whatever became of the agent, what it committed is kept.
     await fetchWork({ sbx, log, clone, sandbox, branch });
   } catch (error) {
@@ -111,12 +112,12 @@ export async function runFix({ ticket, clone, config, sbx, log, attempt, finding
   const where = { kept, ...(fetched && { branch }) };
 
   if (interrupted()) return { kind: "stopped", reason: interruptedText, ...where };
-  if (step?.ok === false && step.outOfQuota) return { kind: "stopped", reason: step.reason, ...where };
+  if (step?.ok === false && step.outOfQuota) return { kind: "stopped", reason: failureReason(step, parts), ...where };
   const dropped = (reason: string): FixResult => ({ kind: "dropped", reason, ...where });
   if (problem !== undefined) return dropped(problem);
   if (step?.ok !== true) {
     if (step?.timedOut) return dropped(`The agent was stopped at the time limit of ${String(config.timeLimitMinutes)} minutes.`);
-    return dropped(`The fix round broke off. ${step?.reason ?? ""}`);
+    return dropped(`The fix round broke off. ${step ? failureReason(step, parts) : ""}`);
   }
   const answers = readAnswers(step.structured);
   if (answers === null) {

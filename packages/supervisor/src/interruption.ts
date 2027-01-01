@@ -4,6 +4,8 @@ export const interruptedText = "The run was interrupted.";
 /** A closing terminal, or `npm run`, sends its signal twice within a few milliseconds. */
 const sameInterruption = 300;
 
+const ignore = () => undefined;
+
 const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
 /** What a user does to stop a run: Ctrl-C, closing the terminal or ending the process. */
@@ -31,7 +33,8 @@ export function listenForInterruption(): Interruption {
     console.error("Stopping: the agent's commits are fetched first. Interrupt again to quit at once.");
   };
   // With its terminal closed, writing fails. That mustn't end the run halfway.
-  for (const stream of [process.stdout, process.stderr]) stream.on("error", () => undefined);
+  // Listened for only once, however many runs there are in one process.
+  for (const stream of [process.stdout, process.stderr]) stream.off("error", ignore).on("error", ignore);
   for (const signal of signals) process.on(signal, onSignal);
   return {
     signal: interrupted.signal,

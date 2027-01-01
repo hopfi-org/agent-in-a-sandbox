@@ -1,0 +1,95 @@
+import { existsSync, readFileSync } from "node:fs";
+import { parseArgs } from "node:util";
+import packageJson from "../package.json" with { type: "json" };
+import { ConfigError, configFileName, parseConfig, type Overrides } from "./config.ts";
+import { liveCheck } from "./live-check.ts";
+import { run } from "./run.ts";
+import type { Parts } from "./runner.ts";
+
+const usage = `Usage: autopilot <command>
+
+  run <ticket>  work on a ticket of the repo you are in
+      --planning-model <model>        plan with this model, this run only
+      --implementation-model <model>  implement with this model, this run only
+      --review-model <model>          review with this model, this run only
+  live-check <repo>
+                check Autopilot against the real sbx, Claude and GitHub,
+                in a throwaway GitHub repo
+  --version     print the version
+  config        check ${configFileName} here and print the settings in effect`;
+
+/** Carries out the `autopilot` command with these parts and returns its exit code. */
+export async function main(args: string[], parts: Parts): Promise<number> {
+  try {
+    return await carryOut(args, parts);
+  } catch (error) {
+    if (!(error instanceof ConfigError)) throw error;
+    console.error(error.message);
+    return 1;
+  }
+}
+
+async function carryOut(args: string[], parts: Parts): Promise<number> {
+  if (args[0] === "run") {
+    const asked = readRun(args.slice(1));
+    if (asked) return run(asked.ticket, process.cwd(), asked.overrides, parts);
+  }
+
+  const [name, repo, ...rest] = args;
+  if (name === "live-check" && repo !== undefined && !repo.startsWith("-") && rest.length === 0) return liveCheck(repo);
+
+  const command = args.length === 1 ? args[0] : undefined;
+
+  if (command === "--version") {
+    console.log(packageJson.version);
+    return 0;
+  }
+  if (command === "config") {
+    const config = parseConfig(readConfigFile());
+    if (!existsSync(config.gate)) throw new ConfigError(`gate script "${config.gate}" not found`);
+    console.log(JSON.stringify(config, null, 2));
+    return 0;
+  }
+  console.error(usage);
+  return 1;
+}
+
+/** What `run` was asked to do, or null if the arguments make no sense. */
+function readRun(args: string[]): { ticket: number; overrides: Overrides } | null {
+  const model = { type: "string" } as const;
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args,
+      options: { "planning-model": model, "implementation-model": model, "review-model": model },
+      allowPositionals: true,
+    });
+  } catch {
+    return null;
+  }
+  const [ticket = "", ...rest] = parsed.positionals;
+  const {
+    "planning-model": planningModel,
+    "implementation-model": implementationModel,
+    "review-model": reviewModel,
+  } = parsed.values;
+  if (!/^[1-9]\d*$/.test(ticket) || rest.length > 0) return null;
+  if ([planningModel, implementationModel, reviewModel].some((name) => name?.trim() === "")) return null;
+  return {
+    ticket: Number(ticket),
+    overrides: {
+      ...(planningModel !== undefined && { planningModel }),
+      ...(implementationModel !== undefined && { implementationModel }),
+      ...(reviewModel !== undefined && { reviewModel }),
+    },
+  };
+}
+
+function readConfigFile(): string {
+  try {
+    return readFileSync(configFileName, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    throw new ConfigError(`${configFileName} not found in ${process.cwd()}`);
+  }
+}
