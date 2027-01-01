@@ -2,23 +2,54 @@ import type { Clock } from "../src/clock.ts";
 import type { Quota, QuotaWindow } from "../src/quota.ts";
 import type { Parts, Runner, Step, StepResult } from "../src/runner.ts";
 
-/** A quota whose windows a test sets. */
-export const fakeQuota = (...windows: QuotaWindow[]): Quota => ({ windows: () => windows });
+/** A quota whose windows a test sets, also in the middle of a run. */
+export function fakeQuota(...windows: QuotaWindow[]): Quota & { set: (...windows: QuotaWindow[]) => void } {
+  let current = windows;
+  return { windows: () => current, set: (...next) => void (current = next) };
+}
 
-/** A clock that stands still, and on which every wait is over at once. */
-export const fakeClock = (time: string): Clock => ({ now: () => new Date(time), waitUntil: () => Promise.resolve() });
+/**
+ * A clock that only moves when someone waits, and then at once. It keeps the
+ * times that were waited for. What `onWait` does happens during the wait.
+ */
+export function fakeClock(time: string, onWait: () => void = () => undefined): Clock & { waits: string[] } {
+  let now = new Date(time);
+  const waits: string[] = [];
+  return {
+    waits,
+    now: () => now,
+    waitUntil(until, interrupted) {
+      waits.push(until.toISOString());
+      onWait();
+      if (!interrupted.aborted && until > now) now = until;
+      return Promise.resolve();
+    },
+  };
+}
 
-/** An agent program of no particular kind, which answers each step as told. In the implementation step it commits something. */
-export function fakeRunner(answers: Partial<Record<Step["name"], StepResult>>): Runner {
+/** What a step returns, or how it comes to that, given how often a step of this name has run. */
+type FakeAnswer = StepResult | ((step: Step, count: number) => StepResult);
+
+const commitSubjects: Partial<Record<Step["name"], string>> = { implementation: "Do the ticket", fix: "Fix the findings" };
+
+/** An agent program of no particular kind, which answers each step as told. In the steps that write code it commits something. */
+export function fakeRunner(answers: Partial<Record<Step["name"], FakeAnswer>>): Runner {
+  const counts = new Map<Step["name"], number>();
   return {
     hosts: ["model.example:443"],
-    async run({ name, sandbox }, { sbx }) {
-      if (name === "implementation") {
-        await sbx.callOrThrow(["exec", sandbox, "git", "commit", "--quiet", "--allow-empty", "--message", "Do the ticket"]);
+    async run(step, { sbx }) {
+      const { name, sandbox } = step;
+      const count = (counts.get(name) ?? 0) + 1;
+      counts.set(name, count);
+      const subject = commitSubjects[name];
+      if (subject !== undefined) {
+        // With the count, as two empty commits made in the same second would otherwise be one and the same.
+        const message = ["--message", subject, "--message", `Time ${String(count)}`];
+        await sbx.callOrThrow(["exec", sandbox, "git", "commit", "--quiet", "--allow-empty", ...message]);
       }
       const answer = answers[name];
       if (answer === undefined) throw new Error(`The fake runner has no answer for the step "${name}".`);
-      return answer;
+      return typeof answer === "function" ? answer(step, count) : answer;
     },
   };
 }

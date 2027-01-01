@@ -30,7 +30,7 @@ test.each(["planning", "implementation"] as const)(
   async (step) => {
     const repo = targetRepo({ scenario: { agent: { ...good, quota: step } } });
 
-    const run = await repo.runHere({ ...claudeRunner(), clock: fakeClock("2026-12-30T20:00:00Z") });
+    const run = await repo.runHere({ ...claudeRunner(), clock: fakeClock("2026-12-30T12:00:00Z") });
 
     expect(run.exitCode, run.stdout).toBe(12);
     expect(run.stdout).toContain("The Claude quota is used up. It resets on 30 Dec 2026, 22:50");
@@ -41,6 +41,22 @@ test.each(["planning", "implementation"] as const)(
     expectRunsAgain(repo);
   },
 );
+
+test("ends a wait for the quota at once when interrupted", async () => {
+  const resetsAt = Math.ceil(Date.now() / 1000) + 3600;
+  const quotaInfo = { status: "rejected", rateLimitType: "five_hour", resetsAt };
+  const repo = targetRepo({ scenario: { agent: { ...good, quota: "implementation", quotaInfo } } });
+  const waiting = () => existsSync(join(repo.home, "logs")) && repo.logs().flat().some(({ type }) => type === "quota.waiting");
+
+  const run = await repo.runUntil(waiting);
+
+  expect(run.exitCode, run.stdout).toBe(12);
+  expect(run.stdout).toContain("Stopped early: The run was interrupted.");
+  expect(run.stdout).toContain(`Branch ${branch} is in ${repo.ownClone()}`);
+  expect(repo.agentCalls()).toHaveLength(2);
+  expect(repo.sandboxes()).toEqual([]);
+  expectUntouched(repo);
+});
 
 test("takes a warning about the quota for no more than that", () => {
   const repo = targetRepo({ scenario: { agent: { ...good, quotaWarning: true } } });

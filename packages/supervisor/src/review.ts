@@ -2,7 +2,7 @@ import { ticketText } from "./agent.ts";
 import type { EventLog } from "./event-log.ts";
 import { interruptedText } from "./interruption.ts";
 import { agentFiles } from "./kit.ts";
-import { failureReason } from "./quota.ts";
+import { passedWorkShare, pauseAfterUsedUp, waitForReset, type Pause } from "./quota.ts";
 import type { Parts } from "./runner.ts";
 import { allowHosts, createSandbox, removeSandbox, sandboxName } from "./sandbox.ts";
 import type { Sbx } from "./sbx.ts";
@@ -90,6 +90,7 @@ export interface ReviewInput {
   /** What an earlier fix round left as it is. Empty in the first reviews. */
   unresolved: Unresolved[];
   model: string;
+  longestQuotaWaitHours: number;
   sbx: Sbx;
   log: EventLog;
   parts: Parts;
@@ -97,14 +98,16 @@ export interface ReviewInput {
 
 type Try =
   | { ok: true; findings: Finding[] }
-  | { ok: false; reason: string; outOfQuota: boolean };
+  | { ok: false; reason: string }
+  /** The quota was used up, which says nothing about the review. */
+  | { ok: false; reason: string; pause: Pause };
 
 /**
  * Has one agent after the other review the commits that passed. It doesn't
  * throw, so that the caller can always say where the work is.
  */
 export async function runReviews(input: ReviewInput): Promise<ReviewsResult> {
-  const { sbx, log } = input;
+  const { sbx, log, parts } = input;
   const findings: Finding[] = [];
   const missing: ReviewName[] = [];
   const keptSandboxes: string[] = [];
@@ -115,7 +118,7 @@ export async function runReviews(input: ReviewInput): Promise<ReviewsResult> {
     log.record("reviews.started");
     for (const review of Object.keys(reviewNames) as ReviewName[]) {
       let found: Finding[] | undefined;
-      for (let number = 1; number <= tries && found === undefined; number++) {
+      for (let number = 1; number <= tries && found === undefined; ) {
         if (interrupted()) return stopped(interruptedText);
         const result = await tryReview(input, review, keptSandboxes);
         if (interrupted()) return stopped(interruptedText);
@@ -125,8 +128,13 @@ export async function runReviews(input: ReviewInput): Promise<ReviewsResult> {
           continue;
         }
         log.record("review.failed", { review, try: number, reason: result.reason });
-        if (result.outOfQuota) return stopped(result.reason);
+        if ("pause" in result) {
+          if (result.pause.kind === "end") return stopped(result.pause.reason);
+          await waitForReset(result.pause, parts.clock, { log, interrupted: sbx.interrupted });
+          continue;
+        }
         console.log(`The ${reviewNames[review]} review failed, try ${String(number)} of ${String(tries)}: ${result.reason}`);
+        number++;
       }
       if (found === undefined) missing.push(review);
       else findings.push(...found);
@@ -139,12 +147,12 @@ export async function runReviews(input: ReviewInput): Promise<ReviewsResult> {
 
 /** One try of one review, in a sandbox of its own. Nothing is ever fetched from it. */
 async function tryReview(
-  { ticket, spec, clone, base, tip, unresolved, model, sbx, log, parts }: ReviewInput,
+  { ticket, spec, clone, base, tip, unresolved, model, longestQuotaWaitHours, sbx, log, parts }: ReviewInput,
   review: ReviewName,
   keptSandboxes: string[],
 ): Promise<Try> {
   const sandbox = sandboxName(`ticket-${String(ticket.number)}-review-${review}`);
-  const failed = (reason: string, outOfQuota = false): Try => ({ ok: false, reason, outOfQuota });
+  const failed = (reason: string): Try => ({ ok: false, reason });
   const { runner } = parts;
   let created = false;
   try {
@@ -158,7 +166,11 @@ async function tryReview(
       { name: "review", sandbox, model, prompt, resultSchema: resultSchema(unresolved), seconds },
       { sbx, log },
     );
-    if (!step.ok) return failed(failureReason(step, parts), step.outOfQuota);
+    if (!step.ok && step.outOfQuota) {
+      const pause = pauseAfterUsedUp(step.reason, passedWorkShare, parts, { longestQuotaWaitHours });
+      return { ok: false, reason: step.reason, pause };
+    }
+    if (!step.ok) return failed(step.reason);
     const findings = readFindings(review, step.structured, unresolved);
     if (findings) return { ok: true, findings };
     const got = step.structured === undefined ? "nothing" : JSON.stringify(step.structured).slice(0, 500);

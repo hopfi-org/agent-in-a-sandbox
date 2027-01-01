@@ -3,7 +3,7 @@ import type { AttemptInput, PassedAttempt } from "./attempt.ts";
 import { git } from "./git.ts";
 import { interruptedText } from "./interruption.ts";
 import { agentFiles } from "./kit.ts";
-import { failureReason } from "./quota.ts";
+import { passedWorkShare, pauseAfterUsedUp, type Pause } from "./quota.ts";
 import { findingText, type Finding } from "./review.ts";
 import type { Parts, StepResult } from "./runner.ts";
 import { allowHosts, createSandbox, removeSandbox, sandboxName } from "./sandbox.ts";
@@ -28,6 +28,8 @@ export type FixResult = {
   | { kind: "finished"; branch: string; answers: Answer[] }
   /** The fix can't be used, and the run can go on without it. */
   | { kind: "dropped"; reason: string }
+  /** The quota was used up. It can be tried again after the reset. */
+  | { kind: "out of quota"; pause: Pause & { kind: "wait" } }
   /** Nothing more can be done in this run. */
   | { kind: "stopped"; reason: string }
 );
@@ -57,6 +59,8 @@ interface FixInput extends AttemptInput {
   attempt: PassedAttempt;
   /** What must be fixed. */
   findings: Finding[];
+  /** Which start of the fix round this is, counted from 1. It starts again each time the quota runs out. */
+  start: number;
   parts: Parts;
 }
 
@@ -65,16 +69,18 @@ interface FixInput extends AttemptInput {
  * the commits that passed. The sandbox is deleted only once there is nothing in
  * it that the host doesn't have.
  */
-export async function runFix({ ticket, clone, config, sbx, log, attempt, findings, parts }: FixInput): Promise<FixResult> {
+export async function runFix({ ticket, clone, config, sbx, log, attempt, findings, start, parts }: FixInput): Promise<FixResult> {
   const interrupted = () => sbx.interrupted.aborted;
   if (interrupted()) return { kind: "stopped", reason: interruptedText, kept: "" };
 
-  const branch = `${attempt.branch}-fix`;
+  // Each start needs a branch of its own, as each begins from the commits that passed.
+  const branch = `${attempt.branch}-fix${start === 1 ? "" : `-${String(start)}`}`;
   const sandbox = sandboxName(`ticket-${String(ticket.number)}-fix`);
   const { runner } = parts;
   let created = false;
   let mayHoldWork = false;
   let step: StepResult | undefined;
+  let pause: Pause | undefined;
   let problem: string | undefined;
   try {
     await createSandbox(sbx, log, { name: sandbox, agent: "claude", clone });
@@ -94,6 +100,7 @@ export async function runFix({ ticket, clone, config, sbx, log, attempt, finding
       resultSchema,
       seconds: config.timeLimitMinutes * 60,
     }, { sbx, log });
+    if (!step.ok && step.outOfQuota) pause = pauseAfterUsedUp(step.reason, passedWorkShare, parts, config);
     // Whatever became of the agent, what it committed is kept.
     await fetchWork({ sbx, log, clone, sandbox, branch });
   } catch (error) {
@@ -112,12 +119,14 @@ export async function runFix({ ticket, clone, config, sbx, log, attempt, finding
   const where = { kept, ...(fetched && { branch }) };
 
   if (interrupted()) return { kind: "stopped", reason: interruptedText, ...where };
-  if (step?.ok === false && step.outOfQuota) return { kind: "stopped", reason: failureReason(step, parts), ...where };
+  // Nothing goes on while there is work that isn't on the host.
+  if (pause?.kind === "wait" && problem === undefined) return { kind: "out of quota", pause, ...where };
+  if (pause) return { kind: "stopped", reason: pause.reason, ...where };
   const dropped = (reason: string): FixResult => ({ kind: "dropped", reason, ...where });
   if (problem !== undefined) return dropped(problem);
   if (step?.ok !== true) {
     if (step?.timedOut) return dropped(`The agent was stopped at the time limit of ${String(config.timeLimitMinutes)} minutes.`);
-    return dropped(`The fix round broke off. ${step ? failureReason(step, parts) : ""}`);
+    return dropped(`The fix round broke off. ${step?.reason ?? ""}`);
   }
   const answers = readAnswers(step.structured);
   if (answers === null) {
