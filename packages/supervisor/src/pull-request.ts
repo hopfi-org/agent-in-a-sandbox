@@ -2,7 +2,8 @@ import type { PassedAttempt } from "./attempt.ts";
 import { isTest, type Change } from "./changes.ts";
 import type { EventLog } from "./event-log.ts";
 import { git } from "./git.ts";
-import { code } from "./markdown.ts";
+import { logTrouble, type KeptNotes, type Note } from "./kept-notes.ts";
+import { code, words } from "./markdown.ts";
 import type { Outcome } from "./outcome.ts";
 import { reviewNames, type Finding, type Reviews } from "./review.ts";
 import { blockedLabel, expectNoPullRequest } from "./ticket.ts";
@@ -15,6 +16,8 @@ export interface PullRequestInput {
   clone: string;
   attempt: PassedAttempt;
   reviews: Reviews;
+  /** Where the notes go, so that they can be collected once the pull request is merged. */
+  keptNotes: KeptNotes;
   log: EventLog;
 }
 
@@ -22,7 +25,7 @@ export interface PullRequestInput {
  * Pushes the branch of a passed attempt and opens a pull request for it. It is
  * a draft unless all reviews finished and left nothing that must be fixed.
  */
-export async function openPullRequest({ tracker, ticket, clone, attempt, reviews, log }: PullRequestInput): Promise<Outcome> {
+export async function openPullRequest({ tracker, ticket, clone, attempt, reviews, keptNotes, log }: PullRequestInput): Promise<Outcome> {
   const { base, branch, verdict, summary } = attempt;
   const { tip } = verdict;
   const why = whyDraft(reviews);
@@ -38,7 +41,12 @@ export async function openPullRequest({ tracker, ticket, clone, attempt, reviews
     await git(clone, "push", "--quiet", "origin", `${tip}:refs/heads/${branch}`);
     pushed = true;
     log.record("branch.pushed", { branch, commit: tip });
-    url = await open(tracker, { branch, title: ticket.title, body, draft: why !== null });
+    const notes = reviews.findings
+      .filter(({ level }) => level === "note")
+      .map(({ place, explanation }) => ({ ...(place !== undefined && { place }), explanation }));
+    const pullRequest = { branch, title: ticket.title, body, draft: why !== null };
+    if (notes.length === 0) url = await open(tracker, pullRequest);
+    else url = await keepingNotes({ tracker, branch, tip, notes, keptNotes, log }, () => open(tracker, pullRequest));
   } catch (error) {
     const where = pushed ? ` ${branch} is already pushed.` : "";
     const reason = `The work passed, but no pull request could be opened.${where} ${(error as Error).message}`;
@@ -47,6 +55,37 @@ export async function openPullRequest({ tracker, ticket, clone, attempt, reviews
   const dropped = reviews.droppedFix === undefined ? "" : `\nA fix was dropped: ${reviews.droppedFix}`;
   const state = `${why ?? "Ready for review."}${dropped}`;
   return { kind: "pull request", message: `${url}\n${state}\nVerdict: pass. ${attempt.report}` };
+}
+
+interface KeepInput extends Pick<PullRequestInput, "tracker" | "keptNotes" | "log"> {
+  branch: string;
+  tip: string;
+  notes: Note[];
+}
+
+/** Opens a pull request and keeps its notes on the host. Trouble with the notes doesn't stop it. */
+async function keepingNotes(
+  { tracker, branch, tip, notes, keptNotes, log }: KeepInput,
+  openIt: () => Promise<string>,
+): Promise<string> {
+  let after = 0;
+  // Before it opens, so that a run that is killed right after that loses nothing.
+  try {
+    const earlier = (await tracker.listPullRequests()).filter((pull) => pull.branch === branch);
+    after = Math.max(0, ...earlier.map(({ number }) => number));
+    keptNotes.save(tip, { branch, after, notes });
+  } catch (error) {
+    logTrouble(log, error);
+  }
+  const url = await openIt();
+  try {
+    const number = /\/pull\/(\d+)$/.exec(url)?.[1];
+    if (number === undefined) throw new Error(`There is no pull request number in ${url}.`);
+    keptNotes.save(tip, { branch, after, pullRequest: Number(number), notes });
+  } catch (error) {
+    logTrouble(log, error);
+  }
+  return url;
 }
 
 /** Opens a pull request. If that seems to fail, GitHub is asked whether it did. */
@@ -100,12 +139,6 @@ function reviewSection({ findings, missing, droppedFix }: Reviews, why: string |
 
 /** Whether the author's side is shown too. A note doesn't hold anything up, so it needs no answer. */
 const answered = ({ level, authorsReason }: Finding) => level === "must fix" && authorsReason !== undefined;
-
-/** An agent's words, cut to this many characters. */
-function words(text: string, most: number): string {
-  const characters = Array.from(text);
-  return code(characters.length > most ? `${characters.slice(0, most).join("")}…` : text);
-}
 
 /** A finding as a line of a list. Each text is cut, so that one huge finding can't crowd out the others. */
 function shown(finding: Finding): string {

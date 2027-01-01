@@ -14,7 +14,16 @@ export function code(text: string): string {
   return fence === "`" ? `${fence}${line}${fence}` : `${fence} ${line} ${fence}`;
 }
 
-/** The same for text of many lines. */
+/** An agent's words as a code span, cut to this many characters. */
+export function words(text: string, most: number): string {
+  const characters = Array.from(text);
+  return code(characters.length > most ? `${characters.slice(0, most).join("")}…` : text);
+}
+
+/** The text without its code spans: what is left is what GitHub acts on. Spans end on the line they start on, as those of `code` do. */
+export const withoutCode = (text: string) => text.replace(/(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)/g, "");
+
+/** The same as `code` for text of many lines. */
 export function codeBlock(text: string): string {
   const fence = fenceFor(text, 3);
   return `${fence}\n${text}\n${fence}`;

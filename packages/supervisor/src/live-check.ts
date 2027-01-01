@@ -290,7 +290,7 @@ async function cleanUp({ sbx, checkout, home, findTicket }: CleanUpInput): Promi
   });
   if (ticket) await cleanUpTicket(ticket);
   // The logs stay, to look into what failed.
-  for (const directory of ["clones", "failures"]) rmSync(join(home, directory), { recursive: true, force: true });
+  for (const directory of ["clones", "failures", "notes"]) rmSync(join(home, directory), { recursive: true, force: true });
   if (problems.length > 0) throw new Error(problems.join("; "));
   return "";
 }

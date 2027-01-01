@@ -16,6 +16,8 @@ interface Input extends AttemptInput {
   /** Keeps the work as it is now, for a later run. */
   save: () => void;
   spec: Spec | undefined;
+  /** For the reviews only, like the spec: the fix round doesn't see them. */
+  knownNotes: string[];
   parts: Parts;
   /** Told where the work is, each time that changes. */
   onProgress: (report: string) => void;
@@ -35,7 +37,7 @@ interface Reviewed {
  * have ended already, in an earlier run, aren't repeated.
  */
 export async function reviewAndFix(input: Input): Promise<Reviewed | Outcome> {
-  const { work, save, ticket, spec, clone, config, sbx, log, parts, onProgress } = input;
+  const { work, save, ticket, spec, knownNotes, clone, config, sbx, log, parts, onProgress } = input;
   const { attempt } = work;
   const { base, branch } = attempt;
   let { verdict } = attempt;
@@ -60,7 +62,7 @@ export async function reviewAndFix(input: Input): Promise<Reviewed | Outcome> {
   });
   const review = async (done: ReviewResults, unresolved: Unresolved[]): Promise<ReviewsResult> => {
     const reviews = await runReviews({
-      ...{ ticket, spec, clone, base, tip: verdict.tip, unresolved, done, onDone: save },
+      ...{ ticket, spec, clone, base, tip: verdict.tip, unresolved, knownNotes, done, onDone: save },
       ...{ model: config.reviewModel, longestQuotaWaitHours: config.longestQuotaWaitHours, sbx, log, parts },
     });
     reviews.keptSandboxes.forEach(couldNotDelete);

@@ -13,6 +13,7 @@ import { giveUp } from "./give-up.ts";
 import { replaceReadyLabel } from "./hand-over.ts";
 import { autopilotHome } from "./home.ts";
 import { interruptedText, listenForInterruption } from "./interruption.ts";
+import { KeptNotes } from "./kept-notes.ts";
 import { acquireLock } from "./lock.ts";
 import { exitCodes, type Outcome } from "./outcome.ts";
 import { findOrigin, updateOwnClone } from "./own-clone.ts";
@@ -21,6 +22,7 @@ import { killAll } from "./process.ts";
 import { openPullRequest } from "./pull-request.ts";
 import { postQuestion } from "./question.ts";
 import { pauseBeforeAttempt, waitForReset } from "./quota.ts";
+import { readKnownNotes, recordNotes } from "./review-notes.ts";
 import type { Parts } from "./runner.ts";
 import { Sbx } from "./sbx.ts";
 import { findSetupProblem } from "./setup.ts";
@@ -93,6 +95,8 @@ async function perform({ number, checkout, overrides, home, log, sbx, parts, fin
 
     const origin = await findOrigin(checkout);
     const tracker = await githubTracker(origin, log);
+    const keptNotes = new KeptNotes(join(home, "notes", tracker.repo));
+    await recordNotes({ tracker, keptNotes, log, interrupted: sbx.interrupted });
     // The repo's name on GitHub, because its URL can be written in several ways.
     const fileIn = (directory: string) => join(home, directory, tracker.repo, `ticket-${String(number)}.json`);
     const passedWork = new PassedWorkFile(fileIn("passed"));
@@ -115,7 +119,7 @@ async function perform({ number, checkout, overrides, home, log, sbx, parts, fin
       log.record("clone.updated", { clone, base });
       const configAt = async (commit: string) => parseConfig(await git(clone, "show", `${commit}:${configFileName}`), overrides);
       const finish = async (work: PassedWork, config: Config) =>
-        finishPassed({ work, file: passedWork, tracker, ticket, spec, title, clone, config, sbx, log, parts, finished });
+        finishPassed({ work, file: passedWork, keptNotes, tracker, ticket, spec, title, clone, config, sbx, log, parts, finished });
 
       // Before anything that holds up or counts attempts: this work needs no new one.
       const earlier = passedWork.read();
@@ -197,6 +201,7 @@ interface PassedInput {
   work: PassedWork;
   /** Where the work is kept until its pull request is open. */
   file: PassedWorkFile;
+  keptNotes: KeptNotes;
   tracker: Tracker;
   ticket: Ticket;
   spec: Spec | undefined;
@@ -210,7 +215,7 @@ interface PassedInput {
 }
 
 /** Does what is still to be done with passed work: reviews, a fix round, and the pull request. */
-async function finishPassed({ work, file, tracker, title, finished, ...input }: PassedInput): Promise<Outcome> {
+async function finishPassed({ work, file, keptNotes, tracker, title, finished, ...input }: PassedInput): Promise<Outcome> {
   const { ticket, clone, sbx, log } = input;
   const onProgress = (report: string) => {
     finished.splice(0, Infinity, `Verdict: pass. The reviews haven't finished.\n${report}`);
@@ -218,7 +223,8 @@ async function finishPassed({ work, file, tracker, title, finished, ...input }: 
   const save = () => {
     file.save(work);
   };
-  const reviewed = await reviewAndFix({ ...input, work, save, onProgress });
+  const knownNotes = await readKnownNotes(tracker, log);
+  const reviewed = await reviewAndFix({ ...input, knownNotes, work, save, onProgress });
   if (reviewed.kind !== "reviewed") return reviewed;
   const { attempt, reviews } = reviewed;
   if (sbx.interrupted.aborted) {
@@ -226,7 +232,7 @@ async function finishPassed({ work, file, tracker, title, finished, ...input }: 
     return { kind: "stopped early", message: `${message}\n${attempt.report}` };
   }
   finished.splice(0, Infinity, `Verdict: pass. Look on GitHub: a pull request may have been opened.\n${attempt.report}`);
-  const outcome = await openPullRequest({ tracker, ticket: { number: ticket.number, title }, clone, attempt, reviews, log });
+  const outcome = await openPullRequest({ tracker, ticket: { number: ticket.number, title }, clone, attempt, reviews, keptNotes, log });
   if (outcome.kind === "pull request") file.delete();
   return outcome;
 }

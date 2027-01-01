@@ -220,15 +220,28 @@ export function targetRepo(
     },
     /** Ticket #3 as it is on GitHub. */
     ticket,
+    /** The tickets with the title "Review notes", whoever opened them, oldest first. */
+    notesTickets: () =>
+      Object.entries(gitHub().issues).flatMap(([number, issue]) =>
+        issue.title === "Review notes" ? [{ number: Number(number), ...issue }] : [],
+      ),
+    /** What people do to another ticket than #3. */
+    changeIssue(number: number, changes: Partial<Issue>) {
+      const { issues } = gitHub();
+      const issue = issues[number];
+      if (!issue) throw new Error(`GitHub has no ticket #${String(number)}.`);
+      changeGitHub({ issues: { ...issues, [number]: { ...issue, ...changes } } });
+    },
     /** What people do to ticket #3. */
     changeTicket(changes: Partial<Issue>) {
-      changeGitHub({ issues: { 3: { ...ticket(), ...changes } } });
+      changeGitHub({ issues: { ...gitHub().issues, 3: { ...ticket(), ...changes } } });
     },
     /** A collaborator applies `ready-for-agent` again, after these comments. */
     relabel(...comments: Issue["comments"]) {
       const { labels, labeled, comments: earlier } = ticket();
       changeGitHub({
         issues: {
+          ...gitHub().issues,
           3: {
             ...ticket(),
             comments: [...earlier, ...comments],
