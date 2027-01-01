@@ -9,7 +9,7 @@ let copy: string;
 
 // The only test files the copy gets. Its gate needs some tests, to show that it passes
 // when they pass, and it runs once for every case here, so only quick ones are named.
-// The others stay out because they are slow: most start whole runs of Autopilot. This
+// The others stay out because they are slow: most do whole runs of Autopilot. This
 // test stays out too, or the gate would run itself for ever. A new test file stays out
 // unless it is named here. The repo's own gate still runs every test file.
 const quickTests = new Set(
