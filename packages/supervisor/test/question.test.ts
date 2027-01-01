@@ -9,13 +9,13 @@ type Options = Parameters<typeof targetRepo>[0];
 const asks = (question: string) => ({ result: { status: "question", question } });
 
 /** A ticket whose agent does some work and then asks a question. */
-function asked(question = "Which colour?", options: Options = {}) {
+async function asked(question = "Which colour?", options: Options = {}) {
   const repo = targetRepo({ ...options, scenario: { agent: asks(question) } });
-  return { repo, ...repo.run() };
+  return { repo, ...await repo.run() };
 }
 
-test("posts the question on the ticket once and hands the ticket to a human", () => {
-  const { repo, exitCode, stdout } = asked("Which colour?\nRed or blue?");
+test("posts the question on the ticket once and hands the ticket to a human", async () => {
+  const { repo, exitCode, stdout } = await asked("Which colour?\nRed or blue?");
 
   expect(exitCode, stdout).toBe(10);
   expect(stdout).toContain("Question: Which colour?");
@@ -27,8 +27,8 @@ test("posts the question on the ticket once and hands the ticket to a human", ()
   expect(Object.keys(repo.remoteBranches())).toEqual(["main"]);
 });
 
-test("gives the next attempt the question, collaborators' answers and the earlier work", () => {
-  const { repo } = asked();
+test("gives the next attempt the question, collaborators' answers and the earlier work", async () => {
+  const { repo } = await asked();
   repo.relabel({ author: outsider, body: "Paint it plaid." }, { author: collaborator, body: "Blue, please." });
   writeFileSync(join(repo.checkout, "later.txt"), "");
   git(repo.checkout, "add", "later.txt");
@@ -38,7 +38,7 @@ test("gives the next attempt the question, collaborators' answers and the earlie
   const reference = "earlier/autopilot/ticket-3-attempt-1";
   repo.scenario({ agent: { work: `git log --format=%s ${reference} > seen.txt; git ls-files > files.txt` } });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(0);
   // The attempt's two steps, after those of the run that asked. Three reviews follow.
@@ -57,55 +57,55 @@ test("gives the next attempt the question, collaborators' answers and the earlie
   expect(git(repo.ownClone(), "show", `${branch}:files.txt`)).not.toContain("work.txt");
 });
 
-test("mentions no earlier work when there is none", () => {
+test("mentions no earlier work when there is none", async () => {
   const repo = targetRepo({ scenario: { agent: { ...asks("Which?"), idle: true } } });
-  repo.run();
+  await repo.run();
   repo.relabel();
   repo.scenario({});
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(0);
   for (const { prompt } of repo.agentCalls()) expect(prompt).not.toContain("earlier/");
 });
 
-test("takes the ticket back from the human before it opens a pull request", () => {
-  const { repo } = asked();
+test("takes the ticket back from the human before it opens a pull request", async () => {
+  const { repo } = await asked();
   // The human adds the one label and leaves the other.
   repo.relabel();
   repo.scenario({});
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(0);
   expect(repo.pullRequests()).toHaveLength(1);
   expect(repo.ticket().labels).toEqual(["ready-for-agent"]);
 });
 
-test("opens no pull request while the ticket can't be taken back", () => {
-  const { repo } = asked();
+test("opens no pull request while the ticket can't be taken back", async () => {
+  const { repo } = await asked();
   repo.relabel();
   repo.scenario({});
   repo.lockLabels();
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(12);
   expect(repo.pullRequests()).toEqual([]);
   expect(Object.keys(repo.remoteBranches())).toEqual(["main"]);
 });
 
-test("refuses the ticket until it is labelled again", () => {
-  const { repo } = asked();
+test("refuses the ticket until it is labelled again", async () => {
+  const { repo } = await asked();
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(12);
   expect(repo.ticket().comments).toHaveLength(1);
 });
 
-test("stops early, prints the question and leaves the ticket ready when it can't be posted", () => {
-  const { repo, exitCode, stdout } = asked("Which colour?", { github: { ...gitHubWith(), trouble: "refused" } });
+test("stops early, prints the question and leaves the ticket ready when it can't be posted", async () => {
+  const { repo, exitCode, stdout } = await asked("Which colour?", { github: { ...gitHubWith(), trouble: "refused" } });
 
   expect(exitCode, stdout).toBe(12);
   expect(stdout).toContain("Which colour?");
@@ -113,8 +113,8 @@ test("stops early, prints the question and leaves the ticket ready when it can't
   expect(repo.ticket().labels).toEqual(["ready-for-agent"]);
 });
 
-test.each(["answer lost", "log broken"] as const)("reports a question that was posted despite trouble: %s", (trouble) => {
-  const { repo, exitCode, stdout } = asked("Which colour?", { github: { ...gitHubWith(), trouble } });
+test.each(["answer lost", "log broken"] as const)("reports a question that was posted despite trouble: %s", async (trouble) => {
+  const { repo, exitCode, stdout } = await asked("Which colour?", { github: { ...gitHubWith(), trouble } });
 
   expect(exitCode, stdout).toBe(10);
   expect(repo.ticket().comments).toHaveLength(1);
@@ -125,8 +125,8 @@ test.each([
   ["neither label", ["POST", "DELETE"], ["ready-for-agent"]],
   ["the new label", ["POST"], []],
   ["the old label", ["DELETE"], ["ready-for-agent", "blocked-needs-human"]],
-] as const)("says what to do by hand when the question is posted but %s can't be changed", (_case, locked, labels) => {
-  const { repo, exitCode, stdout } = asked("Which colour?", { github: { ...gitHubWith(), labelsLocked: [...locked] } });
+] as const)("says what to do by hand when the question is posted but %s can't be changed", async (_case, locked, labels) => {
+  const { repo, exitCode, stdout } = await asked("Which colour?", { github: { ...gitHubWith(), labelsLocked: [...locked] } });
 
   expect(exitCode, stdout).toBe(10);
   expect(stdout).toContain("Replace ready-for-agent with blocked-needs-human by hand");
@@ -134,7 +134,7 @@ test.each([
   expect(repo.ticket().labels).toEqual(labels);
 });
 
-test("doesn't block a ticket that got a pull request during the attempt", () => {
+test("doesn't block a ticket that got a pull request during the attempt", async () => {
   const openedMeanwhile = {
     open: true,
     head: "autopilot/ticket-3-attempt-7",
@@ -144,42 +144,42 @@ test("doesn't block a ticket that got a pull request during the attempt", () => 
     title: "Make a thing",
     body: "",
   };
-  const { repo, exitCode, stdout } = asked("Which colour?", { github: { ...gitHubWith(), openedMeanwhile } });
+  const { repo, exitCode, stdout } = await asked("Which colour?", { github: { ...gitHubWith(), openedMeanwhile } });
 
   expect(exitCode, stdout).toBe(12);
   expect(stdout).toContain("https://github.com/owner/repo/pull/101");
   expect(repo.ticket()).toMatchObject({ labels: ["ready-for-agent"], comments: [] });
 });
 
-test("notifies nobody whom the agent's question names", () => {
-  const { repo } = asked("Should @someone, _@other_ or `@types/node` decide? A stray `\n\n@third and another `");
+test("notifies nobody whom the agent's question names", async () => {
+  const { repo } = await asked("Should @someone, _@other_ or `@types/node` decide? A stray `\n\n@third and another `");
 
   const body = repo.ticket().comments[0]?.body ?? "";
   expect(body).not.toMatch(/@(someone|other|third)/);
   expect(body).toContain("`@types/node` decide?");
 });
 
-test("still prints the question when the commits can't be fetched", () => {
-  const { repo, exitCode, stdout } = asked("Which colour?", {});
+test("still prints the question when the commits can't be fetched", async () => {
+  const { repo, exitCode, stdout } = await asked("Which colour?", {});
   expect(exitCode, stdout).toBe(10);
   repo.relabel();
   repo.scenario({ agent: asks("Which size?"), breakRemote: true });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(12);
   expect(run.stdout).toContain("Which size?");
   expect(repo.sandboxes()).toHaveLength(1);
 });
 
-test("offers earlier work that is only on GitHub", () => {
+test("offers earlier work that is only on GitHub", async () => {
   const repo = targetRepo();
   git(repo.checkout, "checkout", "--quiet", "-b", "autopilot/ticket-3-attempt-4");
   git(repo.checkout, "commit", "--quiet", "--allow-empty", "--message", "from another computer");
   git(repo.checkout, "push", "--quiet", "origin", "autopilot/ticket-3-attempt-4");
   repo.scenario({ agent: { work: "git log -1 --format=%s earlier/autopilot/ticket-3-attempt-4 > seen.txt" } });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(0);
   expect(git(repo.ownClone(), "show", "autopilot/ticket-3-attempt-5:seen.txt")).toBe("from another computer");

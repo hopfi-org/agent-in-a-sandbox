@@ -3,6 +3,16 @@ import { claudeRunner } from "./claude.ts";
 import { systemClock } from "./clock.ts";
 import { main } from "./command.ts";
 import { macNotifier } from "./notifier.ts";
+import { systemPrograms } from "./process.ts";
+import { startAutopilot } from "./start-autopilot.ts";
 
-// The only place that decides which agent program, clock and notifications a run uses.
-process.exitCode = await main(process.argv.slice(2), { ...claudeRunner(), clock: systemClock, notifier: macNotifier });
+const programs = systemPrograms();
+
+// The only place that decides which agent program, clock, notifications and external programs a run uses.
+process.exitCode = await main(process.argv.slice(2), {
+  ...claudeRunner(),
+  clock: systemClock,
+  notifier: macNotifier(programs),
+  programs,
+  startAutopilot,
+});

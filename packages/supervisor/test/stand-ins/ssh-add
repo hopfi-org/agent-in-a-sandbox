@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stands in for `ssh-add` in a sandbox that has no SSH agent.
+echo "Could not open a connection to your authentication agent." >&2
+exit 2

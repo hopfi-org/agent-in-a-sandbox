@@ -13,7 +13,7 @@ function received(repo: Repo) {
 
 const sandboxCreated = (repo: Repo) => repo.sbxCalls().some(([command]) => command === "create");
 
-test("passes the body, collaborators' comments and allowed protected paths to the attempt", () => {
+test("passes the body, collaborators' comments and allowed protected paths to the attempt", async () => {
   const body = ticketBody.replace(
     "## Allowed protected paths\n\nNone",
     "## Allowed protected paths\n\n- `scripts/gate.sh`: replaces what `ci.sh` did\n- `sandbox/`, `.github/`: both need it",
@@ -29,7 +29,7 @@ test("passes the body, collaborators' comments and allowed protected paths to th
     }),
   });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(0);
   expect(received(repo)).toEqual({
@@ -44,7 +44,7 @@ test("passes the body, collaborators' comments and allowed protected paths to th
   });
 });
 
-test("leaves out everyone else's comments and records that it did", () => {
+test("leaves out everyone else's comments and records that it did", async () => {
   const repo = targetRepo({
     github: gitHubWith({
       comments: [
@@ -58,7 +58,7 @@ test("leaves out everyone else's comments and records that it did", () => {
     }),
   });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(0);
   expect(received(repo)).toMatchObject({ comments: [{ author: "collaborator", body: "Trusted." }] });
@@ -75,32 +75,32 @@ test.each([
   ["a comment that doesn't show", "None\n\n<!--\n- `.github/`\n-->"],
   ["an indented code block", "None\n\n    - `.github/`"],
   ["the reason after a path", "- the gate, unlike `.github/`: stays"],
-])("allows no path that is only in %s", (_case, section) => {
+])("allows no path that is only in %s", async (_case, section) => {
   const body = ticketBody.replace("## Allowed protected paths\n\nNone", `## Allowed protected paths\n\n${section}`);
   const repo = targetRepo({ github: gitHubWith({ body }) });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(0);
   expect(received(repo)).toMatchObject({ allowedProtectedPaths: [] });
 });
 
-test("reads every path of a list item", () => {
+test("reads every path of a list item", async () => {
   const body = ticketBody.replace(
     "## Allowed protected paths\n\nNone",
     "## Allowed protected paths\n\n- `a`, `b`, and `c`: all <!-- really --> three\n* `<!--`: a path, not a comment\n- `d` and `e`",
   );
   const repo = targetRepo({ github: gitHubWith({ body }) });
 
-  repo.run();
+  await repo.run();
 
   expect(received(repo)).toMatchObject({ allowedProtectedPaths: ["a", "b", "c", "<!--", "d", "e"] });
 });
 
-test("asks the host that the repo is on", () => {
+test("asks the host that the repo is on", async () => {
   const repo = targetRepo({ github: { ...gitHubWith(), host: "github.example" } });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(0);
 });
@@ -131,10 +131,10 @@ test.each<[string, Partial<Issue>, string]>([
     { body: ticketBody.replace("## Test seams", "```\n## Test seams\n```") },
     'the heading "Test seams"',
   ],
-])("refuses a ticket that %s", (_case, changes, reason) => {
+])("refuses a ticket that %s", async (_case, changes, reason) => {
   const repo = targetRepo({ github: gitHubWith(changes) });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(12);
   expect(run.stdout).toContain("Stopped early: Ticket #3 was refused");
@@ -144,26 +144,26 @@ test.each<[string, Partial<Issue>, string]>([
   expect(repo.ghCalls().every(([command, second]) => command === "api" || second === "view")).toBe(true);
 });
 
-test("accepts a label applied last by a collaborator, after an outsider's", () => {
+test("accepts a label applied last by a collaborator, after an outsider's", async () => {
   const repo = targetRepo({ github: gitHubWith({ labeled: [label(outsider), label(collaborator)] }) });
 
-  expect(repo.run().exitCode).toBe(0);
+  expect((await repo.run()).exitCode).toBe(0);
 });
 
-test("names every unmet condition at once", () => {
+test("names every unmet condition at once", async () => {
   const repo = targetRepo({ github: gitHubWith({ state: "CLOSED", labels: [] }) });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.stdout).toContain("it is closed");
   expect(run.stdout).toContain("it doesn't have the label");
 });
 
-test("stops early when the ticket's parent can't be read", () => {
+test("stops early when the ticket's parent can't be read", async () => {
   // GitHub has no issue #2 to answer with.
   const repo = targetRepo({ github: gitHubWith({ parent: 2 }) });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(12);
   expect(run.stdout).toContain("Stopped early: GitHub could not be read");
@@ -174,10 +174,10 @@ test.each([
   ["there is no such ticket", { github: gitHubWith() }, ["run", "99"], "There is no ticket #99"],
   ["gh is not installed", { ghInstalled: false }, ["run", "3"], "gh is not installed"],
   ["gh is not signed in", { github: { ...gitHubWith(), signedIn: false } }, ["run", "3"], "gh auth login"],
-])("stops early when %s", (_case, options, args, reason) => {
+])("stops early when %s", async (_case, options, args, reason) => {
   const repo = targetRepo(options);
 
-  const run = repo.run(args);
+  const run = await repo.run(args);
 
   expect(run.exitCode, run.stdout).toBe(12);
   expect(run.stdout).toContain(reason);

@@ -32,9 +32,9 @@ function repoWith(fix: Fixer, { agent, scenario, ...options }: Omit<Options, "sc
 }
 
 /** Runs a ticket whose fix round goes like this, and expects a pull request. */
-function fixed(...given: Parameters<typeof repoWith>) {
+async function fixed(...given: Parameters<typeof repoWith>) {
   const repo = repoWith(...given);
-  const { exitCode, stdout } = repo.run();
+  const { exitCode, stdout } = await repo.run();
   expect(exitCode, stdout).toBe(0);
   const [pull] = repo.pullRequests();
   const body = pull?.body ?? "";
@@ -51,8 +51,8 @@ const hasBranch = (repo: Repo, name: string) => git(repo.ownClone(), "branch", "
 
 const firstReviews = ["review-standards", "review-spec", "review-checks"];
 
-test("opens a ready pull request that contains a fix which passed the gate and the second reviews", () => {
-  const { repo, pull, body, section, stdout } = fixed({});
+test("opens a ready pull request that contains a fix which passed the gate and the second reviews", async () => {
+  const { repo, pull, body, section, stdout } = await fixed({});
 
   expect(pull).toMatchObject({ draft: false, head: branch });
   expect(section).toBe("The three reviews found nothing.");
@@ -70,8 +70,8 @@ test("opens a ready pull request that contains a fix which passed the gate and t
   expect(repo.sandboxes()).toEqual([]);
 });
 
-test("gives the fix round, its verdict and the second reviews a new sandbox each, one after the other", () => {
-  const { repo } = fixed({});
+test("gives the fix round, its verdict and the second reviews a new sandbox each, one after the other", async () => {
+  const { repo } = await fixed({});
 
   expect(purposes(repo)).toEqual(["1", "verdict", ...firstReviews, "fix", "verdict", ...firstReviews]);
   expect(new Set(created(repo)).size).toBe(10);
@@ -81,8 +81,8 @@ test("gives the fix round, its verdict and the second reviews a new sandbox each
   expect(lifecycle).toEqual(created(repo).flatMap((name) => [`create ${name}`, `rm ${name}`]));
 });
 
-test("starts the fix round from the commits that passed, with the ticket and all that must be fixed, but not the notes", () => {
-  const { repo } = fixed(
+test("starts the fix round from the commits that passed, with the ticket and all that must be fixed, but not the notes", async () => {
+  const { repo } = await fixed(
     { work: "git log --format=%s > seen.txt" },
     {
       config: { implementationModel: "the-writer", reviewModel: "the-reader", allowedHosts: ["registry.npmjs.org:443"], timeLimitMinutes: 7 },
@@ -110,8 +110,8 @@ test("starts the fix round from the commits that passed, with the ticket and all
 test.each([
   ["notes", [{ findings: [note] }]],
   ["a missing review", { crash: true }],
-])("starts no fix round for %s alone", (_case, Spec) => {
-  const { repo } = fixed({}, { agent: { reviews: { Spec } } });
+])("starts no fix round for %s alone", async (_case, Spec) => {
+  const { repo } = await fixed({}, { agent: { reviews: { Spec } } });
 
   expect(fixes(repo)).toEqual([]);
 });
@@ -119,7 +119,7 @@ test.each([
 const mustFixItem = "Must fix:\n\n- Spec, at `work.txt:1`: `It is wrong.` Because of: `The thing works.`";
 
 /** The pull request is as if there had been no fix round, but says that a fix was dropped and why. */
-function expectDropped({ repo, pull, stdout, section }: ReturnType<typeof fixed>, reason: string) {
+function expectDropped({ repo, pull, stdout, section }: Awaited<ReturnType<typeof fixed>>, reason: string) {
   expect(pull).toMatchObject({ draft: true, head: branch });
   const { main = "", ...others } = repo.remoteBranches();
   expect(main).not.toBe("");
@@ -136,8 +136,8 @@ function expectDropped({ repo, pull, stdout, section }: ReturnType<typeof fixed>
   expect(repo.failures()).toEqual([]);
 }
 
-test("drops a fix that breaks the gate", () => {
-  const result = fixed({ work: "echo broken > fix.txt" });
+test("drops a fix that breaks the gate", async () => {
+  const result = await fixed({ work: "echo broken > fix.txt" });
 
   expectDropped(result, "The gate failed with exit code 1.");
   expect(events(result.repo, "verdict")).toMatchObject([{ passed: true }, { passed: false }]);
@@ -150,16 +150,16 @@ test.each([
   ["changes", "echo x > ci/build.yml"],
   ["deletes", "git rm -q ci/build.yml"],
   ["renames", "git mv ci/build.yml build.yml"],
-])("drops a fix that %s a protected path", (_case, work) => {
-  const result = fixed({ work }, { config: { protectedPaths: ["ci/"] }, files: { "ci/build.yml": "old" } });
+])("drops a fix that %s a protected path", async (_case, work) => {
+  const result = await fixed({ work }, { config: { protectedPaths: ["ci/"] }, files: { "ci/build.yml": "old" } });
 
   expectDropped(result, "protected paths that the ticket doesn't allow: ci/build.yml.");
   expect(events(result.repo, "gate.finished")).toHaveLength(1);
 });
 
-test("takes a fix that changes a protected path which the ticket allows", () => {
+test("takes a fix that changes a protected path which the ticket allows", async () => {
   const body = ticketBody.replace("## Allowed protected paths\n\nNone", "## Allowed protected paths\n\n- `ci/`: needed");
-  const { pull } = fixed(
+  const { pull } = await fixed(
     { work: "echo x > ci/build.yml" },
     { config: { protectedPaths: ["ci/"] }, files: { "ci/build.yml": "old" }, github: gitHubWith({ body }) },
   );
@@ -168,8 +168,8 @@ test("takes a fix that changes a protected path which the ticket allows", () => 
   expect(pull?.body).toContain("- `ci/build.yml` (changed)");
 });
 
-test("judges a fix by the gate from main", () => {
-  const result = fixed({ work: "echo '#!/bin/sh' > gate.sh; echo broken > fix.txt" });
+test("judges a fix by the gate from main", async () => {
+  const result = await fixed({ work: "echo '#!/bin/sh' > gate.sh; echo broken > fix.txt" });
 
   expectDropped(result, "The gate failed with exit code 1.");
 });
@@ -178,8 +178,8 @@ test.each<[string, Fixer, string]>([
   ["breaks off", { crash: true }, "stand-in: the fixer crashed"],
   ["returns no result", { result: null }, "invalid result: nothing"],
   ["returns no list", { result: { answers: "all" } }, "invalid result"],
-])("drops the fix of an agent that %s, but keeps its commits on the host", (_case, fix, reason) => {
-  const result = fixed(fix);
+])("drops the fix of an agent that %s, but keeps its commits on the host", async (_case, fix, reason) => {
+  const result = await fixed(fix);
 
   expectDropped(result, reason);
   expect(subjects(result.repo, fixBranch)).toEqual(["Fix the findings", "Do the ticket"]);
@@ -187,9 +187,9 @@ test.each<[string, Fixer, string]>([
   expect(result.repo.sandboxes()).toEqual([]);
 });
 
-test("drops a fix that takes too long", () => {
+test("drops a fix that takes too long", async () => {
   // Long enough for the attempt itself, also on a slow computer.
-  const result = fixed({ hang: true }, { config: { timeLimitMinutes: 0.25 } });
+  const result = await fixed({ hang: true }, { config: { timeLimitMinutes: 0.25 } });
 
   expectDropped(result, "time limit of 0.25 minutes");
   expect(subjects(result.repo, fixBranch)).toEqual(["Fix the findings", "Do the ticket"]);
@@ -198,8 +198,8 @@ test("drops a fix that takes too long", () => {
 test.each([
   ["can't be fetched", "echo x > fix.txt && git branch -m elsewhere", "git fetch"],
   ["is partly somewhere else", "echo x > a && git add a && git stash -q && echo x > fix.txt", "commits that aren't on"],
-])("drops a fix that %s, and keeps its sandbox", (_case, work, reason) => {
-  const result = fixed({ work });
+])("drops a fix that %s, and keeps its sandbox", async (_case, work, reason) => {
+  const result = await fixed({ work });
 
   expectDropped(result, reason);
   const [kept = "", ...others] = result.repo.sandboxes();
@@ -208,8 +208,8 @@ test.each([
   expect(result.stdout).toContain(`sandbox ${kept} is kept`);
 });
 
-test("drops a fix on which no verdict can be reached", () => {
-  const result = fixed({}, { scenario: { loseVerdict: 2 } });
+test("drops a fix on which no verdict can be reached", async () => {
+  const result = await fixed({}, { scenario: { loseVerdict: 2 } });
 
   expectDropped(result, "The verdict's sandbox was lost");
   expect(subjects(result.repo, fixBranch)).toEqual(["Fix the findings", "Do the ticket"]);
@@ -217,9 +217,9 @@ test("drops a fix on which no verdict can be reached", () => {
 
 const disputed = { finding: 1, fixed: false, reason: "The ticket asks for exactly this." };
 
-test("shows both sides of a finding that the agent disagrees with and that is reported again", () => {
+test("shows both sides of a finding that the agent disagrees with and that is reported again", async () => {
   const again = { ...mustFix, explanation: "It is still wrong.", repeats: 1 };
-  const { repo, pull, section } = fixed({ idle: true, answers: [disputed] }, { agent: { reviews: { Spec: [...found, { findings: [again] }] } } });
+  const { repo, pull, section } = await fixed({ idle: true, answers: [disputed] }, { agent: { reviews: { Spec: [...found, { findings: [again] }] } } });
 
   expect(pull?.draft).toBe(true);
   expect(section).toBe(
@@ -236,15 +236,15 @@ test("shows both sides of a finding that the agent disagrees with and that is re
   }
 });
 
-test("opens a ready pull request when a finding the agent disagrees with isn't reported again", () => {
-  const { repo, pull, section } = fixed({ answers: [disputed] });
+test("opens a ready pull request when a finding the agent disagrees with isn't reported again", async () => {
+  const { repo, pull, section } = await fixed({ answers: [disputed] });
 
   expect(pull?.draft).toBe(false);
   expect(section).toBe("The three reviews found nothing.");
   expect(subjects(repo, branch)).toEqual(["Fix the findings", "Do the ticket"]);
 });
 
-test("tells the second reviewers only of findings that aren't fixed and have a reason, by their numbers", () => {
+test("tells the second reviewers only of findings that aren't fixed and have a reason, by their numbers", async () => {
   const third = { ...mustFix, explanation: "It is slow." };
   const answers = [
     { finding: 1, fixed: true, reason: "Done anyway." },
@@ -253,7 +253,7 @@ test("tells the second reviewers only of findings that aren't fixed and have a r
     "nonsense",
     { finding: 9, fixed: false, reason: "There is no such finding." },
   ];
-  const { repo } = fixed({ answers }, { agent: { reviews: { Spec: [{ findings: [mustFix, another, third] }] } } });
+  const { repo } = await fixed({ answers }, { agent: { reviews: { Spec: [{ findings: [mustFix, another, third] }] } } });
 
   const [, , , ...second] = reviews(repo);
   expect(second).toHaveLength(3);
@@ -264,15 +264,15 @@ test("tells the second reviewers only of findings that aren't fixed and have a r
   }
 });
 
-test.each([2, "1", null, 1.5])("shows a finding that repeats %j, which isn't one, without a reason", (repeats) => {
-  const { section, repo } = fixed({ answers: [disputed] }, { agent: { reviews: { Spec: [...found, { findings: [{ ...mustFix, repeats }] }] } } });
+test.each([2, "1", null, 1.5])("shows a finding that repeats %j, which isn't one, without a reason", async (repeats) => {
+  const { section, repo } = await fixed({ answers: [disputed] }, { agent: { reviews: { Spec: [...found, { findings: [{ ...mustFix, repeats }] }] } } });
 
   expect(section).toBe(`Draft: 1 finding must be fixed.\n\nIn the reviewers' words, not checked.\n\n${mustFixItem}`);
   expect(reviews(repo)).toHaveLength(6);
 });
 
-test("reviews again without a second gate run when the fix round commits nothing", () => {
-  const { repo, pull } = fixed({ idle: true, answers: [disputed] });
+test("reviews again without a second gate run when the fix round commits nothing", async () => {
+  const { repo, pull } = await fixed({ idle: true, answers: [disputed] });
 
   expect(pull?.draft).toBe(false);
   expect(events(repo, "gate.finished")).toHaveLength(1);
@@ -281,8 +281,8 @@ test("reviews again without a second gate run when the fix round commits nothing
   expect(hasBranch(repo, fixBranch)).toBe(false);
 });
 
-test("starts no second fix round, and shows only what the second reviews found", () => {
-  const { repo, pull, section } = fixed({}, { agent: { reviews: { Spec: found, Checks: [{}, { findings: [another] }] } } });
+test("starts no second fix round, and shows only what the second reviews found", async () => {
+  const { repo, pull, section } = await fixed({}, { agent: { reviews: { Spec: found, Checks: [{}, { findings: [another] }] } } });
 
   expect(fixes(repo)).toHaveLength(1);
   expect(reviews(repo)).toHaveLength(6);
@@ -311,18 +311,18 @@ const interruptedReason = "The run was interrupted.";
 const unfinishedFix = "the fix round didn't finish";
 const unfinishedReviews = "wasn't reviewed in full";
 
-test("stops early when the quota runs out in the fix round", () => {
+test("stops early when the quota runs out in the fix round", async () => {
   const repo = repoWith({ quota: true });
 
-  expectStoppedEarly(repo, repo.run(), quotaReason, unfinishedFix);
+  expectStoppedEarly(repo, await repo.run(), quotaReason, unfinishedFix);
   expect(subjects(repo, branch)).toEqual(["Do the ticket"]);
   expect(subjects(repo, fixBranch)).toEqual(["Fix the findings", "Do the ticket"]);
 });
 
-test("stops early when the quota runs out in the second reviews, with the fix on the attempt's branch", () => {
+test("stops early when the quota runs out in the second reviews, with the fix on the attempt's branch", async () => {
   const repo = repoWith({}, { agent: { reviews: { Spec: [...found, { quota: true }] } } });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expectStoppedEarly(repo, run, quotaReason, unfinishedReviews);
   expect(run.stdout).not.toContain(fixBranch);
@@ -364,12 +364,12 @@ test("stops early when interrupted in the second reviews", async () => {
 test.each<[string, Fixer]>([
   ["used", {}],
   ["dropped", { work: "echo broken > fix.txt" }],
-])("counts as many failed attempts after a fix that is %s as before", (_case, fix) => {
+])("counts as many failed attempts after a fix that is %s as before", async (_case, fix) => {
   const repo = repoWith(fix, {
     scenario: { agents: [{ work: "echo broken > feature.txt" }, { reviews: { Spec: found }, fix }] },
   });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(0);
   expect(fixes(repo)).toHaveLength(1);
@@ -377,14 +377,14 @@ test.each<[string, Fixer]>([
   expect(repo.failures()).toMatchObject([{ branch }]);
 });
 
-test("gives a later attempt the work with the fix", () => {
+test("gives a later attempt the work with the fix", async () => {
   const repo = repoWith({});
-  expect(repo.run().exitCode).toBe(0);
+  expect((await repo.run()).exitCode).toBe(0);
   repo.closePullRequests();
   repo.relabel();
   repo.scenario({ agent: { work: `git show earlier/${branch}:fix.txt > seen.txt` } });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(0);
   expect(git(repo.remote, "show", "autopilot/ticket-3-attempt-2:seen.txt")).toBe("fixed");
@@ -393,9 +393,9 @@ test("gives a later attempt the work with the fix", () => {
 const headings = (body: string) => body.split("\n").filter((line) => line.startsWith("## "));
 const expectedHeadings = ["## Review", "## What was done", "## Look closely at"];
 
-test("keeps the author's reasons from acting on GitHub or changing the description's structure", () => {
+test("keeps the author's reasons from acting on GitHub or changing the description's structure", async () => {
   const reason = "Ask @someone, closes #9\n\n## What was done\r\n```";
-  const { body, section } = fixed(
+  const { body, section } = await fixed(
     { answers: [{ ...disputed, reason }] },
     { agent: { reviews: { Spec: [...found, { findings: [{ ...mustFix, repeats: 1 }] }] } } },
   );
@@ -404,8 +404,8 @@ test("keeps the author's reasons from acting on GitHub or changing the descripti
   expect(headings(body)).toEqual(expectedHeadings);
 });
 
-test("keeps the reason for dropping a fix from acting on GitHub, and short", () => {
-  const { body, section } = fixed({ result: { text: `\`@someone\` closes #9\n\n## What was done ${"long ".repeat(1_000)}` } });
+test("keeps the reason for dropping a fix from acting on GitHub, and short", async () => {
+  const { body, section } = await fixed({ result: { text: `\`@someone\` closes #9\n\n## What was done ${"long ".repeat(1_000)}` } });
 
   expect(section).toMatch(/Reason: `` The agent returned an invalid result: .*`@someone` closes #9.*… ``\n/);
   expect(section.length).toBeLessThan(1_000);

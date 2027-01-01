@@ -1,15 +1,24 @@
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { onTestFinished } from "vitest";
+import { fakeParts } from "./fakes.ts";
+import { InProcess } from "./in-process.ts";
+import { standInPrograms } from "./stand-ins/in-process.ts";
 
-export const cli = join(import.meta.dirname, "../src/cli.ts");
-
-/** Runs the real `autopilot` command and returns what a user would see. */
+/** Runs the `autopilot` command where no other program is installed, and returns what a user would see. */
 export function autopilot(args: string[], cwd: string = emptyDirectory()) {
-  const run = spawnSync(process.execPath, [cli, ...args], { cwd, encoding: "utf8" });
-  return { exitCode: run.status, stdout: run.stdout, stderr: run.stderr };
+  const nothing = { sbx: false, gh: false, osascript: false };
+  const command = new InProcess({
+    args,
+    cwd,
+    parts: (self) => ({
+      ...fakeParts(),
+      programs: standInPrograms(self, {}, nothing),
+      startAutopilot: () => Promise.reject(new Error("No test needs this here.")),
+    }),
+  });
+  return command.ended;
 }
 
 /** A temporary target repo directory, holding the given configuration text if any. */

@@ -5,6 +5,7 @@ import type { Failure } from "./failures.ts";
 import { git } from "./git.ts";
 import { interruptedText } from "./interruption.ts";
 import type { Outcome } from "./outcome.ts";
+import type { Programs } from "./process.ts";
 import type { Parts } from "./runner.ts";
 import { allowHosts, createSandbox, removeSandbox, sandboxName } from "./sandbox.ts";
 import type { Sbx } from "./sbx.ts";
@@ -64,11 +65,11 @@ export interface OutOfQuotaAttempt {
 }
 
 /** The branches of a ticket's attempts, in the clone and on GitHub, by number. */
-async function attemptBranches(clone: string, ticket: number, ...options: string[]) {
+async function attemptBranches(programs: Programs, clone: string, ticket: number, ...options: string[]) {
   const pattern = `${branchPrefix(ticket)}*`;
   const list = async (place: string, depth: number) => {
     const format = `--format=%(refname:lstrip=${String(depth)}) %(objectname)`;
-    const lines = (await git(clone, "for-each-ref", ...options, format, `${place}/${pattern}`)).split("\n");
+    const lines = (await git(programs, clone, "for-each-ref", ...options, format, `${place}/${pattern}`)).split("\n");
     return lines.map((line) => {
       const [branch = "", commit = ""] = line.split(" ");
       return { branch, commit, number: attemptNumber(branch), local: place === "refs/heads" };
@@ -79,16 +80,16 @@ async function attemptBranches(clone: string, ticket: number, ...options: string
   return found.filter(({ number }) => number > 0).sort((one, other) => one.number - other.number);
 }
 
-async function nextBranch(clone: string, ticket: number): Promise<{ number: number; branch: string }> {
-  const number = ((await attemptBranches(clone, ticket)).at(-1)?.number ?? 0) + 1;
+async function nextBranch(programs: Programs, clone: string, ticket: number): Promise<{ number: number; branch: string }> {
+  const number = ((await attemptBranches(programs, clone, ticket)).at(-1)?.number ?? 0) + 1;
   return { number, branch: `${branchPrefix(ticket)}${String(number)}` };
 }
 
 /** The latest attempt so far that left commits which aren't on `main`. */
-async function findEarlierWork(clone: string, ticket: number, base: string) {
-  const earlier = (await attemptBranches(clone, ticket, `--no-merged=${base}`)).at(-1);
+async function findEarlierWork(programs: Programs, clone: string, ticket: number, base: string) {
+  const earlier = (await attemptBranches(programs, clone, ticket, `--no-merged=${base}`)).at(-1);
   // A sandbox's clone is only sure to hold the branches that are the clone's own.
-  if (earlier?.local === false) await git(clone, "branch", "--no-track", earlier.branch, earlier.commit);
+  if (earlier?.local === false) await git(programs, clone, "branch", "--no-track", earlier.branch, earlier.commit);
   return earlier && { commit: earlier.commit, name: `earlier/${earlier.branch}` };
 }
 
@@ -105,9 +106,10 @@ export async function runAttempt({
   lastFailure,
   parts,
 }: AttemptOptions): Promise<PassedAttempt | AskingAttempt | FailedAttempt | OutOfQuotaAttempt | Outcome> {
-  const base = await git(clone, "rev-parse", "HEAD");
-  const { number, branch } = await nextBranch(clone, ticket.number);
-  const earlier = await findEarlierWork(clone, ticket.number, base);
+  const { programs } = parts;
+  const base = await git(programs, clone, "rev-parse", "HEAD");
+  const { number, branch } = await nextBranch(programs, clone, ticket.number);
+  const earlier = await findEarlierWork(programs, clone, ticket.number, base);
   const sandbox = sandboxName(`ticket-${String(ticket.number)}-${String(number)}`);
 
   await createSandbox(sbx, log, { name: sandbox, agent: "claude", clone });
@@ -145,7 +147,7 @@ export async function runAttempt({
     sbx.keptWithWork.add(sandbox);
     log.record("sandbox.kept", { sandbox });
     // Takes the branch name, so that the next attempt doesn't get the same one.
-    await git(clone, "branch", branch, base).catch(() => undefined);
+    await git(programs, clone, "branch", branch, base).catch(() => undefined);
     const kept = ` The sandbox ${sandbox} is kept, so that its work can be rescued.`;
     if (result?.kind === "timed out") {
       return { kind: "failed", failure: outOfTime, report: `${reason}${kept}` };

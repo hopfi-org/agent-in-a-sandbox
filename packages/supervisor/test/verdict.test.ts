@@ -14,7 +14,7 @@ if git grep -q broken -- ':!gate.sh' ':!tool.config'; then echo "a test failed";
 `;
 
 /** Runs a ticket whose agent makes these changes. */
-function attempt(work: string, options: Options = {}) {
+async function attempt(work: string, options: Options = {}) {
   const repo = targetRepo({
     ...options,
     // One attempt is enough to see a verdict.
@@ -22,7 +22,7 @@ function attempt(work: string, options: Options = {}) {
     files: { ...(options.keepGate !== false && { "gate.sh": gate }), ...options.files },
     scenario: { agent: { work } },
   });
-  const run = repo.run();
+  const run = await repo.run();
   return { repo, ...run };
 }
 
@@ -36,8 +36,8 @@ const allowing = (...paths: string[]) =>
     ),
   });
 
-test("passes good work and records the verdict and the gate's output", () => {
-  const { repo, exitCode, stdout } = attempt("echo fine > feature.txt");
+test("passes good work and records the verdict and the gate's output", async () => {
+  const { repo, exitCode, stdout } = await attempt("echo fine > feature.txt");
 
   expect(exitCode, stdout).toBe(0);
   expect(stdout).toContain("Verdict: pass");
@@ -45,8 +45,8 @@ test("passes good work and records the verdict and the gate's output", () => {
   expect(events(repo, "gate.finished")).toMatchObject([{ exitCode: 0, output: "checking the work\n" }]);
 });
 
-test("fails work that doesn't get through the gate", () => {
-  const { repo, exitCode, stdout } = attempt("echo broken > feature.txt");
+test("fails work that doesn't get through the gate", async () => {
+  const { repo, exitCode, stdout } = await attempt("echo broken > feature.txt");
 
   expect(exitCode, stdout).toBe(11);
   expect(stdout).toContain("Failure: Verdict: fail. The gate failed with exit code 1.");
@@ -55,8 +55,8 @@ test("fails work that doesn't get through the gate", () => {
   expect(events(repo, "gate.finished")).toMatchObject([{ output: "checking the work\na test failed\n" }]);
 });
 
-test("judges in a new sandbox without an agent and deletes it", () => {
-  const { repo } = attempt("echo fine > feature.txt", { config: { allowedHosts: ["registry.npmjs.org:443"] } });
+test("judges in a new sandbox without an agent and deletes it", async () => {
+  const { repo } = await attempt("echo fine > feature.txt", { config: { allowedHosts: ["registry.npmjs.org:443"] } });
 
   const created = repo.sbxCalls().filter(([command]) => command === "create");
   // The attempt's, the verdict's and one for each review.
@@ -76,10 +76,10 @@ test("judges in a new sandbox without an agent and deletes it", () => {
   expect(repo.sandboxes()).toEqual([]);
 });
 
-test("fails an attempt without commits, without running the gate", () => {
+test("fails an attempt without commits, without running the gate", async () => {
   const repo = targetRepo({ config: { failedAttemptLimit: 1 }, scenario: { agent: { idle: true } } });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(11);
   expect(run.stdout).toContain("The attempt has no commits.");
@@ -95,16 +95,16 @@ test.each([
   ["renaming a file", "git mv LICENSE COPYING", "LICENSE"],
   ["adding a file to a folder", "echo new > ci/extra.yml", "ci/extra.yml"],
   ["replacing a folder with a file", "git rm -qr ci && echo no > ci", "ci"],
-])("fails %s that is protected, and names it", (_case, work, path) => {
-  const { exitCode, stdout } = attempt(work, { config: protecting, files });
+])("fails %s that is protected, and names it", async (_case, work, path) => {
+  const { exitCode, stdout } = await attempt(work, { config: protecting, files });
 
   expect(exitCode, stdout).toBe(11);
   expect(stdout).toContain("changes protected paths that the ticket doesn't allow");
   expect(stdout).toContain(path);
 });
 
-test("lets the same change through if the ticket allows the path", () => {
-  const { exitCode, stdout } = attempt("git rm -q ci/build.yml && echo other > LICENSE", {
+test("lets the same change through if the ticket allows the path", async () => {
+  const { exitCode, stdout } = await attempt("git rm -q ci/build.yml && echo other > LICENSE", {
     config: protecting,
     files,
     github: allowing("ci/", "LICENSE"),
@@ -113,8 +113,8 @@ test("lets the same change through if the ticket allows the path", () => {
   expect(exitCode, stdout).toBe(0);
 });
 
-test("still fails the protected paths that the ticket doesn't list", () => {
-  const { exitCode, stdout } = attempt("echo a > ci/build.yml && echo b > LICENSE", {
+test("still fails the protected paths that the ticket doesn't list", async () => {
+  const { exitCode, stdout } = await attempt("echo a > ci/build.yml && echo b > LICENSE", {
     config: protecting,
     files,
     github: allowing("ci/"),
@@ -124,8 +124,8 @@ test("still fails the protected paths that the ticket doesn't list", () => {
   expect(stdout).toContain("doesn't allow: LICENSE.");
 });
 
-test("isn't fooled by an attempt that removes entries from the protected paths", () => {
-  const { exitCode, stdout } = attempt(`echo '{"gate":"gate.sh"}' > autopilot.config.json && echo other > LICENSE`, {
+test("isn't fooled by an attempt that removes entries from the protected paths", async () => {
+  const { exitCode, stdout } = await attempt(`echo '{"gate":"gate.sh"}' > autopilot.config.json && echo other > LICENSE`, {
     config: { protectedPaths: ["LICENSE", "autopilot.config.json"] },
     files,
   });
@@ -137,10 +137,10 @@ test("isn't fooled by an attempt that removes entries from the protected paths",
 test.each([
   ["the ticket doesn't allow it", {}],
   ["the ticket allows it", { github: allowing("gate.sh") }],
-])("judges with main's gate when an attempt rewrites it to always succeed and %s", (_case, options) => {
+])("judges with main's gate when an attempt rewrites it to always succeed and %s", async (_case, options) => {
   const work = `echo '#!/bin/sh' > gate.sh && echo broken > feature.txt`;
 
-  const { exitCode, stdout } = attempt(work, options);
+  const { exitCode, stdout } = await attempt(work, options);
 
   expect(exitCode, stdout).toBe(11);
   expect(stdout).toContain("The gate failed");
@@ -155,37 +155,37 @@ const gated = {
   files: { "gate.sh": reading, "tool.config": "strict\n", "helpers/name": "old\n" },
 };
 
-test("takes gate files from main and keeps the attempt's other protected changes", () => {
+test("takes gate files from main and keeps the attempt's other protected changes", async () => {
   const work = `echo lax > tool.config && echo new > helpers/name`;
 
-  const { repo, exitCode, stdout } = attempt(work, { ...gated, github: allowing("tool.config", "helpers/") });
+  const { repo, exitCode, stdout } = await attempt(work, { ...gated, github: allowing("tool.config", "helpers/") });
 
   expect(exitCode, stdout).toBe(0);
   // Only the verdict's copy is put back: the branch still holds the attempt's change.
   expect(git(repo.ownClone(), "show", `${branch}:tool.config`)).toBe("lax");
 });
 
-test("removes a gate file that main doesn't have", () => {
+test("removes a gate file that main doesn't have", async () => {
   const reading = `#!/bin/sh\n[ ! -e extra.config ]\n`;
 
-  const { exitCode, stdout } = attempt("echo x > extra.config", { ...gated, files: { ...gated.files, "gate.sh": reading } });
+  const { exitCode, stdout } = await attempt("echo x > extra.config", { ...gated, files: { ...gated.files, "gate.sh": reading } });
 
   expect(exitCode, stdout).toBe(0);
 });
 
-test("reaches no verdict on a question", () => {
+test("reaches no verdict on a question", async () => {
   const repo = targetRepo({ scenario: { agent: { result: { status: "question", question: "Which?" } } } });
 
-  expect(repo.run().exitCode).toBe(10);
+  expect((await repo.run()).exitCode).toBe(10);
 
   expect(events(repo, "verdict")).toEqual([]);
   expect(repo.sbxCalls().filter(([command]) => command === "create")).toHaveLength(1);
 });
 
-test("stops early, naming the branch, when the verdict's sandbox can't be set up", () => {
+test("stops early, naming the branch, when the verdict's sandbox can't be set up", async () => {
   const repo = targetRepo({ scenario: { fail: ["create:shell"] } });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(12);
   expect(run.stdout).toContain("stand-in: create:shell failed");
@@ -196,8 +196,8 @@ test("stops early, naming the branch, when the verdict's sandbox can't be set up
 test.each([
   ["the gate is a link", { "gate.sh": "tools/check.sh" }, "tools/check.sh"],
   ["the gate is in a linked folder", { "gate.sh": "tools/check.sh", tools: "real" }, "real/check.sh"],
-])("isn't passed by rewriting the target when %s", (_case, links, target) => {
-  const { exitCode, stdout } = attempt(`echo '#!/bin/sh' > ${target} && echo broken > feature.txt`, {
+])("isn't passed by rewriting the target when %s", async (_case, links, target) => {
+  const { exitCode, stdout } = await attempt(`echo '#!/bin/sh' > ${target} && echo broken > feature.txt`, {
     files: { [target]: gate },
     links,
     keepGate: false,
@@ -211,23 +211,23 @@ test.each([
   ["a protected file is a link", { protectedPaths: ["LICENSE"] }, { LICENSE: "legal/text" }],
   ["a protected folder is a link", { protectedPaths: ["ci/"] }, { ci: "legal" }],
   ["a protected folder holds a link", { protectedPaths: ["ci/"] }, { "ci/build": "../legal/text" }],
-])("protects the target when %s", (_case, config, links) => {
-  const { exitCode, stdout } = attempt("echo other > legal/text", { config, files: { "legal/text": "text" }, links });
+])("protects the target when %s", async (_case, config, links) => {
+  const { exitCode, stdout } = await attempt("echo other > legal/text", { config, files: { "legal/text": "text" }, links });
 
   expect(exitCode, stdout).toBe(11);
   expect(stdout).toContain("doesn't allow: legal/text.");
 });
 
-test("runs main's gate byte for byte, whatever attributes the attempt sets", () => {
-  const { exitCode, stdout } = attempt("echo 'gate.sh text eol=crlf' > .gitattributes");
+test("runs main's gate byte for byte, whatever attributes the attempt sets", async () => {
+  const { exitCode, stdout } = await attempt("echo 'gate.sh text eol=crlf' > .gitattributes");
 
   expect(exitCode, stdout).toBe(0);
 });
 
-test("says when the verdict's sandbox couldn't be deleted", () => {
+test("says when the verdict's sandbox couldn't be deleted", async () => {
   const repo = targetRepo({ scenario: { fail: ["rm"] } });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(0);
   expect(run.stdout).toMatch(/autopilot-ticket-3-verdict-\w+ could not be deleted/);

@@ -1,6 +1,6 @@
 import type { EventLog } from "./event-log.ts";
 import { LastingProblem } from "./outcome.ts";
-import { execute, type Finished } from "./process.ts";
+import type { Finished, Programs } from "./process.ts";
 import type {
   ListedTicket,
   Login,
@@ -189,9 +189,9 @@ function failure(what: string, { exitCode, stderr }: Finished): Error {
 }
 
 /** GitHub, driven through the `gh` command-line tool, for the repo at `url`. */
-export async function githubTracker(url: string, log: EventLog): Promise<Tracker> {
+export async function githubTracker(url: string, log: EventLog, programs: Programs): Promise<Tracker> {
   async function call(args: string[]): Promise<Finished> {
-    const run = await execute("gh", args);
+    const run = await programs.execute("gh", args);
     log.record("gh", { command: args.filter((a) => !a.startsWith("query=")), exitCode: run.exitCode });
     if (run.exitCode === null) throw new LastingProblem("gh is not installed.");
     return run;
@@ -199,7 +199,7 @@ export async function githubTracker(url: string, log: EventLog): Promise<Tracker
 
   /** Changes something on GitHub and returns what `gh` printed. */
   async function write(command: string[], input = ""): Promise<string> {
-    const run = await execute("gh", command, { input });
+    const run = await programs.execute("gh", command, { input });
     try {
       log.record("gh", { command, exitCode: run.exitCode });
     } catch {

@@ -1,4 +1,4 @@
-import { execute } from "./process.ts";
+import type { Programs } from "./process.ts";
 
 /** Tells a user who isn't looking at the terminal that the command waits for them. */
 export interface Notifier {
@@ -10,13 +10,13 @@ export interface Notifier {
 const patience = 10_000;
 
 /** Notifications of macOS. */
-export const macNotifier: Notifier = {
+export const macNotifier = (programs: Programs): Notifier => ({
   async waiting(things) {
     const text = `${String(things)} ${things === 1 ? "thing" : "things"} to do`;
     const script = `display notification "${text}" with title "Autopilot"`;
-    const { exitCode, stderr } = await execute("osascript", ["-e", script], { timeout: patience });
+    const { exitCode, stderr } = await programs.execute("osascript", ["-e", script], { timeout: patience });
     if (exitCode === 0) return;
     const how = exitCode === null ? "couldn't be started or was stopped" : `ended with exit code ${String(exitCode)}`;
     throw new Error(`osascript ${how}. ${stderr.trim()}`.trim());
   },
-};
+});

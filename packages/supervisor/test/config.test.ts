@@ -10,8 +10,8 @@ function readConfig(text?: string) {
   return autopilot(["config"], directory);
 }
 
-test("fills in the default for every setting that is left out", () => {
-  const run = readConfig(`{ "gate": "check.sh" }`);
+test("fills in the default for every setting that is left out", async () => {
+  const run = await readConfig(`{ "gate": "check.sh" }`);
 
   expect(run).toMatchObject({ exitCode: 0, stderr: "" });
   expect(JSON.parse(run.stdout)).toEqual({
@@ -30,7 +30,7 @@ test("fills in the default for every setting that is left out", () => {
   });
 });
 
-test("keeps every setting that is given", () => {
+test("keeps every setting that is given", async () => {
   const config = {
     planningModel: "opus",
     implementationModel: "haiku",
@@ -46,20 +46,20 @@ test("keeps every setting that is given", () => {
     longestQuotaWaitHours: 0,
   };
 
-  const run = readConfig(JSON.stringify(config));
+  const run = await readConfig(JSON.stringify(config));
 
   expect(run.exitCode).toBe(0);
   expect(JSON.parse(run.stdout)).toEqual(config);
 });
 
-test("plans with the implementation model unless a planning model is set", () => {
-  const run = readConfig(`{ "gate": "check.sh", "implementationModel": "opus" }`);
+test("plans with the implementation model unless a planning model is set", async () => {
+  const run = await readConfig(`{ "gate": "check.sh", "implementationModel": "opus" }`);
 
   expect(JSON.parse(run.stdout)).toMatchObject({ planningModel: "opus" });
 });
 
-test("reviews with the implementation model unless a review model is set", () => {
-  const run = readConfig(`{ "gate": "check.sh", "implementationModel": "opus", "planningModel": "haiku" }`);
+test("reviews with the implementation model unless a review model is set", async () => {
+  const run = await readConfig(`{ "gate": "check.sh", "implementationModel": "opus", "planningModel": "haiku" }`);
 
   expect(JSON.parse(run.stdout)).toMatchObject({ reviewModel: "opus" });
 });
@@ -98,8 +98,8 @@ test.each([
   ["an endless wait", `{ "gate": "check.sh", "longestQuotaWaitHours": 1e999 }`, `"longestQuotaWaitHours" must be a number that is 0 or more`],
   ["a wait that is text", withSetting({ longestQuotaWaitHours: "6" }), `"longestQuotaWaitHours" must be a number that is 0 or more`],
   ["a setting that is null", withSetting({ implementationModel: null }), `"implementationModel" must be a non-empty string`],
-])("refuses %s", (_case, text, message) => {
-  const run = readConfig(text);
+])("refuses %s", async (_case, text, message) => {
+  const run = await readConfig(text);
 
   expect(run.exitCode).toBe(1);
   expect(run.stdout).toBe("");
@@ -107,8 +107,8 @@ test.each([
   expect(run.stderr).not.toContain("    at "); // a message for a person, not a stack trace
 });
 
-test("names every problem at once", () => {
-  const run = readConfig(`{ "mergePolicy": "auto", "extra": true }`);
+test("names every problem at once", async () => {
+  const run = await readConfig(`{ "mergePolicy": "auto", "extra": true }`);
 
   expect(run.stderr).toContain(`unknown setting "extra"`);
   expect(run.stderr).toContain(`"gate" is required`);

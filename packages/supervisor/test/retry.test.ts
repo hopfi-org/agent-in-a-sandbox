@@ -19,11 +19,11 @@ const repoWith = (options: Options) => targetRepo({ ...options, files: { "gate.s
 type Repo = ReturnType<typeof targetRepo>;
 const planning = (repo: Repo) => repo.agentCalls().filter(({ args }) => !args.includes("--json-schema"));
 
-test("follows a failed attempt with one that learns from it, in the same run", () => {
+test("follows a failed attempt with one that learns from it, in the same run", async () => {
   const second = { work: "git show earlier/autopilot/ticket-3-attempt-1:feature.txt && git ls-files > files.txt" };
   const repo = repoWith({ scenario: { agents: [bad, second] } });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(0);
   expect(repo.pullRequests()).toMatchObject([{ head: "autopilot/ticket-3-attempt-2" }]);
@@ -42,10 +42,10 @@ test("follows a failed attempt with one that learns from it, in the same run", (
   expect(repo.ticket()).toMatchObject({ comments: [], labels: ["ready-for-agent"] });
 });
 
-test("gives up after the last allowed failure and explains it on the ticket once", () => {
+test("gives up after the last allowed failure and explains it on the ticket once", async () => {
   const repo = repoWith({ scenario: { agent: bad } });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(11);
   expect(run.stdout).toContain("Failure: Verdict: fail. The gate failed with exit code 1.");
@@ -61,25 +61,25 @@ test("gives up after the last allowed failure and explains it on the ticket once
   expect(repo.pullRequests()).toEqual([]);
 });
 
-test("starts the next attempt from the current main and its configuration", () => {
+test("starts the next attempt from the current main and its configuration", async () => {
   const repo = repoWith({ scenario: { agents: [bad, good] } });
   // Someone pushes to main during the first attempt.
   const push = `git -C ${repo.checkout} -c user.name=x -c user.email=x@localhost commit -q --allow-empty -m later && git -C ${repo.checkout} push -q origin main`;
   repo.scenario({ agents: [{ work: `${bad.work} && ${push}` }, good] });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(0);
   expect(git(repo.ownClone(), "log", "--format=%s", "autopilot/ticket-3-attempt-2")).toBe("Do the ticket\nlater\nfirst");
 });
 
-test("stops an agent that never finishes at the time limit and keeps its commits", () => {
+test("stops an agent that never finishes at the time limit and keeps its commits", async () => {
   const repo = repoWith({
     config: { timeLimitMinutes: 0.1, failedAttemptLimit: 1 },
     scenario: { agent: { ...good, hang: "implementation" } },
   });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(11);
   expect(run.stdout).toContain("time limit of 0.1 minutes");
@@ -90,39 +90,39 @@ test("stops an agent that never finishes at the time limit and keeps its commits
   expect(repo.pullRequests()).toEqual([]);
 });
 
-test("the time limit is for both steps together", () => {
+test("the time limit is for both steps together", async () => {
   const repo = repoWith({
     config: { timeLimitMinutes: 0.05, failedAttemptLimit: 1 },
     scenario: { agent: { hang: "planning" } },
   });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(11);
   expect(repo.agentCalls()).toHaveLength(1);
 });
 
-test("counts reaching the time limit even if the sandbox has to be kept", () => {
+test("counts reaching the time limit even if the sandbox has to be kept", async () => {
   const repo = repoWith({
     config: { timeLimitMinutes: 0.1, failedAttemptLimit: 1 },
     scenario: { agent: { work: "echo x > a && git add a && git stash -q && echo y > b", hang: "implementation" } },
   });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(11);
   expect(run.stdout).toContain(`The sandbox ${String(repo.sandboxes()[0])} is kept`);
   expect(repo.ticket().labels).toEqual(["blocked-needs-human"]);
 });
 
-test("fails work that makes the gate run for ever", () => {
+test("fails work that makes the gate run for ever", async () => {
   const repo = targetRepo({
     config: { timeLimitMinutes: 0.05, failedAttemptLimit: 1 },
-    files: { "gate.sh": "#!/bin/sh\necho started\nwhile :; do :; done\n" },
+    files: { "gate.sh": "#!/bin/sh\necho started\necho $$ > \"$STANDIN_SBX/hanging\"\nwhile :; do :; done\n" },
     scenario: { agent: good },
   });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(11);
   expect(run.stdout).toContain("The gate didn't finish within 0.05 minutes");
@@ -130,20 +130,20 @@ test("fails work that makes the gate run for ever", () => {
 });
 
 /** A first run that fails once and then can't go on, for reasons of the machine. */
-function interruptedAfterOneFailure() {
+async function interruptedAfterOneFailure() {
   const repo = repoWith({ scenario: { agents: [bad, { crash: "planning" }] } });
-  const run = repo.run();
+  const run = await repo.run();
   expect(run.exitCode, run.stdout).toBe(12);
   expect(run.stdout).toContain("The gate failed with exit code 1");
   expect(repo.ticket()).toMatchObject({ comments: [], labels: ["ready-for-agent"] });
   return repo;
 }
 
-test("keeps counting after a restart, and tells the next attempt what went wrong before", () => {
-  const repo = interruptedAfterOneFailure();
+test("keeps counting after a restart, and tells the next attempt what went wrong before", async () => {
+  const repo = await interruptedAfterOneFailure();
   repo.scenario({ agent: bad });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(11);
   // One failed, one crashed, and only one more was allowed.
@@ -152,12 +152,12 @@ test("keeps counting after a restart, and tells the next attempt what went wrong
   expect(repo.ticket().comments[0]?.body).toContain("2 failed attempts");
 });
 
-test("gives a fresh allowance when a collaborator applies the label again", () => {
-  const repo = interruptedAfterOneFailure();
+test("gives a fresh allowance when a collaborator applies the label again", async () => {
+  const repo = await interruptedAfterOneFailure();
   repo.relabel({ author: collaborator, body: "Mind the gap." });
   repo.scenario({ agent: bad });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(11);
   expect(planning(repo)).toHaveLength(4);
@@ -166,14 +166,14 @@ test("gives a fresh allowance when a collaborator applies the label again", () =
   expect(summary).not.toContain("ticket-3-attempt-1`");
 });
 
-test("starts no attempt beyond the limit when the ticket couldn't be handed over, but hands it over then", () => {
+test("starts no attempt beyond the limit when the ticket couldn't be handed over, but hands it over then", async () => {
   const repo = repoWith({ scenario: { agent: bad }, github: { ...gitHubWith(), trouble: "refused" } });
-  const first = repo.run();
+  const first = await repo.run();
   expect(first.exitCode, first.stdout).toBe(11);
   expect(first.stdout).toContain("stand-in refuses");
   repo.changeGitHub({ trouble: undefined });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(11);
   expect(planning(repo)).toHaveLength(2);
@@ -181,12 +181,12 @@ test("starts no attempt beyond the limit when the ticket couldn't be handed over
   expect(repo.ticket().labels).toEqual(["blocked-needs-human"]);
 });
 
-test("doesn't repeat the summary when only the labels couldn't be changed", () => {
+test("doesn't repeat the summary when only the labels couldn't be changed", async () => {
   const repo = repoWith({ scenario: { agent: bad }, github: { ...gitHubWith(), labelsLocked: ["POST", "DELETE"] } });
-  expect(repo.run().stdout).toContain("by hand");
+  expect((await repo.run()).stdout).toContain("by hand");
   repo.changeGitHub({ labelsLocked: [] });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(11);
   expect(planning(repo)).toHaveLength(2);
@@ -194,50 +194,53 @@ test("doesn't repeat the summary when only the labels couldn't be changed", () =
   expect(repo.ticket().labels).toEqual(["blocked-needs-human"]);
 });
 
-test("doesn't count a question as a failed attempt", () => {
+test("doesn't count a question as a failed attempt", async () => {
   const asks = { ...good, result: { status: "question", question: "Which?" } };
   const repo = repoWith({ scenario: { agents: [bad, asks, bad, good] } });
-  expect(repo.run().exitCode).toBe(10);
+  expect((await repo.run()).exitCode).toBe(10);
   // Even without a fresh allowance, one attempt is left.
   repo.changeTicket({ labels: ["ready-for-agent"] });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(11);
   expect(planning(repo)).toHaveLength(3);
 });
 
-test("blames neither the work nor the ticket when the verdict's sandbox is lost", () => {
+test("blames neither the work nor the ticket when the verdict's sandbox is lost", async () => {
   const repo = repoWith({ scenario: { agent: good, loseVerdict: true } });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(12);
   expect(run.stdout).toContain("The verdict's sandbox was lost");
   expect(repo.ticket()).toMatchObject({ comments: [], labels: ["ready-for-agent"] });
 });
 
-test("starts no further attempt at a ticket that was closed in the meantime", () => {
+/** Shell commands that copy a file of one line. The agent has no `cp`. */
+const copy = (from: string, to: string) => `read -r line < ${from} || :; printf '%s\\n' "$line" > ${to}`;
+
+test("starts no further attempt at a ticket that was closed in the meantime", async () => {
   const repo = repoWith({});
   const gitHub = join(repo.home, "../gh-state/github.json");
   const closed = join(repo.home, "../closed.json");
   writeFileSync(closed, JSON.stringify(gitHubWith({ state: "CLOSED" })));
   // It is closed while the first attempt works on it.
-  const close = `node -e 'require("fs").copyFileSync("${closed}", "${gitHub}")'`;
+  const close = copy(closed, gitHub);
   repo.scenario({ agent: { work: `${bad.work} && ${close}` } });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(12);
   expect(run.stdout).toContain("it is closed");
   expect(planning(repo)).toHaveLength(1);
 });
 
-test("shows the next attempt and the ticket only the end of a very long gate output", () => {
+test("shows the next attempt and the ticket only the end of a very long gate output", async () => {
   const long = `#!/bin/sh\ni=0\nwhile [ $i -lt 9000 ]; do echo "line $i"; i=$((i+1)); done\nexit 1\n`;
   const repo = targetRepo({ files: { "gate.sh": long }, scenario: { agent: good } });
 
-  repo.run();
+  await repo.run();
 
   const prompt = planning(repo)[1]?.prompt ?? "";
   expect(prompt).toContain("line 8999");
@@ -248,63 +251,63 @@ test("shows the next attempt and the ticket only the end of a very long gate out
   expect(summary.length).toBeLessThan(5_000);
 });
 
-test("goes on when a collaborator applies the label again during the last allowed attempt", () => {
+test("goes on when a collaborator applies the label again during the last allowed attempt", async () => {
   const repo = repoWith({});
   const gitHub = join(repo.home, "../gh-state/github.json");
   const relabelled = join(repo.home, "../relabelled.json");
   const again = { label: "ready-for-agent", actor: collaborator };
   writeFileSync(relabelled, JSON.stringify(gitHubWith({ labeled: [again, again] })));
-  const relabel = `node -e 'require("fs").copyFileSync("${relabelled}", "${gitHub}")'`;
+  const relabel = copy(relabelled, gitHub);
   repo.scenario({ agents: [bad, { work: `${bad.work} && ${relabel}` }, good] });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(0);
   expect(planning(repo)).toHaveLength(3);
   expect(repo.ticket()).toMatchObject({ comments: [], labels: ["ready-for-agent"] });
 });
 
-test("keeps counting when the origin's URL is written differently", () => {
+test("keeps counting when the origin's URL is written differently", async () => {
   const repo = repoWith({ scenario: { agent: bad }, github: { ...gitHubWith(), labelsLocked: ["POST", "DELETE"] } });
-  expect(repo.run().exitCode).toBe(11);
+  expect((await repo.run()).exitCode).toBe(11);
   git(repo.checkout, "remote", "set-url", "origin", `file://${repo.remote}`);
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(11);
   expect(planning(repo)).toHaveLength(2);
 });
 
-test("starts no attempt whose failure couldn't be recorded", () => {
+test("starts no attempt whose failure couldn't be recorded", async () => {
   const repo = repoWith({ scenario: { agent: bad } });
   mkdirSync(repo.home, { recursive: true });
   writeFileSync(join(repo.home, "failures"), "a file where the folder should be");
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(12);
   expect(run.stdout).toContain("failed attempts");
   expect(repo.agentCalls()).toEqual([]);
 });
 
-test("still tells what the gate printed when an attempt in between was cut short after a commit", () => {
+test("still tells what the gate printed when an attempt in between was cut short after a commit", async () => {
   const repo = repoWith({ scenario: { agents: [bad, { ...good, error: "implementation" }, good] } });
-  expect(repo.run().exitCode).toBe(12);
+  expect((await repo.run()).exitCode).toBe(12);
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(0);
   expect(planning(repo)[2]?.prompt).toContain("test 7 failed");
 });
 
-test("posts a new summary for a new allowance, even if it reads the same", () => {
+test("posts a new summary for a new allowance, even if it reads the same", async () => {
   const repo = repoWith({ config: { failedAttemptLimit: 1 }, scenario: { agent: bad } });
-  repo.run();
+  await repo.run();
   repo.relabel();
   // Without the clone, branches are numbered from the start again.
   rmSync(join(repo.home, "clones"), { recursive: true });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(11);
   expect(repo.ticket().comments).toHaveLength(2);

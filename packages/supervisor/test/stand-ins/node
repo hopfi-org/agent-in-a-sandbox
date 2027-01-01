@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stands in for Node, on the host and in a "sandbox". It only says which version it is, and notes that it was called.
+echo "$*" >> "$STANDIN_SBX/node-calls"
+echo v24.0.0

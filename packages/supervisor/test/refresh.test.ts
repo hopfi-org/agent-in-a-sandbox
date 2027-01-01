@@ -9,10 +9,10 @@ const hint =
 const refreshes = (calls: string[][]) => calls.filter((args) => args.join(" ") === refresh.join(" "));
 const creates = (calls: string[][]) => calls.filter(([command]) => command === "create");
 
-test("refreshes sbx right before every sandbox, so a run gets past refusals after waking", () => {
+test("refreshes sbx right before every sandbox, so a run gets past refusals after waking", async () => {
   const repo = targetRepo({ scenario: { refusesUntilRefreshed: true } });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout + run.stderr).toBe(0);
   expect(repo.pullRequests()).toHaveLength(1);
@@ -25,20 +25,20 @@ test("refreshes sbx right before every sandbox, so a run gets past refusals afte
   expect(events.filter((event) => JSON.stringify(event).includes('["policy","refresh"]'))).toHaveLength(5);
 });
 
-test("goes on when the refresh fails but sandboxes can be created", () => {
+test("goes on when the refresh fails but sandboxes can be created", async () => {
   const repo = targetRepo({ scenario: { fail: ["policy refresh"] } });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout + run.stderr).toBe(0);
   expect(repo.pullRequests()).toHaveLength(1);
 });
 
-test("stops early, without a failed attempt, when the refresh and the sandbox both fail", () => {
+test("stops early, without a failed attempt, when the refresh and the sandbox both fail", async () => {
   const repo = targetRepo({ scenario: { refusesUntilRefreshed: true, fail: ["policy refresh"] } });
   const labels = repo.ticket().labels;
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout + run.stderr).toBe(12);
   expect(run.stdout).toContain("Stopped early");
@@ -51,10 +51,10 @@ test("stops early, without a failed attempt, when the refresh and the sandbox bo
   expect(repo.ticket().labels).toEqual(labels);
 });
 
-test("says nothing about the login when the refresh worked and the sandbox can't be created", () => {
+test("says nothing about the login when the refresh worked and the sandbox can't be created", async () => {
   const repo = targetRepo({ scenario: { fail: ["create"] } });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout + run.stderr).toBe(12);
   expect(run.stdout).toContain("stand-in: create failed");
@@ -65,10 +65,10 @@ test("says nothing about the login when the refresh worked and the sandbox can't
 test.each([
   ["by the setup check", { scenario: { signedIn: false } }],
   ["by the ticket's conditions", { github: gitHubWith({ labels: [] }) }],
-])("doesn't refresh sbx for a run that is refused %s", (_, options) => {
+])("doesn't refresh sbx for a run that is refused %s", async (_, options) => {
   const repo = targetRepo(options);
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode).not.toBe(0);
   expect(refreshes(repo.sbxCalls())).toEqual([]);

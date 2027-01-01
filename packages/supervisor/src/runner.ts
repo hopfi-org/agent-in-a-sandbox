@@ -1,8 +1,10 @@
 import type { Clock } from "./clock.ts";
 import type { EventLog } from "./event-log.ts";
 import type { Notifier } from "./notifier.ts";
+import type { Programs } from "./process.ts";
 import type { Quota } from "./quota.ts";
 import type { Sbx } from "./sbx.ts";
+import type { StartAutopilot } from "./start-autopilot.ts";
 
 /** One thing an agent program is asked to do in a sandbox. */
 export interface Step {
@@ -40,4 +42,8 @@ export interface Parts {
   quota: Quota;
   clock: Clock;
   notifier: Notifier;
+  /** What starts Git, `sbx` and `gh`. */
+  programs: Programs;
+  /** How the live check has Autopilot work on its ticket. */
+  startAutopilot: StartAutopilot;
 }

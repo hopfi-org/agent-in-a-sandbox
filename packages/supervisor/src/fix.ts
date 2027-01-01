@@ -3,6 +3,7 @@ import type { AttemptInput, PassedAttempt } from "./attempt.ts";
 import { git } from "./git.ts";
 import { interruptedText } from "./interruption.ts";
 import { agentFiles } from "./kit.ts";
+import type { Programs } from "./process.ts";
 import { passedWorkShare, pauseAfterUsedUp, type Pause } from "./quota.ts";
 import { findingText, type Finding } from "./review.ts";
 import type { Parts, StepResult } from "./runner.ts";
@@ -71,9 +72,9 @@ export async function runFix({ ticket, clone, config, sbx, log, attempt, finding
   const interrupted = () => sbx.interrupted.aborted;
   if (interrupted()) return { kind: "stopped", reason: interruptedText, kept: "" };
 
-  const branch = await freeBranch(clone, `${attempt.branch}-fix`);
+  const { runner, programs } = parts;
+  const branch = await freeBranch(programs, clone, `${attempt.branch}-fix`);
   const sandbox = sandboxName(`ticket-${String(ticket.number)}-fix`);
-  const { runner } = parts;
   let created = false;
   let mayHoldWork = false;
   let step: StepResult | undefined;
@@ -113,7 +114,7 @@ export async function runFix({ ticket, clone, config, sbx, log, attempt, finding
     // A sandbox that was never made isn't left over, but a call that failed may still have made one.
     kept = ` The sandbox ${sandbox} could not be deleted.`;
   }
-  const fetched = (await git(clone, "branch", "--list", branch)) !== "";
+  const fetched = (await git(programs, clone, "branch", "--list", branch)) !== "";
   const where = { kept, ...(fetched && { branch }) };
 
   if (interrupted()) return { kind: "stopped", reason: interruptedText, ...where };
@@ -139,8 +140,8 @@ export async function runFix({ ticket, clone, config, sbx, log, attempt, finding
  * The first of `name`, `name-2` and so on that isn't taken. Each start of the fix round, in this run or after
  * a restart, needs a branch of its own, as each begins from the commits that passed.
  */
-async function freeBranch(clone: string, name: string): Promise<string> {
-  const taken = (await git(clone, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads")).split("\n");
+async function freeBranch(programs: Programs, clone: string, name: string): Promise<string> {
+  const taken = (await git(programs, clone, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads")).split("\n");
   let branch = name;
   for (let number = 2; taken.includes(branch); number++) branch = `${name}-${String(number)}`;
   return branch;

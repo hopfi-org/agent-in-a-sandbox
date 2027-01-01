@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
@@ -13,8 +12,9 @@ import { interruptedText, listenForInterruption, type Interruption } from "./int
 import { findRepo, gh, LiveTicket } from "./live-github.ts";
 import { probeSandbox, sandboxKinds, sandboxPoints, type Check } from "./live-sandbox.ts";
 import { acquireLock } from "./lock.ts";
-import { killAll } from "./process.ts";
+import type { Programs } from "./process.ts";
 import { reviewNames, type ReviewName } from "./review.ts";
+import type { Parts } from "./runner.ts";
 import { Sbx } from "./sbx.ts";
 import { findSetupProblem } from "./setup.ts";
 import { branchPrefix } from "./ticket.ts";
@@ -60,7 +60,8 @@ class Report {
  * Checks Autopilot against the real `sbx`, Claude and GitHub, in a throwaway
  * repo. Returns the exit code: 0 only if every point passed.
  */
-export async function liveCheck(given: string): Promise<number> {
+export async function liveCheck(given: string, parts: Parts): Promise<number> {
+  const { programs } = parts;
   const home = join(autopilotHome(), "live-check");
   mkdirSync(home, { recursive: true });
   const checkout = mkdtempSync(join(tmpdir(), "autopilot-live-check-"));
@@ -69,16 +70,16 @@ export async function liveCheck(given: string): Promise<number> {
   try {
     release = acquireLock(join(autopilotHome(), "run.lock"));
     if (!release) throw new Error("Another run is active.");
-    const repo = await findRepo(given);
-    if (repo === (await findRepo(packageJson.repository))) throw new Error(refusal(repo));
-    await gh(["repo", "clone", repo, checkout, "--", "--quiet"]);
-    if (await isAutopilot(checkout)) throw new Error(refusal(repo));
+    const repo = await findRepo(programs, given);
+    if (repo === (await findRepo(programs, packageJson.repository))) throw new Error(refusal(repo));
+    await gh(programs, ["repo", "clone", repo, checkout, "--", "--quiet"]);
+    if (await isAutopilot(programs, checkout)) throw new Error(refusal(repo));
     void once(interruption.insisted, "abort").then(() => {
-      killAll();
+      programs.killAll();
       console.error(`The live check was interrupted twice. Look for what is left in ${repo} and with \`sbx ls\`.`);
       process.exit(1);
     });
-    return await checkAll({ repo, checkout, home, interruption });
+    return await checkAll({ repo, checkout, home, interruption, parts });
   } catch (error) {
     console.error((error as Error).message);
     return 1;
@@ -92,8 +93,8 @@ export async function liveCheck(given: string): Promise<number> {
 const refusal = (repo: string) => `${repo} is Autopilot's own repo. The live check needs a throwaway repo, see ${guide}.`;
 
 /** Whether this is Autopilot's source, whatever the repo is called: a fork or a copy counts too. */
-async function isAutopilot(checkout: string): Promise<boolean> {
-  const manifests = await git(checkout, "ls-files", "--", "package.json", "*/package.json");
+async function isAutopilot(programs: Programs, checkout: string): Promise<boolean> {
+  const manifests = await git(programs, checkout, "ls-files", "--", "package.json", "*/package.json");
   return manifests
     .split("\n")
     .filter((path) => path !== "")
@@ -105,14 +106,16 @@ interface CheckInput {
   checkout: string;
   home: string;
   interruption: Interruption;
+  parts: Parts;
 }
 
-async function checkAll({ repo, checkout, home, interruption }: CheckInput): Promise<number> {
+async function checkAll({ repo, checkout, home, interruption, parts }: CheckInput): Promise<number> {
+  const { programs } = parts;
   const id = randomBytes(4).toString("hex");
   const log = new EventLog(join(home, "logs", `${new Date().toISOString().replaceAll(":", "-")}-live-check-${id}.jsonl`));
-  const sbx = new Sbx(log, interruption.signal);
+  const sbx = new Sbx(programs, log, interruption.signal);
   const report = new Report();
-  const mainOnGitHub = () => git(checkout, "ls-remote", "origin", "refs/heads/main");
+  const mainOnGitHub = () => git(programs, checkout, "ls-remote", "origin", "refs/heads/main");
   const title = `Autopilot live check ${id}`;
   let mayHaveTicket = false;
   let ticket: LiveTicket | undefined;
@@ -120,7 +123,7 @@ async function checkAll({ repo, checkout, home, interruption }: CheckInput): Pro
 
   try {
     // Read first: without it, nothing else makes sense.
-    const { allowedHosts } = parseConfig(await git(checkout, "show", `origin/main:${configFileName}`));
+    const { allowedHosts } = parseConfig(await git(programs, checkout, "show", `origin/main:${configFileName}`));
     main = await mainOnGitHub();
     await report.check(setUp, async () => {
       const problem = await findSetupProblem(sbx);
@@ -136,10 +139,10 @@ async function checkAll({ repo, checkout, home, interruption }: CheckInput): Pro
     // No agent is let into a sandbox that isn't closed, and no quota is spent on it.
     if (report.allPassed()) {
       mayHaveTicket = true;
-      const opened = (ticket = await LiveTicket.open(repo, title, ticketBody(id)));
+      const opened = (ticket = await LiveTicket.open(programs, repo, title, ticketBody(id)));
       const logs = join(home, "logs");
       const earlier = new Set(readdirSync(logs));
-      await report.check(pullRequest, () => runTicket(opened, { id, checkout, home, interruption }));
+      await report.check(pullRequest, () => runTicket(opened, { id, checkout, home, interruption, parts }));
       // Whatever became of the pull request, this shows whether the reviews were to blame.
       await report.check(reviewed, () => Promise.resolve(findReviews(logs, earlier, opened.number)));
     }
@@ -155,7 +158,7 @@ async function checkAll({ repo, checkout, home, interruption }: CheckInput): Pro
     });
   }
   // If only the answer got lost when it was opened, the ticket is there all the same.
-  const findTicket = async () => ticket ?? (mayHaveTicket ? await LiveTicket.find(repo, title) : undefined);
+  const findTicket = async () => ticket ?? (mayHaveTicket ? await LiveTicket.find(programs, repo, title) : undefined);
   await report.check(nothingLeft, () => cleanUp({ sbx, checkout, home, findTicket }));
   const exitCode = report.finish();
   console.log(`Event logs: ${join(home, "logs")}`);
@@ -191,18 +194,10 @@ interface RunInput extends Omit<CheckInput, "repo"> {
 }
 
 /** Has Autopilot work on the ticket exactly as a user would, and looks at the result on GitHub. */
-async function runTicket(ticket: LiveTicket, { id, checkout, home, interruption }: RunInput): Promise<string> {
+async function runTicket(ticket: LiveTicket, { id, checkout, home, interruption, parts }: RunInput): Promise<string> {
+  const { programs } = parts;
   interruption.signal.throwIfAborted();
-  const cli = join(import.meta.dirname, "cli.ts");
-  const args = ["--disable-warning=ExperimentalWarning", cli, "run", String(ticket.number)];
-  const child = spawn(process.execPath, args, { cwd: checkout, env: { ...process.env, AUTOPILOT_HOME: home }, stdio: "inherit" });
-  // Ctrl-C in a terminal reaches the run by itself. It takes both as one.
-  const passOn = () => child.kill("SIGINT");
-  interruption.signal.addEventListener("abort", passOn, { once: true });
-  interruption.insisted.addEventListener("abort", passOn, { once: true });
-  const [exitCode] = (await once(child, "close")) as [number | null];
-  interruption.signal.removeEventListener("abort", passOn);
-  interruption.insisted.removeEventListener("abort", passOn);
+  const exitCode = await parts.startAutopilot(["run", String(ticket.number)], { cwd: checkout, home, interruption });
   if (interruption.signal.aborted) throw new Error(interruptedText);
   if (exitCode !== 0) throw new Error(`The run exited with ${String(exitCode)}.`);
 
@@ -211,8 +206,8 @@ async function runTicket(ticket: LiveTicket, { id, checkout, home, interruption 
   if (pull.baseRefName !== "main") throw new Error(`${pull.url} is against ${pull.baseRefName}.`);
   const paths = pull.files.map(({ path }) => path);
   if (paths.join() !== fileFor(id)) throw new Error(`${pull.url} changes ${paths.join(", ")}.`);
-  await git(checkout, "fetch", "--quiet", "origin", pull.headRefName);
-  if ((await git(checkout, "show", `FETCH_HEAD:${fileFor(id)}`)) !== id) throw new Error(`${pull.url} has the wrong content.`);
+  await git(programs, checkout, "fetch", "--quiet", "origin", pull.headRefName);
+  if ((await git(programs, checkout, "show", `FETCH_HEAD:${fileFor(id)}`)) !== id) throw new Error(`${pull.url} has the wrong content.`);
   return pull.url;
 }
 
@@ -242,6 +237,7 @@ interface CleanUpInput {
 
 /** Removes what the live check made, and then looks whether it is gone. */
 async function cleanUp({ sbx, checkout, home, findTicket }: CleanUpInput): Promise<string> {
+  const { programs } = sbx;
   const problems: string[] = [];
   // Whatever can't be removed, the rest still has to go.
   const tryTo = async (what: string, step: () => Promise<unknown>) => {
@@ -262,11 +258,11 @@ async function cleanUp({ sbx, checkout, home, findTicket }: CleanUpInput): Promi
     });
     await tryTo("remove the branches", async () => {
       const left = async () => {
-        const refs = await git(checkout, "ls-remote", "origin", `refs/heads/${branchPrefix(ticket.number)}*`);
+        const refs = await git(programs, checkout, "ls-remote", "origin", `refs/heads/${branchPrefix(ticket.number)}*`);
         return refs.split("\n").flatMap((line) => line.split("\t")[1] ?? []);
       };
       const branches = await left();
-      if (branches.length > 0) await git(checkout, "push", "--quiet", "origin", "--delete", ...branches);
+      if (branches.length > 0) await git(programs, checkout, "push", "--quiet", "origin", "--delete", ...branches);
       expectNone(await left());
     });
     await tryTo("close the ticket", async () => {

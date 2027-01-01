@@ -1,13 +1,11 @@
 /**
  * Stands in for the Claude Code program inside a "sandbox", which is the current
- * directory. It prints the events the real one printed when tried with 2.1.358,
+ * directory of the call. It prints the events the real one printed when tried with 2.1.358,
  * and like it, adds a co-author line unless its settings switch attribution off.
  */
-import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { setTimeout } from "node:timers/promises";
-import { hangTime } from "../limits.ts";
+import { fail, need, standIn } from "./call.ts";
 
 export interface Agent {
   /** What the planning step answers. */
@@ -67,130 +65,111 @@ export interface Fixer {
   quota?: boolean;
 }
 
-export interface Call {
+/** One start of the agent. */
+export interface AgentCall {
   args: string[];
   prompt: string;
 }
 
-const state = process.env["STANDIN_SBX"] ?? "";
-const args = process.argv.slice(2);
-const prompt = readFileSync(0, "utf8");
-appendFileSync(join(state, "claude-calls.jsonl"), `${JSON.stringify({ args, prompt } satisfies Call)}\n`);
-
-const calls = readFileSync(join(state, "claude-calls.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as Call);
-const attempts = calls.filter((call) => !call.args.includes("--json-schema")).length;
-const scenario = JSON.parse(readFileSync(join(state, "scenario.json"), "utf8")) as { agent?: Agent; agents?: Agent[] };
-const agent = scenario.agents?.[attempts - 1] ?? scenario.agent ?? {};
-const option = (name: string) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
 const reviewOf = (text: string) =>
   text.includes("/skills/review/SKILL.md") ? (/the part "(Standards|Spec|Checks)"/.exec(text)?.[1] as ReviewName) : undefined;
-const review = reviewOf(prompt);
-const step = option("--json-schema") === undefined ? "planning" : "implementation";
-const emit = (event: object) => {
-  console.log(JSON.stringify(event));
-};
 
-emit({ type: "system", subtype: "init", model: option("--model") });
-if (review !== undefined) {
-  await reviewAs(review);
-  await exit();
-}
-if (prompt.includes("/skills/fix/SKILL.md")) {
-  await fixAs(agent.fix ?? {});
-  await exit();
-}
-async function exit() {
-  // Exits once everything is written, and goes no further.
-  await new Promise(() => process.stdout.write("", () => process.exit(process.exitCode)));
-}
-if (agent.crash === step) {
-  console.error("stand-in: the agent crashed");
-  process.exit(1);
-}
+export const claude = standIn(async (call) => {
+  const { args, env } = call;
+  const state = env["STANDIN_SBX"] ?? "";
+  const prompt = call.input();
+  appendFileSync(join(state, "claude-calls.jsonl"), `${JSON.stringify({ args, prompt } satisfies AgentCall)}\n`);
 
-function bash(program: string, ...rest: string[]) {
-  const command = [program, ...rest].join(" ");
-  emit({ type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command } }] } });
-  execFileSync(program, rest, { stdio: ["ignore", "pipe", "pipe"] });
-}
+  const calls = readFileSync(join(state, "claude-calls.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as AgentCall);
+  const attempts = calls.filter((given) => !given.args.includes("--json-schema")).length;
+  const scenario = JSON.parse(readFileSync(join(state, "scenario.json"), "utf8")) as { agent?: Agent; agents?: Agent[] };
+  const agent = scenario.agents?.[attempts - 1] ?? scenario.agent ?? {};
+  const option = (name: string) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
+  const step = option("--json-schema") === undefined ? "planning" : "implementation";
+  const emit = (event: object) => {
+    call.write(`${JSON.stringify(event)}\n`);
+  };
+  /** Each start commits at a time of its own. Otherwise the same commit made twice in a second would be one. */
+  const time = `@${String(Math.floor(Date.now() / 1000) + calls.length)} +0000`;
+  const inOwnTime = { env: { ...env, GIT_AUTHOR_DATE: time, GIT_COMMITTER_DATE: time } };
 
-if (step === "implementation" && !agent.idle) {
-  const settings = JSON.parse(option("--settings") ?? "{}") as { attribution?: { commit?: string } };
-  const trailer = settings.attribution?.commit === "" ? [] : ["-m", "Co-Authored-By: Claude <noreply@anthropic.com>"];
-  if (agent.work === undefined) {
-    writeFileSync("work.txt", `${prompt}\n`, { flag: "a" });
-    bash("git", "add", "work.txt");
-  } else {
-    bash("sh", "-ec", agent.work);
-    bash("git", "add", "--all");
+  async function bash(program: string, ...rest: string[]) {
+    const command = [program, ...rest].join(" ");
+    emit({ type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command } }] } });
+    await need(call, program, rest, inOwnTime);
   }
-  bash("git", "commit", "--quiet", "-m", "Do the ticket", ...trailer);
-}
 
-if (agent.hang === step) {
-  if (agent.ignoresTerm) process.on("SIGTERM", () => undefined);
-  // Says that it hangs, and which process it is.
-  writeFileSync(join(state, "hanging"), String(process.pid));
-  await setTimeout(hangTime);
-}
+  emit({ type: "system", subtype: "init", model: option("--model") });
+  const review = reviewOf(prompt);
+  if (review !== undefined) return reviewAs(review);
+  if (prompt.includes("/skills/fix/SKILL.md")) return fixAs(agent.fix ?? {});
+  if (agent.crash === step) fail(call, 1, "stand-in: the agent crashed");
 
-const outOfQuota = agent.quota === step;
-const quota = outOfQuota ? "rejected" : agent.quotaWarning ? "allowed_warning" : "allowed";
-emit({
-  type: "rate_limit_event",
-  rate_limit_info: "quotaInfo" in agent ? agent.quotaInfo : { status: quota, resetsAt: 1798671000 },
-});
-const failed = agent.error === step || outOfQuota;
-emit({
-  type: "result",
-  subtype: failed ? "error_during_execution" : "success",
-  is_error: failed,
-  result: failed ? "stand-in: the API refused" : step === "planning" ? (agent.plan ?? "1. Do it.") : "",
-  ...(step === "implementation" && !failed ? { structured_output: "result" in agent ? (agent.result ?? undefined) : { status: "finished" } } : {}),
-  usage: { input_tokens: 4, output_tokens: 135 },
-});
-process.exitCode = failed ? 1 : 0;
-
-async function reviewAs(name: ReviewName) {
-  const tries = calls.filter((call) => reviewOf(call.prompt) === name).length;
-  const given = agent.reviews?.[name] ?? {};
-  const reviewer = Array.isArray(given) ? (given[tries - 1] ?? {}) : given;
-  if (reviewer.crash) crash("reviewer");
-  if (reviewer.work !== undefined) bash("sh", "-ec", reviewer.work);
-  await answer(reviewer, "result" in reviewer ? reviewer.result : { findings: reviewer.findings ?? [] });
-}
-
-async function fixAs(fixer: Fixer) {
-  if (!fixer.idle) {
-    bash("sh", "-ec", fixer.work ?? "echo fixed > fix.txt");
-    bash("git", "add", "--all");
-    bash("git", "commit", "--quiet", "-m", "Fix the findings");
+  if (step === "implementation" && !agent.idle) {
+    const settings = JSON.parse(option("--settings") ?? "{}") as { attribution?: { commit?: string } };
+    const trailer = settings.attribution?.commit === "" ? [] : ["-m", "Co-Authored-By: Claude <noreply@anthropic.com>"];
+    if (agent.work === undefined) {
+      writeFileSync(join(call.cwd, "work.txt"), `${prompt}\n`, { flag: "a" });
+      await bash("git", "add", "work.txt");
+    } else {
+      await bash("sh", "-ec", agent.work);
+      await bash("git", "add", "--all");
+    }
+    await bash("git", "commit", "--quiet", "-m", "Do the ticket", ...trailer);
   }
-  if (fixer.crash) crash("fixer");
-  const numbers = [...prompt.matchAll(/^## Finding (\d+)$/gm)].map(([, number]) => Number(number));
-  const answers = fixer.answers ?? numbers.map((finding) => ({ finding, fixed: true }));
-  await answer(fixer, "result" in fixer ? fixer.result : { answers });
-}
 
-function crash(who: string) {
-  console.error(`stand-in: the ${who} crashed`);
-  process.exit(1);
-}
+  if (agent.hang === step) await call.hang(state, agent.ignoresTerm === true);
 
-/** Ends a review or a fix round with this structured result, or null for none, unless it hangs or is out of quota. */
-async function answer({ hang, quota }: { hang?: boolean; quota?: boolean }, result: unknown) {
-  if (hang) {
-    writeFileSync(join(state, "hanging"), String(process.pid));
-    await setTimeout(hangTime);
-  }
-  emit({ type: "rate_limit_event", rate_limit_info: { status: quota ? "rejected" : "allowed", resetsAt: 1798671000 } });
+  const outOfQuota = agent.quota === step;
+  const quota = outOfQuota ? "rejected" : agent.quotaWarning ? "allowed_warning" : "allowed";
+  emit({
+    type: "rate_limit_event",
+    rate_limit_info: "quotaInfo" in agent ? agent.quotaInfo : { status: quota, resetsAt: 1798671000 },
+  });
+  const failed = agent.error === step || outOfQuota;
   emit({
     type: "result",
-    subtype: quota ? "error_during_execution" : "success",
-    is_error: quota === true,
-    result: quota ? "stand-in: the API refused" : "",
-    ...(!quota && { structured_output: result ?? undefined }),
+    subtype: failed ? "error_during_execution" : "success",
+    is_error: failed,
+    result: failed ? "stand-in: the API refused" : step === "planning" ? (agent.plan ?? "1. Do it.") : "",
+    ...(step === "implementation" && !failed ? { structured_output: "result" in agent ? (agent.result ?? undefined) : { status: "finished" } } : {}),
     usage: { input_tokens: 4, output_tokens: 135 },
   });
-  process.exitCode = quota ? 1 : 0;
-}
+  return failed ? 1 : 0;
+
+  async function reviewAs(name: ReviewName): Promise<number> {
+    const tries = calls.filter((given) => reviewOf(given.prompt) === name).length;
+    const given = agent.reviews?.[name] ?? {};
+    const reviewer = Array.isArray(given) ? (given[tries - 1] ?? {}) : given;
+    if (reviewer.crash) fail(call, 1, "stand-in: the reviewer crashed");
+    if (reviewer.work !== undefined) await bash("sh", "-ec", reviewer.work);
+    return answer(reviewer, "result" in reviewer ? reviewer.result : { findings: reviewer.findings ?? [] });
+  }
+
+  async function fixAs(fixer: Fixer): Promise<number> {
+    if (!fixer.idle) {
+      await bash("sh", "-ec", fixer.work ?? "echo fixed > fix.txt");
+      await bash("git", "add", "--all");
+      await bash("git", "commit", "--quiet", "-m", "Fix the findings");
+    }
+    if (fixer.crash) fail(call, 1, "stand-in: the fixer crashed");
+    const numbers = [...prompt.matchAll(/^## Finding (\d+)$/gm)].map(([, number]) => Number(number));
+    const answers = fixer.answers ?? numbers.map((finding) => ({ finding, fixed: true }));
+    return answer(fixer, "result" in fixer ? fixer.result : { answers });
+  }
+
+  /** Ends a review or a fix round with this structured result, or null for none, unless it hangs or is out of quota. */
+  async function answer({ hang, quota }: { hang?: boolean; quota?: boolean }, result: unknown): Promise<number> {
+    if (hang) await call.hang(state, false);
+    emit({ type: "rate_limit_event", rate_limit_info: { status: quota ? "rejected" : "allowed", resetsAt: 1798671000 } });
+    emit({
+      type: "result",
+      subtype: quota ? "error_during_execution" : "success",
+      is_error: quota === true,
+      result: quota ? "stand-in: the API refused" : "",
+      ...(!quota && { structured_output: result ?? undefined }),
+      usage: { input_tokens: 4, output_tokens: 135 },
+    });
+    return quota ? 1 : 0;
+  }
+});

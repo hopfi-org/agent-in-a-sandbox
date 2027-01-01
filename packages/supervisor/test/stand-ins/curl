@@ -1,0 +1,18 @@
+#!/bin/sh
+# Stands in for `curl` inside a "sandbox". Like the proxy of `sbx`, it answers
+# for a host that is blocked, with exit code 0. Past the proxy, nothing can be
+# reached. The stand-in for `sbx` says which hosts the sandbox can reach.
+direct=
+for url; do
+  case $url in --noproxy | telnet:*) direct=yes ;; esac
+done
+host=${url#*://}
+host=${host%%[:/]*}
+if [ -n "$direct" ]; then
+  echo "curl: (7) Failed to connect to $host" >&2
+  exit 7
+fi
+case " $STANDIN_REACHABLE " in
+  *" $host "*) ;;
+  *) echo "Approval required for $host" ;;
+esac
