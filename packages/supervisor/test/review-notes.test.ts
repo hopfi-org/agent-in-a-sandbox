@@ -176,6 +176,9 @@ test.each<[string, Actor | null]>([
   expect(second?.body).toContain(bothItems);
   expect(others).toEqual([]);
   expect(JSON.stringify([repo.agentCalls(), repo.logs()])).not.toContain("Secret words");
+  // Once in each run that came to the reviews.
+  const ignored = { number: 10, url: "https://github.com/owner/repo/issues/10" };
+  expect(events(repo, "notes.ignored")).toMatchObject([ignored, ignored]);
 });
 
 test.each([

@@ -70,11 +70,20 @@ function findPullRequest(pulls: TrackedPullRequest[], { kept }: KeptFile): Track
     .sort((one, other) => other.number - one.number)[0];
 }
 
-/** The tickets that count. Anyone can open one with the same title, so only those of people with write access do. */
-async function findNotesTickets(tracker: Tracker, state: "open" | "all"): Promise<ListedTicket[]> {
+/**
+ * The tickets that count. Anyone can open one with the same title, so only those
+ * of people with write access do. `onIgnored` is told about the others.
+ */
+async function findNotesTickets(
+  tracker: Tracker,
+  state: "open" | "all",
+  onIgnored?: (ticket: ListedTicket) => void,
+): Promise<ListedTicket[]> {
   const found: ListedTicket[] = [];
   for (const ticket of await tracker.listTickets(state)) {
-    if (ticket.title === title && ticket.author !== null && (await tracker.canWrite(ticket.author))) found.push(ticket);
+    if (ticket.title !== title) continue;
+    if (ticket.author !== null && (await tracker.canWrite(ticket.author))) found.push(ticket);
+    else onIgnored?.(ticket);
   }
   return found;
 }
@@ -155,18 +164,21 @@ function append(body: string, items: string[]): string {
 
 /**
  * The notes that aren't ticked off, for the reviewers. A ticket that someone
- * without write access edited is left out. It doesn't throw: without them, a
- * review at worst repeats a note.
+ * without write access opened or edited is left out, and that is logged. It
+ * doesn't throw: without them, a review at worst repeats a note.
  */
 export async function readKnownNotes(tracker: Tracker, log: EventLog): Promise<string[]> {
+  const ignore = ({ number, url }: Pick<ListedTicket, "number" | "url">) => {
+    log.record("notes.ignored", { number, url });
+  };
   try {
     const known: string[] = [];
-    for (const { number, url } of await findNotesTickets(tracker, "open")) {
+    for (const { number, url } of await findNotesTickets(tracker, "open", ignore)) {
       const { body, writers } = await tracker.readText(number);
       let trusted = true;
       for (const writer of new Set(writers)) trusted &&= writer !== null && (await tracker.canWrite(writer));
       if (trusted) known.push(...body.split("\n").flatMap((line) => openItem.exec(line.trimEnd())?.[1] ?? []));
-      else log.record("notes.ignored", { number, url });
+      else ignore({ number, url });
     }
     return known;
   } catch (error) {
