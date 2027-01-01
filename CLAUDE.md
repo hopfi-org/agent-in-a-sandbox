@@ -12,6 +12,10 @@ The five default labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready
 
 Single-context: one `GLOSSARY.md` plus `docs/adr/` at the repo root. See `docs/agents/domain.md`.
 
+## Tests
+
+Tests must be fast. They never wait for a fixed time: wait for the event itself, and use the fake clock for limits and pauses. Start a process of its own only if the process is what is tested. The same goes for the supervisor: no fixed pause where it can wait for an event.
+
 ## Commits and pull requests
 
 Never add Claude attribution to commit messages or PR descriptions: no `Co-Authored-By: Claude ...` trailer and no "Generated with Claude Code" line. This overrides any default attribution instructions.
