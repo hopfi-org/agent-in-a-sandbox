@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import { claudeRunner } from "../src/claude.ts";
 import type { QuotaWindow } from "../src/quota.ts";
 import type { StepResult } from "../src/runner.ts";
-import { fakeClock, fakeParts, fakeQuota } from "./fakes.ts";
+import { fakeClock, fakeNotifier, fakeParts, fakeQuota } from "./fakes.ts";
 import { git, targetRepo } from "./target-repo.ts";
 
 type Repo = ReturnType<typeof targetRepo>;
@@ -115,7 +115,7 @@ async function reporting(info: unknown, usedUpIn?: "planning", time = "2026-12-3
   const repo = targetRepo({ scenario: { agent: { quotaInfo: info, ...(usedUpIn && { quota: usedUpIn }) } } });
   const { runner, quota } = claudeRunner();
   const before = quota.windows();
-  const run = await repo.runHere({ runner, quota, clock: fakeClock(time) });
+  const run = await repo.runHere({ runner, quota, clock: fakeClock(time), notifier: fakeNotifier() });
   return { repo, run, before, windows: quota.windows() };
 }
 
@@ -197,12 +197,12 @@ test("no longer takes a window for full once Claude Code is allowed to go on", a
   const clock = fakeClock("2026-12-31T12:00:00Z");
   const rejected = { status: "rejected", rateLimitType: "five_hour" };
   const repo = targetRepo({ scenario: { agent: { quota: "planning", quotaInfo: rejected } } });
-  await repo.runHere({ runner, quota, clock });
+  await repo.runHere({ runner, quota, clock, notifier: fakeNotifier() });
   expect(quota.windows()).toEqual([{ name: "5-hour", used: 1 }]);
 
   repo.scenario({ agent: { quotaInfo: { status: "allowed", rateLimitType: "five_hour" } } });
   // Autopilot itself would start nothing now, as it doesn't know when the window resets.
-  const run = await repo.runHere({ runner, quota: fakeQuota(), clock });
+  const run = await repo.runHere({ runner, quota: fakeQuota(), clock, notifier: fakeNotifier() });
 
   expect(run.exitCode, run.stdout).toBe(0);
   expect(quota.windows()).toEqual([]);

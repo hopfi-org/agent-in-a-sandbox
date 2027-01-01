@@ -173,8 +173,8 @@ export function targetRepo(
       return spawn(process.execPath, [cli, ...args], { cwd: checkout, env, stdio: "ignore" });
     },
     /** Starts a run and, once it is ready for that, interrupts it as a terminal does: with its whole process group. */
-    async runUntil(ready: () => boolean, signal: NodeJS.Signals = "SIGINT", times = 1, apart = 500) {
-      const child = spawn(process.execPath, [cli, "run", "3"], { cwd: checkout, env, detached: true });
+    async runUntil(ready: () => boolean, signal: NodeJS.Signals = "SIGINT", times = 1, apart = 500, args = ["run", "3"]) {
+      const child = spawn(process.execPath, [cli, ...args], { cwd: checkout, env, detached: true });
       const output = { stdout: "", stderr: "" };
       child.stdout.setEncoding("utf8").on("data", (chunk: string) => (output.stdout += chunk));
       child.stderr.setEncoding("utf8").on("data", (chunk: string) => (output.stderr += chunk));
@@ -269,10 +269,26 @@ export function targetRepo(
     /** Every `sbx` call so far, as its list of arguments. */
     sbxCalls: () => lines(join(standIn, "calls.jsonl")).map((line) => JSON.parse(line) as string[]),
     sandboxes: () => (existsSync(join(standIn, "sandboxes")) ? readdirSync(join(standIn, "sandboxes")) : []),
+    /** Makes `osascript` a program that only keeps its arguments, and returns those of each call. */
+    installOsascript() {
+      const script = join(bin, "osascript.mjs");
+      const calls = join(root, "osascript-calls.jsonl");
+      const note = `appendFileSync(${JSON.stringify(calls)}, JSON.stringify(process.argv.slice(2)) + "\\n");`;
+      writeFileSync(script, `import { appendFileSync } from "node:fs";\n${note}\n`);
+      writeFileSync(join(bin, "osascript"), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 });
+      return () => lines(calls).map((line) => JSON.parse(line) as string[]);
+    },
+    /** The saved summary of each run, oldest run first. */
+    summaries() {
+      const directory = join(home, "logs");
+      const files = readdirSync(directory).filter((file) => file.endsWith(".md"));
+      return files.sort().map((file) => ({ path: join(directory, file), text: readFileSync(join(directory, file), "utf8") }));
+    },
     /** The events of each run's log, oldest run first. */
     logs() {
       const directory = join(home, "logs");
       return readdirSync(directory)
+        .filter((file) => file.endsWith(".jsonl"))
         .sort()
         .map((file) => lines(join(directory, file)).map((line) => JSON.parse(line) as Record<string, unknown>));
     },

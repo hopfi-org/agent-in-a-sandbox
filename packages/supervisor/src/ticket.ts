@@ -1,5 +1,5 @@
 import type { EventLog } from "./event-log.ts";
-import type { Login, OpenPullRequest, TrackedComment, TrackedPullRequest, TrackedText, Tracker } from "./tracker.ts";
+import type { OpenPullRequest, TrackedComment, TrackedPullRequest, TrackedText, TrackedTicket, Tracker } from "./tracker.ts";
 
 /** An attempt may start. */
 export const readyLabel = "ready-for-agent";
@@ -49,63 +49,79 @@ export interface Spec {
   body: string;
 }
 
+/** What was read to decide about a ticket. Nobody has checked who wrote the texts, so they are for the user only and never for an agent. */
+interface Looked {
+  tracked: TrackedTicket | null;
+  /** Those of this ticket only. */
+  openPullRequests: TrackedPullRequest[];
+  /** Missing if the label was never applied. */
+  approvalId?: string;
+}
+
 /** The title is for the pull request only: nobody checks who wrote it, so no attempt sees it. */
-export type Acceptance =
-  | {
-      accepted: true;
-      title: string;
-      ticket: Ticket;
-      /** For the spec review only: a ticket is meant to be complete, so no attempt sees it. */
-      spec: Spec | undefined;
-      /** Identifies the time the label was last applied. Applying it again is a new approval. */
-      approvalId: string;
-    }
-  | {
-      accepted: false;
-      reason: string;
-      /** The same without naming the ticket. */
-      problems: string;
-      /** Its pull request was closed without being merged, but it still has the label from before that. */
-      rejected: boolean;
-    };
+export type Acceptance = Looked &
+  (
+    | {
+        accepted: true;
+        title: string;
+        ticket: Ticket;
+        /** For the spec review only: a ticket is meant to be complete, so no attempt sees it. */
+        spec: Spec | undefined;
+        /** Identifies the time the label was last applied. Applying it again is a new approval. */
+        approvalId: string;
+      }
+    | {
+        accepted: false;
+        reason: string;
+        /** The same without naming the ticket. */
+        problems: string;
+        /** Its pull request was closed without being merged, but it still has the label from before that. */
+        rejected: boolean;
+        /** Open blockers are all that is wrong. */
+        onlyBlocked: boolean;
+      }
+  );
+
+/** Whether everyone who wrote or edited the text has write access. */
+export async function byCollaborators(tracker: Tracker, { writers }: TrackedText): Promise<boolean> {
+  for (const writer of writers) if (writer === null || !(await tracker.canWrite(writer))) return false;
+  return true;
+}
 
 /**
  * Decides whether a ticket may be worked on. It changes nothing. With the URL of
  * a spec, only tickets of that spec may.
  */
 export async function acceptTicket(tracker: Tracker, number: number, log: EventLog, specUrl?: string): Promise<Acceptance> {
-  const refuse = (problems: string, rejected = false): Acceptance => {
-    return { accepted: false, reason: `Ticket #${String(number)} was refused: ${problems}.`, problems, rejected };
-  };
   // Before the ticket: a label that is applied in between is then never taken for an older one.
   const pulls = ofTicket(await tracker.listPullRequests(), number);
   const tracked = await tracker.readTicket(number);
+  const open = pulls.filter((pull) => pull.open);
+  const lastLabelled = tracked?.labelled.findLast((event) => event.label === readyLabel);
+  const looked: Looked = { tracked, openPullRequests: open, ...(lastLabelled && { approvalId: lastLabelled.id }) };
   if (tracked === null) {
-    return { accepted: false, reason: `There is no ticket #${String(number)}.`, problems: "it doesn't exist", rejected: false };
+    const reason = `There is no ticket #${String(number)}.`;
+    return { ...looked, accepted: false, reason, problems: "it doesn't exist", rejected: false, onlyBlocked: false };
   }
+  const refuse = (problems: string, { rejected = false, onlyBlocked = false } = {}): Acceptance => {
+    const reason = `Ticket #${String(number)} was refused: ${problems}.`;
+    return { ...looked, accepted: false, reason, problems, rejected, onlyBlocked };
+  };
   // At once: whatever else is the matter with it is nobody's business here.
   if (specUrl !== undefined && tracked.parent?.url !== specUrl) return refuse("it isn't a ticket of the spec");
 
-  const isCollaborator = async (login: Login | null) => login !== null && (await tracker.canWrite(login));
-  const byCollaborators = async ({ writers }: TrackedText) => {
-    for (const writer of writers) if (!(await isCollaborator(writer))) return false;
-    return true;
-  };
-
   const problems: string[] = [];
-  const lastLabelled = tracked.labelled.findLast((event) => event.label === readyLabel);
   if (!tracked.open) problems.push("it is closed");
   if (!tracked.labels.includes(readyLabel)) problems.push(`it doesn't have the label ${readyLabel}`);
   else {
     const by = lastLabelled?.by ?? null;
-    if (!(await isCollaborator(by))) {
+    if (by === null || !(await tracker.canWrite(by))) {
       problems.push(`${readyLabel} was applied by ${by ?? "unknown"}, who doesn't have write access`);
     }
   }
-  if (!(await byCollaborators(tracked))) problems.push("its body was written or edited by someone without write access");
+  if (!(await byCollaborators(tracker, tracked))) problems.push("its body was written or edited by someone without write access");
   const openBlockers = tracked.blockers.filter((blocker) => blocker.open);
   if (openBlockers.length > 0) problems.push(`it is blocked by ${openBlockers.map((b) => `#${String(b.number)}`).join(", ")}`);
-  const open = pulls.filter((pull) => pull.open);
   if (open.length > 0) problems.push(`it already has an open pull request: ${open.map(({ url }) => url).join(", ")}`);
   const turnedDown = findTurnedDown(pulls);
   // GitHub's times are in whole seconds. In the same second, the label may have come first.
@@ -120,13 +136,16 @@ export async function acceptTicket(tracker: Tracker, number: number, log: EventL
   }
 
   if (problems.length > 0 || !lastLabelled) {
-    return refuse(problems.join("; "), rejected && tracked.labels.includes(readyLabel));
+    return refuse(problems.join("; "), {
+      rejected: rejected && tracked.labels.includes(readyLabel),
+      onlyBlocked: problems.length === 1 && openBlockers.length > 0,
+    });
   }
 
   const keepCollaborators = async <T extends TrackedComment>(all: T[]): Promise<T[]> => {
     const kept: T[] = [];
     for (const comment of all) {
-      if (await byCollaborators(comment)) kept.push(comment);
+      if (await byCollaborators(tracker, comment)) kept.push(comment);
       else log.record("comment.ignored", { author: comment.author, url: comment.url });
     }
     return kept;
@@ -143,12 +162,12 @@ export async function acceptTicket(tracker: Tracker, number: number, log: EventL
   let spec: Spec | undefined;
   const { parent } = tracked;
   if (parent !== null && parent.body.trim() !== "") {
-    if (await byCollaborators(parent)) spec = { number: parent.number, body: parent.body };
+    if (await byCollaborators(tracker, parent)) spec = { number: parent.number, body: parent.body };
     else log.record("spec.ignored", { number: parent.number, url: parent.url });
   }
   const allowedProtectedPaths = listedPaths(sections.get(pathsHeading.toLowerCase()) ?? []);
   const ticket = { number, body: tracked.body, comments, ...(rejection && { rejected: rejection }), allowedProtectedPaths };
-  return { accepted: true, title: tracked.title, ticket, spec, approvalId: lastLabelled.id };
+  return { ...looked, accepted: true, title: tracked.title, ticket, spec, approvalId: lastLabelled.id };
 }
 
 /**

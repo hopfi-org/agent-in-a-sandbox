@@ -2,6 +2,7 @@
 import { claudeRunner } from "./claude.ts";
 import { systemClock } from "./clock.ts";
 import { main } from "./command.ts";
+import { macNotifier } from "./notifier.ts";
 
-// The only place that decides which agent program and which clock a run uses.
-process.exitCode = await main(process.argv.slice(2), { ...claudeRunner(), clock: systemClock });
+// The only place that decides which agent program, clock and notifications a run uses.
+process.exitCode = await main(process.argv.slice(2), { ...claudeRunner(), clock: systemClock, notifier: macNotifier });

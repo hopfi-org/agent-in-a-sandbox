@@ -29,6 +29,9 @@ export function codeBlock(text: string): string {
   return `${fence}\n${text}\n${fence}`;
 }
 
+/** The text as it was before `withoutMentions`. */
+export const withMentions = (text: string) => text.replaceAll("@\u200b", "@");
+
 /** Puts an invisible space after each @ outside code, so that the text can't notify anyone. */
 export const withoutMentions = (text: string) =>
   text.replace(/((?<!\\)`[^`\n]*`)|(?<![a-z0-9])@(?=\w)/gi, (_match, code: string | undefined) => code ?? "@\u200b");

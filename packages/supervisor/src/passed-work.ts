@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import type { PassedAttempt } from "./attempt.ts";
 import type { ReviewResults, Unresolved } from "./review.ts";
+import { complain } from "./say.ts";
 import type { Verdict } from "./verdict.ts";
 import { writeWhole } from "./write-file.ts";
 
@@ -46,7 +47,7 @@ export class PassedWorkFile {
     try {
       return existsSync(this.path) ? (JSON.parse(readFileSync(this.path, "utf8")) as PassedWork) : undefined;
     } catch (error) {
-      console.error(`Earlier work can't be continued, because ${this.path} can't be read: ${(error as Error).message}`);
+      complain(`Earlier work can't be continued, because ${this.path} can't be read: ${(error as Error).message}`);
       return undefined;
     }
   }
@@ -55,7 +56,7 @@ export class PassedWorkFile {
     try {
       writeWhole(this.path, JSON.stringify(work));
     } catch (error) {
-      console.error(`If this run is stopped, a later one may not continue its work: ${(error as Error).message}`);
+      complain(`If this run is stopped, a later one may not continue its work: ${(error as Error).message}`);
     }
   }
 
@@ -63,7 +64,7 @@ export class PassedWorkFile {
     try {
       rmSync(this.path, { force: true });
     } catch (error) {
-      console.error(`${this.path} is no longer needed, but could not be deleted: ${(error as Error).message}`);
+      complain(`${this.path} is no longer needed, but could not be deleted: ${(error as Error).message}`);
     }
   }
 }

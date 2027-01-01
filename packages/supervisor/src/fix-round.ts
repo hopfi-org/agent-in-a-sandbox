@@ -7,6 +7,7 @@ import type { FinishedFix, PassedWork } from "./passed-work.ts";
 import { waitForReset } from "./quota.ts";
 import { runReviews, type Finding, type ReviewResults, type Reviews, type ReviewsResult, type Unresolved } from "./review.ts";
 import type { Parts } from "./runner.ts";
+import { say } from "./say.ts";
 import type { Spec } from "./ticket.ts";
 import { reachVerdict } from "./verdict.ts";
 
@@ -97,7 +98,7 @@ export async function reviewAndFix(input: Input): Promise<Reviewed | Outcome> {
         kept += fix.kept;
         onProgress(report());
         if (fix.kind !== "out of quota") break;
-        if (fixBranch !== undefined) console.log(`The fix round's unfinished work is on ${fixBranch}.`);
+        if (fixBranch !== undefined) say(`The fix round's unfinished work is on ${fixBranch}.`);
         await waitForReset(fix.pause, parts.clock, { log, interrupted: sbx.interrupted });
       }
       if (fix.kind === "stopped") return notFixed(fix);

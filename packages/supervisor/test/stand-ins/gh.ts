@@ -206,7 +206,10 @@ if (args[0] === "repo" && args[1] === "view") {
   const to = from + subIssuesPerPage;
   const subIssues = {
     pageInfo: { hasNextPage: to < all.length, endCursor: String(to) },
-    nodes: all.slice(from, to).map(({ number, repo, state }) => ({ number, state, repository: { nameWithOwner: repo } })),
+    nodes: all.slice(from, to).map(({ number, repo, state }) => ({
+      ...{ number, state, repository: { nameWithOwner: repo } },
+      url: `https://${host}/${repo}/issues/${String(number)}`,
+    })),
   };
   print({ data: { repository: { issue: { url: `https://${host}/owner/repo/issues/${String(number)}`, subIssues } } } });
 } else if (args[0] === "api" && args.includes("graphql") && field("query")?.startsWith("query")) {
@@ -273,6 +276,7 @@ if (args[0] === "repo" && args[1] === "view") {
         state: pull.open ? "open" : "closed",
         closed_at: closed,
         merged_at: pull.merged ? closed : null,
+        draft: pull.draft,
         head: { ref: pull.head, repo: pull.from === null ? null : { full_name: pull.from } },
       },
     ];

@@ -100,6 +100,7 @@ Each stage starts with its own design session, spec and tickets. The open questi
 - Review passing work in three separate passes: coding standards, match with the spec, and weakened checks. Must-fix findings get one fix round. Pull requests with nothing left to fix open as ready for review instead of draft. [The verdict still decides](adr/0010-reviews-advise-the-verdict-decides.md).
 - Keep passed work on the host until its pull request is open. A run that was stopped continues it at the first review, fix round or pull request that hasn't finished. Applying `ready-for-agent` again or changing the ticket's text forces a new attempt.
 - Collect notes in one ticket for a later session. Once a pull request is merged, the next run adds its notes to the open ticket "Review notes". Reviewers get the ones that aren't ticked off, so that they don't repeat them.
+- Say what a human has to do whenever work can only go on with their help: a summary in the terminal and in a file, and one notification for each wait.
 - Redo pull requests that conflict with `main`, and leave rejected ones until a human makes the ticket ready again.
 
 The details are in the [spec](https://github.com/hopfi-org/agent-in-a-sandbox/issues/30). Reviews are built and released first, so that Autopilot already reviews the rest of its work on this stage.

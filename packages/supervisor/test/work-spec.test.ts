@@ -110,8 +110,8 @@ test("starts a ticket only once its blocker is merged and closed, from the new m
   expect(clock.waits).toEqual(["2030-05-01T12:05:00.000Z", "2030-05-01T12:10:00.000Z", "2030-05-01T12:15:00.000Z"]);
   // Once for each stretch of waiting.
   expect(stdout.match(/No ticket can be worked on now/g)).toHaveLength(2);
-  expect(stdout.match(/^#4: it is blocked by #3$/gm)).toHaveLength(1);
-  expect(stdout).toMatch(/^#3: it already has an open pull request: \S+\/pull\/101$/m);
+  expect(stdout.match(/^- #4 \(\S+\/issues\/4\): it is blocked by #3$/gm)).toHaveLength(1);
+  expect(stdout).toMatch(/^- \S+\/pull\/101 \(ticket #3\): ready$/m);
   expect(stdout).toContain("Looking at GitHub every 5 minutes.");
   const [first, second] = repo.pullRequests().map(({ head }) => repo.remoteBranches()[head] ?? "");
   expect(() => git(repo.remote, "merge-base", "--is-ancestor", String(first), String(second))).not.toThrow();
@@ -155,7 +155,7 @@ test("doesn't repeat a ticket whose label GitHub refuses to change", async () =>
 
   expect(attempted(repo)).toEqual([3]);
   expect(results(stdout)).toEqual(["Question (ticket #3)"]);
-  expect(stdout).toContain("#3: it was already worked on, and ready-for-agent hasn't been applied since");
+  expect(stdout).toContain("#issuecomment-1 (ticket #3)\n  > Which colour?\n");
 });
 
 test("leaves tickets outside the spec alone, also one with the number of a ticket in another repo", async () => {
@@ -167,7 +167,7 @@ test("leaves tickets outside the spec alone, also one with the number of a ticke
 
   expect(pulled(repo)).toEqual([3]);
   expect(attempted(repo)).toEqual([3]);
-  expect(stdout).toContain("github.com/owner/other#6: it is in another repo");
+  expect(stdout).toContain("- github.com/owner/other#6 (https://github.com/owner/other/issues/6): it is in another repo");
   expect([repo.issue(4), repo.issue(6)]).toEqual(before);
 });
 
