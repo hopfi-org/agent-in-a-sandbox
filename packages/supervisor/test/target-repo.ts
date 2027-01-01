@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterAll, onTestFinished } from "vitest";
 import { claudeRunner } from "../src/claude.ts";
 import { systemClock } from "../src/clock.ts";
@@ -30,6 +31,8 @@ export function git(cwd: string, ...args: string[]) {
 /** Where the real programs are that Autopilot and the stand-ins need. */
 const realPrograms = execFileSync("which", ["git", "sh", "mkdir", "rm"], { encoding: "utf8" }).trim().split("\n");
 const standIns = join(import.meta.dirname, "stand-ins");
+/** Lets a process of Autopilot's own look up every host without the network. */
+export const withoutNetwork = [`--import=${pathToFileURL(join(standIns, "dns.ts")).href}`];
 
 /** What is on `main`. */
 interface Content {
@@ -224,13 +227,13 @@ export function targetRepo(
       return command.ended;
     },
     /** Starts the command as a process of its own, with the stand-ins as real programs. */
-    startProcess(args: string[] = ["run", "3"]) {
+    startProcess(args: string[] = ["run", "3"], nodeOptions: string[] = []) {
       const program = (name: string, script = "program.ts") =>
         `#!/bin/sh\nexec "${process.execPath}" "${join(standIns, script)}" ${script === "program.ts" ? name : ""} "$@"\n`;
       for (const name of ["sbx", "gh"]) writeFileSync(join(bin, name), program(name), { mode: 0o755 });
       writeFileSync(join(sandboxBin, "claude"), program("claude"), { mode: 0o755 });
       writeFileSync(join(sandboxBin, "timeout"), program("timeout", "timeout.ts"), { mode: 0o755 });
-      const child = spawn(process.execPath, [cli, ...args], { cwd: checkout, env });
+      const child = spawn(process.execPath, [...nodeOptions, cli, ...args], { cwd: checkout, env });
       const output = { stdout: "", stderr: "" };
       child.stdout.setEncoding("utf8").on("data", (chunk: string) => (output.stdout += chunk));
       child.stderr.setEncoding("utf8").on("data", (chunk: string) => (output.stderr += chunk));
