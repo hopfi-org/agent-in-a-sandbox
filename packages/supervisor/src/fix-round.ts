@@ -3,14 +3,18 @@ import { runFix, type Answer, type FixResult } from "./fix.ts";
 import { git } from "./git.ts";
 import { interruptedText } from "./interruption.ts";
 import type { Outcome } from "./outcome.ts";
+import type { FinishedFix, PassedWork } from "./passed-work.ts";
 import { waitForReset } from "./quota.ts";
-import { runReviews, type Finding, type Reviews, type ReviewsResult, type Unresolved } from "./review.ts";
+import { runReviews, type Finding, type ReviewResults, type Reviews, type ReviewsResult, type Unresolved } from "./review.ts";
 import type { Parts } from "./runner.ts";
 import type { Spec } from "./ticket.ts";
 import { reachVerdict } from "./verdict.ts";
 
 interface Input extends AttemptInput {
-  attempt: PassedAttempt;
+  /** The work, and what has been done with it. Each step that ends is added. */
+  work: PassedWork;
+  /** Keeps the work as it is now, for a later run. */
+  save: () => void;
   spec: Spec | undefined;
   parts: Parts;
   /** Told where the work is, each time that changes. */
@@ -27,10 +31,12 @@ interface Reviewed {
 /**
  * Has passing work reviewed. If something must be fixed, one agent gets one
  * chance to do so, and what comes of it is reviewed again. A fix that can't be
- * used is dropped, so that the work is never worse than it was.
+ * used is dropped, so that the work is never worse than it was. Steps that
+ * have ended already, in an earlier run, aren't repeated.
  */
 export async function reviewAndFix(input: Input): Promise<Reviewed | Outcome> {
-  const { attempt, ticket, spec, clone, config, sbx, log, parts, onProgress } = input;
+  const { work, save, ticket, spec, clone, config, sbx, log, parts, onProgress } = input;
+  const { attempt } = work;
   const { base, branch } = attempt;
   let { verdict } = attempt;
   /** The branch with what the fix round made, as long as it isn't on the attempt's. */
@@ -52,69 +58,89 @@ export async function reviewAndFix(input: Input): Promise<Reviewed | Outcome> {
     attempt: { ...attempt, verdict, report: report() },
     reviews,
   });
-  const review = async (unresolved: Unresolved[]): Promise<ReviewsResult> => {
-    const work = { clone, base, tip: verdict.tip };
-    const { reviewModel: model, longestQuotaWaitHours } = config;
-    const reviews = await runReviews({ ticket, spec, ...work, unresolved, model, longestQuotaWaitHours, sbx, log, parts });
+  const review = async (done: ReviewResults, unresolved: Unresolved[]): Promise<ReviewsResult> => {
+    const reviews = await runReviews({
+      ...{ ticket, spec, clone, base, tip: verdict.tip, unresolved, done, onDone: save },
+      ...{ model: config.reviewModel, longestQuotaWaitHours: config.longestQuotaWaitHours, sbx, log, parts },
+    });
     reviews.keptSandboxes.forEach(couldNotDelete);
     onProgress(report());
     return reviews;
   };
 
+  const ended = (fix: FinishedFix): FinishedFix => {
+    work.fix = fix;
+    save();
+    return fix;
+  };
+  const withoutFix = (reason: string): FinishedFix => {
+    const fix = ended({ dropped: reason, ...(fixBranch !== undefined && { branch: fixBranch }) });
+    log.record("fix.dropped", { reason });
+    return fix;
+  };
+  /** The fix round up to the verdict on what it made. */
+  const fixRound = async (findings: Finding[]): Promise<FinishedFix | Outcome> => {
+    try {
+      let fix: FixResult;
+      for (;;) {
+        fix = await runFix({ attempt, findings, ticket, clone, config, sbx, log, parts });
+        fixBranch = fix.branch;
+        kept += fix.kept;
+        onProgress(report());
+        if (fix.kind !== "out of quota") break;
+        if (fixBranch !== undefined) console.log(`The fix round's unfinished work is on ${fixBranch}.`);
+        await waitForReset(fix.pause, parts.clock, { log, interrupted: sbx.interrupted });
+      }
+      if (fix.kind === "stopped") return notFixed(fix.reason);
+      if (fix.kind === "dropped") return withoutFix(fix.reason);
+
+      let fixed = verdict;
+      if ((await git(clone, "rev-parse", fix.branch)) !== verdict.tip) {
+        try {
+          fixed = await reachVerdict({ ticket, clone, base, branch: fix.branch, config, sbx, log });
+        } catch (error) {
+          if (sbx.interrupted.aborted) return notFixed(interruptedText);
+          return withoutFix(`No verdict could be reached on the fix. ${(error as Error).message}`);
+        }
+        if (fixed.keptSandbox !== undefined) couldNotDelete(fixed.keptSandbox);
+        if (!fixed.passed) {
+          if (sbx.interrupted.aborted) return notFixed(interruptedText);
+          return withoutFix(`Verdict on the fix: fail. ${fixed.reason}`);
+        }
+      }
+
+      // Kept before the branch moves: a later run moves it again, if this one doesn't get to it.
+      const used = ended({ verdict: fixed, unresolved: unresolvedOf(findings, fix.answers) });
+      try {
+        // A later attempt looks for earlier work on the attempt's branch, so that has to hold what is pushed.
+        await git(clone, "branch", "--move", "--force", fix.branch, branch);
+      } catch (error) {
+        return withoutFix((error as Error).message);
+      }
+      fixBranch = undefined;
+      return used;
+    } catch (error) {
+      return notFixed((error as Error).message);
+    }
+  };
+
   onProgress(report());
-  const first = await review([]);
+  const first = await review(work.first, []);
   if (first.kind === "stopped") return notReviewed(first.reason);
   const findings = first.findings.filter(({ level }) => level === "must fix");
   if (findings.length === 0) return reviewed(first);
 
-  const withoutFix = (reason: string): Reviewed => {
-    log.record("fix.dropped", { reason });
-    return reviewed({ ...first, droppedFix: reason });
-  };
-  let unresolved: Unresolved[];
-  try {
-    let fix: FixResult;
-    for (let start = 1; ; start++) {
-      fix = await runFix({ attempt, findings, start, ticket, clone, config, sbx, log, parts });
-      fixBranch = fix.branch;
-      kept += fix.kept;
-      onProgress(report());
-      if (fix.kind !== "out of quota") break;
-      if (fixBranch !== undefined) console.log(`The fix round's unfinished work is on ${fixBranch}.`);
-      await waitForReset(fix.pause, parts.clock, { log, interrupted: sbx.interrupted });
-    }
-    if (fix.kind === "stopped") return notFixed(fix.reason);
-    if (fix.kind === "dropped") return withoutFix(fix.reason);
-
-    unresolved = unresolvedOf(findings, fix.answers);
-    let fixed = verdict;
-    if ((await git(clone, "rev-parse", fix.branch)) !== verdict.tip) {
-      try {
-        fixed = await reachVerdict({ ticket, clone, base, branch: fix.branch, config, sbx, log });
-      } catch (error) {
-        if (sbx.interrupted.aborted) return notFixed(interruptedText);
-        return withoutFix(`No verdict could be reached on the fix. ${(error as Error).message}`);
-      }
-      if (fixed.keptSandbox !== undefined) couldNotDelete(fixed.keptSandbox);
-      if (sbx.interrupted.aborted) return notFixed(interruptedText);
-      if (!fixed.passed) return withoutFix(`Verdict on the fix: fail. ${fixed.reason}`);
-    }
-
-    try {
-      // A later attempt looks for earlier work on the attempt's branch, so that has to hold what is pushed.
-      await git(clone, "branch", "--move", "--force", fix.branch, branch);
-    } catch (error) {
-      return withoutFix((error as Error).message);
-    }
-    fixBranch = undefined;
-    verdict = fixed;
-    onProgress(report());
-  } catch (error) {
-    return notFixed((error as Error).message);
+  const fix = work.fix ?? (await fixRound(findings));
+  if ("kind" in fix) return fix;
+  if ("dropped" in fix) {
+    fixBranch = fix.branch;
+    return reviewed({ ...first, droppedFix: fix.dropped });
   }
+  ({ verdict } = fix);
+  onProgress(report());
 
   // Whatever these find: there is never a second fix round.
-  const second = await review(unresolved);
+  const second = await review(work.second, fix.unresolved);
   return second.kind === "stopped" ? notReviewed(second.reason) : reviewed(second);
 }
 

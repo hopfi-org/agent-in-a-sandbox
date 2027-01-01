@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { writeWhole } from "./write-file.ts";
 
 /** Why an attempt failed. */
 export interface Failure {
@@ -45,10 +45,7 @@ export class Failures {
     this.save();
   }
 
-  /** Written aside first, so that a crash can't leave half a file. */
   private save(): void {
-    mkdirSync(dirname(this.path), { recursive: true });
-    writeFileSync(`${this.path}.new`, JSON.stringify(this.recorded));
-    renameSync(`${this.path}.new`, this.path);
+    writeWhole(this.path, JSON.stringify(this.recorded));
   }
 }

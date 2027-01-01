@@ -43,6 +43,9 @@ export interface Reviews {
   droppedFix?: string;
 }
 
+/** The reviews that are over: what each found, or that it didn't finish in all its tries. */
+export type ReviewResults = Partial<Record<ReviewName, Finding[] | "missing">>;
+
 export type ReviewsResult =
   | ({ kind: "reviewed" } & Reviews)
   /** Nothing more can be reviewed in this run. */
@@ -89,6 +92,10 @@ export interface ReviewInput {
   tip: string;
   /** What an earlier fix round left as it is. Empty in the first reviews. */
   unresolved: Unresolved[];
+  /** The reviews of exactly this commit that are over already. Those that end are added. */
+  done: ReviewResults;
+  /** Called each time one was added. */
+  onDone: () => void;
   model: string;
   longestQuotaWaitHours: number;
   sbx: Sbx;
@@ -103,30 +110,34 @@ type Try =
   | { ok: false; reason: string; pause: Pause };
 
 /**
- * Has one agent after the other review the commits that passed. It doesn't
- * throw, so that the caller can always say where the work is.
+ * Has one agent after the other review the commits that passed, as far as that
+ * isn't done. It doesn't throw, so that the caller can always say where the work is.
  */
 export async function runReviews(input: ReviewInput): Promise<ReviewsResult> {
-  const { sbx, log, parts } = input;
-  const findings: Finding[] = [];
-  const missing: ReviewName[] = [];
+  const { sbx, log, parts, done, onDone } = input;
+  const names = Object.keys(reviewNames) as ReviewName[];
+  const open = names.filter((review) => done[review] === undefined);
   const keptSandboxes: string[] = [];
   const stopped = (reason: string): ReviewsResult => ({ kind: "stopped", reason, keptSandboxes });
   const interrupted = () => sbx.interrupted.aborted;
+  const end = (review: ReviewName, result: Finding[] | "missing") => {
+    done[review] = result;
+    onDone();
+  };
   try {
     // A fix round has the reviews run twice. This tells the two rounds apart in the log.
-    log.record("reviews.started");
-    for (const review of Object.keys(reviewNames) as ReviewName[]) {
-      let found: Finding[] | undefined;
-      for (let number = 1; number <= tries && found === undefined; ) {
+    if (open.length > 0) log.record("reviews.started");
+    for (const review of open) {
+      for (let number = 1; done[review] === undefined; ) {
         if (interrupted()) return stopped(interruptedText);
         const result = await tryReview(input, review, keptSandboxes);
-        if (interrupted()) return stopped(interruptedText);
+        // Kept even if the run was interrupted meanwhile: it needn't be done again.
         if (result.ok) {
-          found = result.findings;
+          end(review, result.findings);
           log.record("review.finished", { review, findings: result.findings });
           continue;
         }
+        if (interrupted()) return stopped(interruptedText);
         log.record("review.failed", { review, try: number, reason: result.reason });
         if ("pause" in result) {
           if (result.pause.kind === "end") return stopped(result.pause.reason);
@@ -134,15 +145,19 @@ export async function runReviews(input: ReviewInput): Promise<ReviewsResult> {
           continue;
         }
         console.log(`The ${reviewNames[review]} review failed, try ${String(number)} of ${String(tries)}: ${result.reason}`);
+        if (number === tries) end(review, "missing");
         number++;
       }
-      if (found === undefined) missing.push(review);
-      else findings.push(...found);
     }
   } catch (error) {
     return stopped((error as Error).message);
   }
-  return { kind: "reviewed", findings, missing, keptSandboxes };
+  // In the order of the reviews, whichever run did them: the fix round counts the findings.
+  const findings = names.flatMap((review) => {
+    const result = done[review];
+    return result === undefined || result === "missing" ? [] : result;
+  });
+  return { kind: "reviewed", findings, missing: names.filter((review) => done[review] === "missing"), keptSandboxes };
 }
 
 /** One try of one review, in a sandbox of its own. Nothing is ever fetched from it. */

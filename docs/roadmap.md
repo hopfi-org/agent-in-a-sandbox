@@ -97,6 +97,7 @@ Each stage starts with its own design session, spec and tickets. The open questi
 - Work through the frontier of one spec in the order listed on GitHub, still one attempt at a time. Tickets [wait until their blockers are merged](adr/0009-tickets-wait-for-merged-blockers.md).
 - Leave part of the quota to the user, wait if it resets soon, and end if it doesn't. The supervisor knows the quota only through an interface. Waiting does not count towards the time or attempt limit.
 - Review passing work in three separate passes: coding standards, match with the spec, and weakened checks. Must-fix findings get one fix round. Pull requests with nothing left to fix open as ready for review instead of draft. [The verdict still decides](adr/0010-reviews-advise-the-verdict-decides.md).
+- Keep passed work on the host until its pull request is open. A run that was stopped continues it at the first review, fix round or pull request that hasn't finished. Applying `ready-for-agent` again or changing the ticket's text forces a new attempt.
 - Collect notes in one ticket for a later session.
 - Redo pull requests that conflict with `main`, and leave rejected ones until a human makes the ticket ready again.
 
