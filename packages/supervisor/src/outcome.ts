@@ -13,9 +13,16 @@ export interface Outcome {
   message: string;
   /** It stopped early only because this ticket may not be worked on. Others may. */
   refused?: true;
+  /** It stopped early for a reason that doesn't go away by waiting. */
+  lasting?: true;
+  /** The result isn't on the ticket, because GitHub couldn't be changed. */
+  unsettled?: true;
   /** The ticket it is about, if the command works on several. */
   ticket?: number;
 }
+
+/** A problem that doesn't go away by waiting, such as a missing login. */
+export class LastingProblem extends Error {}
 
 /** What the user is told. It is a single line if the command works on several tickets. */
 export function reportOf({ kind, message, ticket }: Outcome): string {

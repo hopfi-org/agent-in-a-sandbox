@@ -1,3 +1,5 @@
+import { LastingProblem } from "./outcome.ts";
+
 export const configFileName = "autopilot.config.json";
 
 export interface Config {
@@ -19,7 +21,7 @@ export interface Config {
 }
 
 /** A problem with the configuration that the user can fix. */
-export class ConfigError extends Error {}
+export class ConfigError extends LastingProblem {}
 
 interface Rule {
   expected: string;

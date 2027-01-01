@@ -22,6 +22,23 @@ If tickets are open but none can be worked on, Autopilot prints what each one wa
 
 It also waits for the quota, as `autopilot run` does. Only one of the two commands can run at a time, also during a wait.
 
+## When something fails
+
+Trouble with the network, GitHub, `sbx` or the agent program doesn't end the command. Autopilot prints the reason, waits and tries again: after 1 minute at first, then after twice as long each time, up to 15 minutes. It reads everything again after each pause. Work that has already passed isn't done again; only its missing reviews, fix round or pull request are.
+
+Trouble never counts as a failed attempt. Once the pauses add up to 2 hours without progress, the command ends with the last reason. Progress means that the part that failed works again: if it failed while working on a ticket, being able to read GitHub isn't enough, but a finished attempt is.
+
+Waiting doesn't help against some problems, so they end the command at once:
+
+- `sbx`, its login, its Claude login or its base network policy isn't [set up](setup.md) as it must be
+- `gh` isn't installed or isn't signed in
+- `autopilot.config.json` is missing or invalid
+- a failed attempt can't be recorded
+
+If a sandbox was kept because its work couldn't be fetched, the last output names it again. Look with `sbx ls`, and delete it with `sbx rm` once you have rescued the work.
+
+`autopilot run` doesn't wait for trouble to pass. It ends at once.
+
 ## How to stop it
 
 Press Ctrl-C. Autopilot stops the agent, fetches its commits and ends. Press it again to quit at once without cleaning up. To carry on, start the command again.
@@ -31,7 +48,7 @@ Press Ctrl-C. Autopilot stops the agent, fetches its commits and ends. Press it 
 | Code | Meaning |
 |---|---|
 | 0 | Every ticket of the spec is closed |
-| 12 | It stopped early: you interrupted it, the spec doesn't exist or has no tickets, another run is active, the quota resets too late, or something such as `sbx` or GitHub failed |
+| 12 | It stopped early: you interrupted it, the spec doesn't exist or has no tickets, another run is active, the quota resets too late, something is set up wrongly, or [trouble](#when-something-fails) lasted for 2 hours |
 | 1 | The command was typed wrong |
 
 Questions and failures don't end the command, so they have no exit code here.

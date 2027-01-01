@@ -142,6 +142,7 @@ export async function runAttempt({
       const left = (await removeSandbox(sbx, log, sandbox)) ? "" : ` The sandbox ${sandbox} could not be deleted.`;
       return { kind: "stopped early", message: `${(error as Error).message}${left}` };
     }
+    sbx.keptWithWork.add(sandbox);
     log.record("sandbox.kept", { sandbox });
     // Takes the branch name, so that the next attempt doesn't get the same one.
     await git(clone, "branch", branch, base).catch(() => undefined);
@@ -151,7 +152,8 @@ export async function runAttempt({
     }
     const question = result?.kind === "question" ? `\nThe agent has a question: ${result.question}` : "";
     const quota = result?.kind === "out of quota" ? `\n${result.pause.reason}` : "";
-    return { kind: "stopped early", message: `${reason}${kept}${question}${quota}` };
+    const lasting = result?.kind === "out of quota" && result.pause.kind === "end";
+    return { kind: "stopped early", message: `${reason}${kept}${question}${quota}`, ...(lasting && { lasting }) };
   }
 
   const left = (await removeSandbox(sbx, log, sandbox)) ? "" : ` The sandbox ${sandbox} could not be deleted.`;
@@ -160,7 +162,7 @@ export async function runAttempt({
   if (result.kind === "out of quota") {
     const { kind, reason } = result.pause;
     if (sbx.interrupted.aborted) return { kind: "stopped early", message: `${interruptedText}\n${work}` };
-    if (kind === "end") return { kind: "stopped early", message: `${reason}\n${work}` };
+    if (kind === "end") return { kind: "stopped early", message: `${reason}\n${work}`, lasting: true };
     return { kind: "out of quota", reason, report: work };
   }
   // It can be the network as well as the agent, so it doesn't count as a failed attempt.

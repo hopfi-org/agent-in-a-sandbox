@@ -5,7 +5,7 @@ import { EventLog } from "./event-log.ts";
 import { autopilotHome } from "./home.ts";
 import { listenForInterruption } from "./interruption.ts";
 import { acquireLock } from "./lock.ts";
-import { exitCodes, reportOf, type Outcome } from "./outcome.ts";
+import { exitCodes, LastingProblem, reportOf, type Outcome } from "./outcome.ts";
 import { killAll } from "./process.ts";
 import type { Parts } from "./runner.ts";
 import { Sbx } from "./sbx.ts";
@@ -84,9 +84,9 @@ function abandon(sbx: Sbx, finished: string[]): Outcome {
   return { kind: "stopped early", message: [reason, ...finished].join("\n") };
 }
 
-/** Throws if something is missing on this machine. */
+/** Throws if something is missing on this machine: a `LastingProblem`, unless `sbx` just couldn't be asked. */
 export async function checkSetup({ sbx, log }: Session): Promise<void> {
   const problem = await findSetupProblem(sbx);
-  if (problem !== null) throw new Error(problem);
+  if (problem !== null) throw new (problem.lasting ? LastingProblem : Error)(problem.message);
   log.record("setup.checked");
 }

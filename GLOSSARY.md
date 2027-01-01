@@ -72,6 +72,10 @@ _Avoid_: Limit, bucket
 The share of any quota window from which Autopilot starts no new attempt, so that the user keeps the rest.
 _Avoid_: Threshold, reserve
 
+**Trouble**:
+A passing problem with the network, GitHub or the machine that ends an attempt or a request without a result. It never counts as a failed attempt. A wrong setup isn't trouble, because waiting doesn't help.
+_Avoid_: Error, failure, outage
+
 ### Trust
 
 **Gate**:

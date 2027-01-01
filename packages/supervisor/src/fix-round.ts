@@ -30,6 +30,13 @@ interface Reviewed {
   reviews: Reviews;
 }
 
+/** Why reviewing and fixing ended before they were done. */
+interface Stop {
+  reason: string;
+  /** Waiting doesn't help. */
+  lasting?: true;
+}
+
 /**
  * Has passing work reviewed. If something must be fixed, one agent gets one
  * chance to do so, and what comes of it is reviewed again. A fix that can't be
@@ -49,12 +56,12 @@ export async function reviewAndFix(input: Input): Promise<Reviewed | Outcome> {
     kept += ` The sandbox ${sandbox} could not be deleted.`;
   };
 
-  const stopped = (reason: string, what: string): Outcome => {
+  const stopped = ({ reason, lasting }: Stop, what: string): Outcome => {
     const message = `${reason}\nThe work passed, but ${what}. Nothing was pushed.\n${report()}`;
-    return { kind: "stopped early", message };
+    return { kind: "stopped early", message, ...(lasting && { lasting }) };
   };
-  const notReviewed = (reason: string) => stopped(reason, "wasn't reviewed in full");
-  const notFixed = (reason: string) => stopped(reason, "the fix round didn't finish");
+  const notReviewed = (stop: Stop) => stopped(stop, "wasn't reviewed in full");
+  const notFixed = (stop: Stop) => stopped(stop, "the fix round didn't finish");
   const reviewed = (reviews: Reviews): Reviewed => ({
     kind: "reviewed",
     attempt: { ...attempt, verdict, report: report() },
@@ -93,7 +100,7 @@ export async function reviewAndFix(input: Input): Promise<Reviewed | Outcome> {
         if (fixBranch !== undefined) console.log(`The fix round's unfinished work is on ${fixBranch}.`);
         await waitForReset(fix.pause, parts.clock, { log, interrupted: sbx.interrupted });
       }
-      if (fix.kind === "stopped") return notFixed(fix.reason);
+      if (fix.kind === "stopped") return notFixed(fix);
       if (fix.kind === "dropped") return withoutFix(fix.reason);
 
       let fixed = verdict;
@@ -101,12 +108,12 @@ export async function reviewAndFix(input: Input): Promise<Reviewed | Outcome> {
         try {
           fixed = await reachVerdict({ ticket, clone, base, branch: fix.branch, config, sbx, log });
         } catch (error) {
-          if (sbx.interrupted.aborted) return notFixed(interruptedText);
+          if (sbx.interrupted.aborted) return notFixed({ reason: interruptedText });
           return withoutFix(`No verdict could be reached on the fix. ${(error as Error).message}`);
         }
         if (fixed.keptSandbox !== undefined) couldNotDelete(fixed.keptSandbox);
         if (!fixed.passed) {
-          if (sbx.interrupted.aborted) return notFixed(interruptedText);
+          if (sbx.interrupted.aborted) return notFixed({ reason: interruptedText });
           return withoutFix(`Verdict on the fix: fail. ${fixed.reason}`);
         }
       }
@@ -122,13 +129,13 @@ export async function reviewAndFix(input: Input): Promise<Reviewed | Outcome> {
       fixBranch = undefined;
       return used;
     } catch (error) {
-      return notFixed((error as Error).message);
+      return notFixed({ reason: (error as Error).message });
     }
   };
 
   onProgress(report());
   const first = await review(work.first, []);
-  if (first.kind === "stopped") return notReviewed(first.reason);
+  if (first.kind === "stopped") return notReviewed(first);
   const findings = first.findings.filter(({ level }) => level === "must fix");
   if (findings.length === 0) return reviewed(first);
 
@@ -143,7 +150,7 @@ export async function reviewAndFix(input: Input): Promise<Reviewed | Outcome> {
 
   // Whatever these find: there is never a second fix round.
   const second = await review(work.second, fix.unresolved);
-  return second.kind === "stopped" ? notReviewed(second.reason) : reviewed(second);
+  return second.kind === "stopped" ? notReviewed(second) : reviewed(second);
 }
 
 /** The findings that the agent gave a reason for not fixing. */

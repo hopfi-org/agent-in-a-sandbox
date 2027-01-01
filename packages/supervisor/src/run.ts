@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { ticketText } from "./agent.ts";
 import { runAttempt } from "./attempt.ts";
-import { configFileName, parseConfig, type Config, type Overrides } from "./config.ts";
+import { ConfigError, configFileName, parseConfig, type Config, type Overrides } from "./config.ts";
 import type { EventLog } from "./event-log.ts";
 import { Failures } from "./failures.ts";
 import { reviewAndFix } from "./fix-round.ts";
@@ -11,7 +11,7 @@ import { giveUp } from "./give-up.ts";
 import { replaceReadyLabel } from "./hand-over.ts";
 import { interruptedText } from "./interruption.ts";
 import { KeptNotes } from "./kept-notes.ts";
-import type { Outcome } from "./outcome.ts";
+import { LastingProblem, type Outcome } from "./outcome.ts";
 import { findOrigin, updateOwnClone } from "./own-clone.ts";
 import { currentTip, PassedWorkFile, type PassedWork } from "./passed-work.ts";
 import { openPullRequest } from "./pull-request.ts";
@@ -53,10 +53,13 @@ interface WorkInput {
   specUrl?: string;
   /** Told the approval each time the ticket is accepted. */
   onAccepted?: (approvalId: string) => void;
+  /** Told each time an attempt ends by passing, failing or using up the quota: then everything it needs has worked. */
+  onAttemptFinished?: () => void;
 }
 
 /** Works on a ticket until there is an outcome, with as many attempts as that takes. */
-export async function workOn({ session, number, overrides, origin, tracker, keptNotes, specUrl, onAccepted }: WorkInput): Promise<Outcome> {
+export async function workOn(input: WorkInput): Promise<Outcome> {
+  const { session, number, overrides, origin, tracker, keptNotes, specUrl, onAccepted, onAttemptFinished } = input;
   const { home, log, sbx, parts, finished } = session;
   const passedWork = new PassedWorkFile(fileFor(home, "passed", tracker, number));
   let report = "";
@@ -74,7 +77,13 @@ export async function workOn({ session, number, overrides, origin, tracker, kept
 
     const { path: clone, base } = await updateOwnClone(home, origin);
     log.record("clone.updated", { clone, base });
-    const configAt = async (commit: string) => parseConfig(await git(clone, "show", `${commit}:${configFileName}`), overrides);
+    const configAt = async (commit: string) => {
+      const source = await git(clone, "show", `${commit}:${configFileName}`).catch((error: unknown) => {
+        // The clone has the commit, so the file is missing.
+        throw new ConfigError((error as Error).message, { cause: error });
+      });
+      return parseConfig(source, overrides);
+    };
     const finish = async (work: PassedWork, config: Config) =>
       finishPassed({ work, file: passedWork, keptNotes, tracker, ticket, spec, title, clone, config, sbx, log, parts, finished });
 
@@ -103,7 +112,7 @@ export async function workOn({ session, number, overrides, origin, tracker, kept
     if (counted.length >= limit) return await giveUp({ tracker, ticket: number, approvalId, failures: counted, report });
 
     const pause = pauseBeforeAttempt(parts, config);
-    if (pause?.kind === "end") return { kind: "stopped early", message: pause.reason };
+    if (pause?.kind === "end") return { kind: "stopped early", message: pause.reason, lasting: true };
     if (pause) {
       await waitForReset(pause, parts.clock, { log, interrupted: sbx.interrupted });
       // The ticket, `main` and the configuration may have changed meanwhile.
@@ -111,6 +120,7 @@ export async function workOn({ session, number, overrides, origin, tracker, kept
     }
 
     const attempt = await runAttempt({ ticket, clone, config, sbx, log, lastFailure: failures.latest(), parts });
+    if (attempt.kind === "passed" || attempt.kind === "failed" || attempt.kind === "out of quota") onAttemptFinished?.();
     if (attempt.kind === "passed") {
       const work: PassedWork = { approvalId, text: ticketText(ticket), attempt, first: {}, second: {} };
       // First of all: from here on, the work isn't done again.
@@ -137,7 +147,12 @@ export async function workOn({ session, number, overrides, origin, tracker, kept
     const count = counted.length + 1;
     // Said at once: whatever happens next, the run may end for another reason.
     console.log(`Failed attempt ${String(count)} of ${String(limit)}: ${failure.reason}\n${report}`);
-    failures.record(approvalId, failure);
+    try {
+      failures.record(approvalId, failure);
+    } catch (error) {
+      // Trying again would be an attempt too many, because this one wouldn't count.
+      throw new LastingProblem(`The failed attempt could not be recorded: ${(error as Error).message}`, { cause: error });
+    }
     log.record("attempt.failed", { branch: failure.branch, reason: failure.reason, count, limit });
   }
 }

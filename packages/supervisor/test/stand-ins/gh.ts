@@ -78,6 +78,8 @@ export interface GitHub {
   /** Permission by login. Anyone else can only read, as on a public repo. */
   permissions: Record<string, "admin" | "write" | "read" | "none">;
   signedIn?: boolean;
+  /** Nothing gets through to GitHub. */
+  unreachable?: boolean;
   /** The host the repo is on. */
   host?: string;
 }
@@ -148,6 +150,7 @@ const labels = /^repos\/owner\/repo\/issues\/(\d+)\/labels(?:\/(.+))?$/.exec(arg
 if (args[0] === "api" && args[args.indexOf("--hostname") + 1] !== host) fail(`stand-in: wrong host for ${args.join(" ")}`);
 
 if (github.slow) await setTimeout(1_000);
+if (github.unreachable) fail("error connecting to api.github.com");
 if (github.signedIn === false) fail("To get started with GitHub CLI, please run:  gh auth login");
 
 if (args[0] === "repo" && args[1] === "view") {

@@ -31,7 +31,7 @@ export type FixResult = {
   /** The quota was used up. It can be tried again after the reset. */
   | { kind: "out of quota"; pause: Pause & { kind: "wait" } }
   /** Nothing more can be done in this run. */
-  | { kind: "stopped"; reason: string }
+  | { kind: "stopped"; reason: string; /** Waiting doesn't help. */ lasting?: true }
 );
 
 const resultSchema = {
@@ -106,6 +106,7 @@ export async function runFix({ ticket, clone, config, sbx, log, attempt, finding
 
   let kept = "";
   if (mayHoldWork && problem !== undefined) {
+    sbx.keptWithWork.add(sandbox);
     log.record("sandbox.kept", { sandbox });
     kept = ` The fix round's sandbox ${sandbox} is kept, so that its work can be rescued.`;
   } else if (!(await removeSandbox(sbx, log, sandbox)) && created) {
@@ -118,7 +119,7 @@ export async function runFix({ ticket, clone, config, sbx, log, attempt, finding
   if (interrupted()) return { kind: "stopped", reason: interruptedText, ...where };
   // Nothing goes on while there is work that isn't on the host.
   if (pause?.kind === "wait" && problem === undefined) return { kind: "out of quota", pause, ...where };
-  if (pause) return { kind: "stopped", reason: pause.reason, ...where };
+  if (pause) return { kind: "stopped", reason: pause.reason, ...(pause.kind === "end" && { lasting: true }), ...where };
   const dropped = (reason: string): FixResult => ({ kind: "dropped", reason, ...where });
   if (problem !== undefined) return dropped(problem);
   if (step?.ok !== true) {
