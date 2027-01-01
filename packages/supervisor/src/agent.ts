@@ -3,8 +3,8 @@ import type { EventLog } from "./event-log.ts";
 import type { Failure } from "./failures.ts";
 import { agentFiles } from "./kit.ts";
 import { codeBlock } from "./markdown.ts";
-import { failureReason } from "./quota.ts";
-import type { Parts } from "./runner.ts";
+import { attemptShare, pauseAfterUsedUp, type Pause } from "./quota.ts";
+import type { Parts, StepResult } from "./runner.ts";
 import type { Sbx } from "./sbx.ts";
 import type { Ticket } from "./ticket.ts";
 
@@ -35,6 +35,7 @@ export type AgentResult =
   | { kind: "question"; question: string }
   /** The time limit was reached. */
   | { kind: "timed out" }
+  | { kind: "out of quota"; pause: Pause }
   /** The agent program didn't do its part, whatever the cause. */
   | { kind: "broke off"; reason: string };
 
@@ -47,6 +48,13 @@ export async function runAgent(
 ): Promise<AgentResult> {
   const { runner } = parts;
   const deadline = performance.now() + config.timeLimitMinutes * 60_000;
+  const failed = (name: string, step: StepResult & { ok: false }): AgentResult => {
+    if (step.timedOut) return { kind: "timed out" };
+    const reason = `The ${name} step failed. ${step.reason}`;
+    if (!step.outOfQuota) return { kind: "broke off", reason };
+    // What comes next is another attempt.
+    return { kind: "out of quota", pause: pauseAfterUsedUp(reason, attemptShare(config), parts, config) };
+  };
   const secondsLeft = () => (deadline - performance.now()) / 1000;
 
   const planning = await runner.run({
@@ -56,8 +64,7 @@ export async function runAgent(
     model: config.planningModel,
     prompt: planningPrompt(assignment),
   }, run);
-  if (!planning.ok && planning.timedOut) return { kind: "timed out" };
-  if (!planning.ok) return { kind: "broke off", reason: `The planning step failed. ${failureReason(planning, parts)}` };
+  if (!planning.ok) return failed("planning", planning);
   if (planning.text.trim() === "") return { kind: "broke off", reason: "The planning step returned no plan." };
 
   const implementation = await runner.run({
@@ -68,10 +75,7 @@ export async function runAgent(
     prompt: implementationPrompt(assignment, planning.text),
     resultSchema,
   }, run);
-  if (!implementation.ok && implementation.timedOut) return { kind: "timed out" };
-  if (!implementation.ok) {
-    return { kind: "broke off", reason: `The implementation step failed. ${failureReason(implementation, parts)}` };
-  }
+  if (!implementation.ok) return failed("implementation", implementation);
   return readResult(implementation.structured);
 }
 

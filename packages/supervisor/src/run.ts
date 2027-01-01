@@ -17,6 +17,7 @@ import { findOrigin, updateOwnClone } from "./own-clone.ts";
 import { killAll } from "./process.ts";
 import { openPullRequest } from "./pull-request.ts";
 import { postQuestion } from "./question.ts";
+import { pauseBeforeAttempt, waitForReset } from "./quota.ts";
 import type { Parts } from "./runner.ts";
 import { Sbx } from "./sbx.ts";
 import { findSetupProblem } from "./setup.ts";
@@ -110,6 +111,14 @@ async function perform({ number, checkout, overrides, home, log, sbx, parts, fin
       // An earlier run may have used them up without being able to hand the ticket over.
       if (counted.length >= limit) return await giveUp({ tracker, ticket: number, approvalId, failures: counted, report });
 
+      const pause = pauseBeforeAttempt(parts, config);
+      if (pause?.kind === "end") return { kind: "stopped early", message: pause.reason };
+      if (pause) {
+        await waitForReset(pause, parts.clock, { log, interrupted: sbx.interrupted });
+        // The ticket, `main` and the configuration may have changed meanwhile.
+        continue;
+      }
+
       const attempt = await runAttempt({ ticket, clone, config, sbx, log, lastFailure: failures.latest(), parts });
       // Too late to stop the attempt, but in time to leave GitHub alone.
       if (sbx.interrupted.aborted && (attempt.kind === "asking" || attempt.kind === "passed")) {
@@ -130,6 +139,11 @@ async function perform({ number, checkout, overrides, home, log, sbx, parts, fin
         finished.length = 0;
         finished.push(`Verdict: pass. Look on GitHub: a pull request may have been opened.\n${passed.report}`);
         return await openPullRequest({ tracker, ticket: { number, title }, clone, attempt: passed, reviews, log });
+      }
+      if (attempt.kind === "out of quota") {
+        // Said at once: the run may be interrupted during the wait, which comes before the next attempt.
+        console.log(`${attempt.reason}\n${attempt.report}`);
+        continue;
       }
       if (attempt.kind !== "failed") return attempt;
 

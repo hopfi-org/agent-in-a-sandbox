@@ -12,6 +12,10 @@ export interface Config {
   mergePolicy: "human";
   timeLimitMinutes: number;
   failedAttemptLimit: number;
+  /** From this share of any quota window, no attempt starts. */
+  quotaLimitPercent: number;
+  /** A run ends instead of waiting longer than this for the quota to reset. */
+  longestQuotaWaitHours: number;
 }
 
 /** A problem with the configuration that the user can fix. */
@@ -57,6 +61,11 @@ const rules: Record<keyof Config, Rule> = {
     expected: "a positive whole number",
     accepts: (value) => isPositive(value) && Number.isInteger(value),
   },
+  quotaLimitPercent: {
+    expected: "a positive number up to 100",
+    accepts: (value) => isPositive(value) && Number(value) <= 100,
+  },
+  longestQuotaWaitHours: { expected: "a number that is 0 or more", accepts: (value) => value === 0 || isPositive(value) },
 };
 
 /** What the user may change for one run, on the command line. */
@@ -91,6 +100,8 @@ export function parseConfig(source: string, overrides: Overrides = {}): Config {
     mergePolicy: settings.mergePolicy ?? "human",
     timeLimitMinutes: settings.timeLimitMinutes ?? 60,
     failedAttemptLimit: settings.failedAttemptLimit ?? 2,
+    quotaLimitPercent: settings.quotaLimitPercent ?? 90,
+    longestQuotaWaitHours: settings.longestQuotaWaitHours ?? 6,
   };
 }
 

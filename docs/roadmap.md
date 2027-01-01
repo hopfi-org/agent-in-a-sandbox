@@ -59,6 +59,8 @@ Each target repo has an `autopilot.config.json`. The user can override the model
 | Merge policy | `human` or `auto` | `human` |
 | Time limit | Longest the agent may work in one attempt; each verdict's gate and the fix round may take as long again | 60 minutes |
 | Attempt limit | Failed attempts before a human is asked | 2 |
+| Quota limit (`quotaLimitPercent`) | Share of any quota window from which no new attempt starts, so that the user keeps the rest; reviews and fix rounds of work that passed still start | 90% |
+| Longest quota wait (`longestQuotaWaitHours`) | If the quota resets within this time, Autopilot waits; if later, or nobody knows when, the run ends | 6 hours |
 
 ## Before Stage 0
 

@@ -7,7 +7,7 @@ The automated tests use stand-ins for `sbx`, Claude and GitHub, so they can't no
 **It needs** a Mac that is [set up for Autopilot](setup.md), and some time and Claude quota. These are estimates: a live check with reviews hasn't been measured yet.
 
 - Time: about 5 minutes, or 10 or more the first time, because `sbx` has to prepare the sandboxes' images. A fix round adds a few minutes.
-- Quota: one tiny ticket and its three reviews. That is four agents, or up to eight with a fix round.
+- Quota: one tiny ticket and its three reviews. That is four agents, or up to eight with a fix round. If the quota is nearly used up, the check can wait hours for its reset; it prints until when, and Ctrl-C ends the wait.
 
 The time is based on the [last live check without reviews](research/2026-12-31-first-flight.md#the-live-check-before-the-release). It took a little over 5 minutes, of which about 3.5 were the start of the first two sandboxes. Later ones started in 4 to 8 seconds.
 

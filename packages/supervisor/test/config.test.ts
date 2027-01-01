@@ -25,6 +25,8 @@ test("fills in the default for every setting that is left out", () => {
     mergePolicy: "human",
     timeLimitMinutes: 60,
     failedAttemptLimit: 2,
+    quotaLimitPercent: 90,
+    longestQuotaWaitHours: 6,
   });
 });
 
@@ -40,6 +42,8 @@ test("keeps every setting that is given", () => {
     mergePolicy: "human",
     timeLimitMinutes: 15,
     failedAttemptLimit: 3,
+    quotaLimitPercent: 100,
+    longestQuotaWaitHours: 0,
   };
 
   const run = readConfig(JSON.stringify(config));
@@ -87,6 +91,12 @@ test.each([
   ["an endless time limit", `{ "gate": "check.sh", "timeLimitMinutes": 1e999 }`, `"timeLimitMinutes" must be a positive number`],
   ["a gate script that doesn't exist", withSetting({ gate: "nope.sh" }), `gate script "nope.sh" not found`],
   ["half an attempt", withSetting({ failedAttemptLimit: 1.5 }), `"failedAttemptLimit" must be a positive whole number`],
+  ["a quota limit of zero", withSetting({ quotaLimitPercent: 0 }), `"quotaLimitPercent" must be a positive number up to 100`],
+  ["a quota limit above 100", withSetting({ quotaLimitPercent: 101 }), `"quotaLimitPercent" must be a positive number up to 100`],
+  ["a quota limit that is text", withSetting({ quotaLimitPercent: "90%" }), `"quotaLimitPercent" must be a positive number up to 100`],
+  ["a negative wait", withSetting({ longestQuotaWaitHours: -1 }), `"longestQuotaWaitHours" must be a number that is 0 or more`],
+  ["an endless wait", `{ "gate": "check.sh", "longestQuotaWaitHours": 1e999 }`, `"longestQuotaWaitHours" must be a number that is 0 or more`],
+  ["a wait that is text", withSetting({ longestQuotaWaitHours: "6" }), `"longestQuotaWaitHours" must be a number that is 0 or more`],
   ["a setting that is null", withSetting({ implementationModel: null }), `"implementationModel" must be a non-empty string`],
 ])("refuses %s", (_case, text, message) => {
   const run = readConfig(text);

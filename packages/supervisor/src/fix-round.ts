@@ -1,8 +1,9 @@
 import type { AttemptInput, PassedAttempt } from "./attempt.ts";
-import { runFix, type Answer } from "./fix.ts";
+import { runFix, type Answer, type FixResult } from "./fix.ts";
 import { git } from "./git.ts";
 import { interruptedText } from "./interruption.ts";
 import type { Outcome } from "./outcome.ts";
+import { waitForReset } from "./quota.ts";
 import { runReviews, type Finding, type Reviews, type ReviewsResult, type Unresolved } from "./review.ts";
 import type { Parts } from "./runner.ts";
 import type { Spec } from "./ticket.ts";
@@ -53,7 +54,8 @@ export async function reviewAndFix(input: Input): Promise<Reviewed | Outcome> {
   });
   const review = async (unresolved: Unresolved[]): Promise<ReviewsResult> => {
     const work = { clone, base, tip: verdict.tip };
-    const reviews = await runReviews({ ticket, spec, ...work, unresolved, model: config.reviewModel, sbx, log, parts });
+    const { reviewModel: model, longestQuotaWaitHours } = config;
+    const reviews = await runReviews({ ticket, spec, ...work, unresolved, model, longestQuotaWaitHours, sbx, log, parts });
     reviews.keptSandboxes.forEach(couldNotDelete);
     onProgress(report());
     return reviews;
@@ -71,10 +73,16 @@ export async function reviewAndFix(input: Input): Promise<Reviewed | Outcome> {
   };
   let unresolved: Unresolved[];
   try {
-    const fix = await runFix({ attempt, findings, ticket, clone, config, sbx, log, parts });
-    fixBranch = fix.branch;
-    kept += fix.kept;
-    onProgress(report());
+    let fix: FixResult;
+    for (let start = 1; ; start++) {
+      fix = await runFix({ attempt, findings, start, ticket, clone, config, sbx, log, parts });
+      fixBranch = fix.branch;
+      kept += fix.kept;
+      onProgress(report());
+      if (fix.kind !== "out of quota") break;
+      if (fixBranch !== undefined) console.log(`The fix round's unfinished work is on ${fixBranch}.`);
+      await waitForReset(fix.pause, parts.clock, { log, interrupted: sbx.interrupted });
+    }
     if (fix.kind === "stopped") return notFixed(fix.reason);
     if (fix.kind === "dropped") return withoutFix(fix.reason);
 

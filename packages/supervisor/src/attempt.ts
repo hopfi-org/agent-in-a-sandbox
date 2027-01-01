@@ -55,6 +55,14 @@ export interface FailedAttempt {
   report: string;
 }
 
+/** An attempt that used up the quota. It doesn't count as failed, and another can follow after the reset. */
+export interface OutOfQuotaAttempt {
+  kind: "out of quota";
+  reason: string;
+  /** Where the work is, and what couldn't be cleaned up. */
+  report: string;
+}
+
 /** The branches of a ticket's attempts, in the clone and on GitHub, by number. */
 async function attemptBranches(clone: string, ticket: number, ...options: string[]) {
   const pattern = `${branchPrefix(ticket)}*`;
@@ -96,7 +104,7 @@ export async function runAttempt({
   log,
   lastFailure,
   parts,
-}: AttemptOptions): Promise<PassedAttempt | AskingAttempt | FailedAttempt | Outcome> {
+}: AttemptOptions): Promise<PassedAttempt | AskingAttempt | FailedAttempt | OutOfQuotaAttempt | Outcome> {
   const base = await git(clone, "rev-parse", "HEAD");
   const { number, branch } = await nextBranch(clone, ticket.number);
   const earlier = await findEarlierWork(clone, ticket.number, base);
@@ -142,13 +150,20 @@ export async function runAttempt({
       return { kind: "failed", failure: outOfTime, report: `${reason}${kept}` };
     }
     const question = result?.kind === "question" ? `\nThe agent has a question: ${result.question}` : "";
-    return { kind: "stopped early", message: `${reason}${kept}${question}` };
+    const quota = result?.kind === "out of quota" ? `\n${result.pause.reason}` : "";
+    return { kind: "stopped early", message: `${reason}${kept}${question}${quota}` };
   }
 
   const left = (await removeSandbox(sbx, log, sandbox)) ? "" : ` The sandbox ${sandbox} could not be deleted.`;
   const work = `Branch ${branch} is in ${clone}.${left}`;
   if (result.kind === "timed out") return { kind: "failed", failure: outOfTime, report: work };
-  // It can be the network or the quota as well as the agent, so it doesn't count as a failed attempt.
+  if (result.kind === "out of quota") {
+    const { kind, reason } = result.pause;
+    if (sbx.interrupted.aborted) return { kind: "stopped early", message: `${interruptedText}\n${work}` };
+    if (kind === "end") return { kind: "stopped early", message: `${reason}\n${work}` };
+    return { kind: "out of quota", reason, report: work };
+  }
+  // It can be the network as well as the agent, so it doesn't count as a failed attempt.
   if (result.kind === "broke off") {
     const reason = sbx.interrupted.aborted ? interruptedText : result.reason;
     return { kind: "stopped early", message: `${reason}\n${work}` };

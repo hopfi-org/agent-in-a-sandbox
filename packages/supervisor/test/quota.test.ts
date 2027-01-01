@@ -21,11 +21,21 @@ function expectStopped(repo: Repo, run: { exitCode: number; stdout: string }) {
 const usedUp: StepResult = { ok: false, reason: "Nothing is left.", timedOut: false, outOfQuota: true };
 const at = (time: string) => new Date(time);
 
+/** A quota that is used up, with these windows, by the step that answers with this. */
+function usedUpBy(...windows: QuotaWindow[]) {
+  const quota = fakeQuota();
+  const runOut = () => {
+    quota.set(...windows);
+    return usedUp;
+  };
+  return { quota, runOut };
+}
+
 test.each(["planning", "implementation", "review"] as const)("stops early and says when a used-up quota resets, in the %s step", async (step) => {
   const repo = targetRepo();
-  const quota = fakeQuota({ name: "daily", used: 1, resetTime: at("2030-05-02T06:30:00Z") });
+  const { quota, runOut } = usedUpBy({ name: "daily", used: 1, resetTime: at("2030-05-02T06:30:00Z") });
 
-  const run = await repo.runHere(fakeParts({ quota, answers: { [step]: usedUp } }));
+  const run = await repo.runHere(fakeParts({ quota, answers: { [step]: runOut } }));
 
   expectStopped(repo, run);
   expect(run.stdout).toContain("Nothing is left. It resets on 2 May 2030, 06:30.");
@@ -34,11 +44,11 @@ test.each(["planning", "implementation", "review"] as const)("stops early and sa
 
 test("stops early and says when a used-up quota resets, in the fix round", async () => {
   const repo = targetRepo();
-  const quota = fakeQuota({ name: "daily", used: 1, resetTime: at("2030-05-02T06:30:00Z") });
+  const { quota, runOut } = usedUpBy({ name: "daily", used: 1, resetTime: at("2030-05-02T06:30:00Z") });
   const finding = { level: "must fix", place: "a.txt", explanation: "It is wrong.", reason: "The ticket says so." };
   const review: StepResult = { ok: true, text: "", structured: { findings: [finding] } };
 
-  const run = await repo.runHere(fakeParts({ quota, answers: { review, fix: usedUp } }));
+  const run = await repo.runHere(fakeParts({ quota, answers: { review, fix: runOut } }));
 
   expectStopped(repo, run);
   expect(run.stdout).toContain("Nothing is left. It resets on 2 May 2030, 06:30.");
@@ -47,14 +57,14 @@ test("stops early and says when a used-up quota resets, in the fix round", async
 
 test("names the last reset when several quota windows are used up", async () => {
   const repo = targetRepo();
-  const quota = fakeQuota(
+  const { quota, runOut } = usedUpBy(
     { name: "daily", used: 1, resetTime: at("2030-05-02T06:30:00Z") },
     { name: "monthly", used: 1, resetTime: at("2030-05-20T08:00:00Z") },
     { name: "hourly", used: 1, resetTime: at("2030-05-01T13:00:00Z") },
-    { name: "yearly", used: 0.9, resetTime: at("2030-12-31T08:00:00Z") },
+    { name: "yearly", used: 0.89, resetTime: at("2030-12-31T08:00:00Z") },
   );
 
-  const run = await repo.runHere(fakeParts({ quota, answers: { planning: usedUp } }));
+  const run = await repo.runHere(fakeParts({ quota, answers: { planning: runOut } }));
 
   expectStopped(repo, run);
   expect(run.stdout).toContain("It resets on 20 May 2030, 08:00.");
@@ -66,18 +76,22 @@ test.each<[string, QuotaWindow[]]>([
   ["the used-up window has just been reset", [{ name: "daily", used: 1, resetTime: at("2030-05-01T12:00:00Z") }]],
 ])("stops early without a reset time when %s", async (_case, windows) => {
   const repo = targetRepo();
+  const { quota, runOut } = usedUpBy(...windows);
 
-  const run = await repo.runHere(fakeParts({ quota: fakeQuota(...windows), answers: { planning: usedUp } }));
+  const run = await repo.runHere(fakeParts({ quota, answers: { planning: runOut } }));
 
   expectStopped(repo, run);
-  expect(run.stdout).toContain("Nothing is left.");
+  expect(run.stdout).toContain("Nothing is left. It isn't known when it resets.");
   expect(run.stdout).not.toContain("It resets on");
 });
 
 test("names no reset when a step fails for another reason", async () => {
   const repo = targetRepo();
-  const quota = fakeQuota({ name: "daily", used: 1, resetTime: at("2030-05-02T06:30:00Z") });
-  const planning: StepResult = { ...usedUp, reason: "It crashed.", outOfQuota: false };
+  const quota = fakeQuota();
+  const planning = (): StepResult => {
+    quota.set({ name: "daily", used: 1, resetTime: at("2030-05-02T06:30:00Z") });
+    return { ...usedUp, reason: "It crashed.", outOfQuota: false };
+  };
 
   const run = await repo.runHere(fakeParts({ quota, answers: { planning } }));
 
@@ -97,11 +111,11 @@ test("opens a pull request with an agent program that has no limits", async () =
 });
 
 /** Runs the ticket with the real Claude runner, whose agent reports this about the quota in both steps. */
-async function reporting(info: unknown, usedUpIn?: "planning") {
+async function reporting(info: unknown, usedUpIn?: "planning", time = "2026-12-31T12:00:00Z") {
   const repo = targetRepo({ scenario: { agent: { quotaInfo: info, ...(usedUpIn && { quota: usedUpIn }) } } });
   const { runner, quota } = claudeRunner();
   const before = quota.windows();
-  const run = await repo.runHere({ runner, quota, clock: fakeClock("2026-12-31T12:00:00Z") });
+  const run = await repo.runHere({ runner, quota, clock: fakeClock(time) });
   return { repo, run, before, windows: quota.windows() };
 }
 
@@ -171,7 +185,7 @@ test.each<[string, object, QuotaWindow[]]>([
     [{ name: "lunar", used: 1, resetTime: at("2026-12-31T13:10:00Z") }],
   ],
 ])("stops early with the reset time when Claude Code is rejected and reports %s", async (_case, info, known) => {
-  const { repo, run, windows } = await reporting(info, "planning");
+  const { repo, run, windows } = await reporting(info, "planning", "2026-12-31T05:00:00Z");
 
   expectStopped(repo, run);
   expect(run.stdout).toContain("The Claude quota is used up. It resets on 31 Dec 2026, 13:10.");
@@ -187,7 +201,8 @@ test("no longer takes a window for full once Claude Code is allowed to go on", a
   expect(quota.windows()).toEqual([{ name: "5-hour", used: 1 }]);
 
   repo.scenario({ agent: { quotaInfo: { status: "allowed", rateLimitType: "five_hour" } } });
-  const run = await repo.runHere({ runner, quota, clock });
+  // Autopilot itself would start nothing now, as it doesn't know when the window resets.
+  const run = await repo.runHere({ runner, quota: fakeQuota(), clock });
 
   expect(run.exitCode, run.stdout).toBe(0);
   expect(quota.windows()).toEqual([]);
