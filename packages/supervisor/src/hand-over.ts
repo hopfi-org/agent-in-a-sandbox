@@ -8,19 +8,21 @@ export interface HandOverInput {
   approvalId: string;
 }
 
+/** Doesn't show on GitHub. It tells this comment from one that reads the same. */
+export const markFor = (approvalId: string) => `<!-- Autopilot, for ${approvalId} -->`;
+
 /**
  * Hands a ticket to a human: the comment is on it once for this approval, and
- * it is no longer ready. Returns what to tell the user. It throws if the
- * comment isn't there.
+ * it is no longer ready. Returns the comment's URL and what to tell the user.
+ * It throws if the comment isn't there.
  */
-export async function handOver({ tracker, ticket, approvalId }: HandOverInput, text: string): Promise<string> {
+export async function handOver({ tracker, ticket, approvalId }: HandOverInput, text: string): Promise<{ url: string; text: string }> {
   await expectNoPullRequest(tracker, ticket);
-  // Doesn't show on GitHub. It tells this comment from one that reads the same.
-  const comment = `${text}\n<!-- Autopilot, for ${approvalId} -->\n`;
+  const comment = `${text}\n${markFor(approvalId)}\n`;
   const url = (await findComment(tracker, ticket, comment)) ?? (await post(tracker, ticket, comment));
 
   const byHand = await replaceReadyLabel(tracker, ticket);
-  return `Posted at ${url}${byHand === "" ? "" : `\n${byHand}`}`;
+  return { url, text: `Posted at ${url}${byHand === "" ? "" : `\n${byHand}`}` };
 }
 
 /** Marks a ticket as waiting for a human. Returns what the user has to do by hand, or an empty text. */

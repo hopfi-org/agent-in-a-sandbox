@@ -1,6 +1,7 @@
 import type { Clock } from "./clock.ts";
 import type { Config } from "./config.ts";
 import type { EventLog } from "./event-log.ts";
+import { say } from "./say.ts";
 
 /** A part of the quota that covers one period. */
 export interface QuotaWindow {
@@ -23,6 +24,15 @@ function windowsAt(quota: Quota, now: Date): QuotaWindow[] {
     .windows()
     .map((window) => (window.resetTime !== undefined && window.resetTime <= now ? { name: window.name, used: 0 } : window));
 }
+
+const shownTime = (time: Date) => time.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
+const percent = (used: number) => `${String(Math.round(used * 100))}%`;
+
+/** How much of each window is used, a text for each one that is known. */
+export const quotaUse = (quota: Quota, now: Date): string[] =>
+  windowsAt(quota, now).map(
+    ({ name, used, resetTime }) => `${name}: ${percent(used)}${resetTime === undefined ? "" : `, resets on ${shownTime(resetTime)}`}`,
+  );
 
 /** What to do when the quota doesn't allow more work for now. The reason is for the user. */
 export type Pause =
@@ -48,7 +58,7 @@ export function pauseBeforeAttempt(parts: QuotaParts, limits: Limits): Pause | u
   const now = parts.clock.now();
   const windows = windowsFrom(attemptShare(limits), parts.quota, now);
   if (windows.length === 0) return undefined;
-  const uses = windows.map(({ name, used }) => `${name}: ${String(Math.round(used * 100))}%`).join(", ");
+  const uses = windows.map(({ name, used }) => `${name}: ${percent(used)}`).join(", ");
   const reason = `The quota is at its limit of ${String(limits.quotaLimitPercent)}% (${uses}).`;
   return pauseFor(reason, windows, now, limits);
 }
@@ -81,7 +91,7 @@ function pauseFor(
   if (resets.length === 0 || resets.length < windows.length) return { kind: "end", reason: `${reason} It isn't known when it resets.` };
   // Work can only go on once the last of them has been reset.
   const until = new Date(Math.max(...resets));
-  const when = until.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
+  const when = shownTime(until);
   const known = `${reason} It resets on ${when}.`;
   if (until.getTime() - now.getTime() <= hours * 3_600_000) return { kind: "wait", until, reason: known };
   return { kind: "end", reason: `${known} That is more than ${String(hours)} ${hours === 1 ? "hour" : "hours"} away.` };
@@ -93,7 +103,7 @@ export async function waitForReset(
   clock: Clock,
   { log, interrupted }: { log: EventLog; interrupted: AbortSignal },
 ): Promise<void> {
-  console.log(`${reason} Waiting until then.`);
+  say(`${reason} Waiting until then.`);
   log.record("quota.waiting", { until, reason });
   await clock.waitUntil(until, interrupted);
   interrupted.throwIfAborted();

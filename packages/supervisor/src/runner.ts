@@ -1,5 +1,6 @@
 import type { Clock } from "./clock.ts";
 import type { EventLog } from "./event-log.ts";
+import type { Notifier } from "./notifier.ts";
 import type { Quota } from "./quota.ts";
 import type { Sbx } from "./sbx.ts";
 
@@ -38,4 +39,5 @@ export interface Parts {
   /** The quota of the runner's agent program. */
   quota: Quota;
   clock: Clock;
+  notifier: Notifier;
 }

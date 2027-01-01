@@ -14,13 +14,29 @@ Each ticket is treated as by `autopilot run`, and every attempt starts from the 
 
 ## What it waits for
 
-If tickets are open but none can be worked on, Autopilot prints what each one waits for and looks at GitHub every 5 minutes. It goes on by itself once you have, for example:
+If tickets are open but none can be worked on, Autopilot prints a [summary](#what-you-have-to-do), sends a notification and looks at GitHub every 5 minutes. It goes on by itself once you have, for example:
 
 - merged a pull request, and the tickets it blocked are free
 - answered a question and applied `ready-for-agent` again
 - applied `ready-for-agent` again after a failure or a rejected pull request
 
 It also waits for the quota, as `autopilot run` does. Only one of the two commands can run at a time, also during a wait.
+
+## What you have to do
+
+Autopilot prints a summary each time it starts waiting for you, and when it ends for whatever reason. It lists, with links and only where there is something to list:
+
+1. pull requests to merge, first those that are ready and then drafts
+2. open questions, with their text
+3. tickets that failed for good, with the reason
+4. other tickets that wait, and for what
+5. how much of each quota window is used, as far as known
+
+At the end, Autopilot reads GitHub once more for this, without changing anything there. If it can't, the summary shows what was known last and says so. Questions and failures come from Autopilot's own comments on the tickets, so they are listed again after a restart.
+
+The summary is also saved as a Markdown file next to the event log, under the same name but ending in `.md`. Its path is printed. Each run has one such file, which always holds the latest summary.
+
+When Autopilot starts waiting for you, macOS shows one notification with the number of things to do. The next one comes only after a ticket was worked on in between. Waiting for the quota or for trouble to pass sends none, and neither does the end of the command. If a notification can't be shown, the event log says why and the command goes on. See [Setting up](setup.md#5-allow-notifications) if none appear.
 
 ## When something fails
 

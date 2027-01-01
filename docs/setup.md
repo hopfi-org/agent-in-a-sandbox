@@ -93,6 +93,18 @@ Also create the label for the ticket "Review notes", in which Autopilot collects
 gh label create needs-triage --description "Maintainer needs to evaluate this issue" --color FBCA04
 ```
 
-Once Autopilot is [installed](releases.md), you can check the whole setup with a real ticket in a throwaway repo: run the [live check](live-check.md). To have Autopilot work through a whole spec, see [Working through a spec](work.md).
-
 Don't store a GitHub secret in `sbx`: sandboxes could use it, so Autopilot refuses to run. Remove one with `sbx secret rm github`.
+
+## 5. Allow notifications
+
+While `autopilot work` runs, macOS shows a notification when Autopilot waits for you. Try one:
+
+```
+osascript -e 'display notification "Test" with title "Autopilot"'
+```
+
+If nothing appears, allow it in System Settings under **Notifications**, where macOS may list it as **Script Editor**. Autopilot also works without notifications.
+
+## Next
+
+Once Autopilot is [installed](releases.md), you can check the whole setup with a real ticket in a throwaway repo: run the [live check](live-check.md). To have Autopilot work through a whole spec, see [Working through a spec](work.md).

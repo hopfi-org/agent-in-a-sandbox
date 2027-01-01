@@ -8,6 +8,7 @@ import { acquireLock } from "./lock.ts";
 import { exitCodes, LastingProblem, reportOf, type Outcome } from "./outcome.ts";
 import { killAll } from "./process.ts";
 import type { Parts } from "./runner.ts";
+import { complain, say } from "./say.ts";
 import { Sbx } from "./sbx.ts";
 import { findSetupProblem } from "./setup.ts";
 
@@ -27,13 +28,15 @@ interface SessionInput {
   /** What the log's first event says. */
   started: object;
   parts: Parts;
+  /** Called last, once the outcome is reported. The signal is aborted if the user doesn't want to wait for it. */
+  closing?: (log: EventLog, insisted: AbortSignal) => Promise<void>;
 }
 
 /**
  * Carries out a command that works on tickets, as the only one at a time. It can
  * be interrupted, keeps an event log, reports how it ended and returns the exit code.
  */
-export async function inSession({ about, started, parts }: SessionInput, perform: (session: Session) => Promise<Outcome>): Promise<number> {
+export async function inSession({ about, started, parts, closing }: SessionInput, perform: (session: Session) => Promise<Outcome>): Promise<number> {
   const home = autopilotHome();
   let log: EventLog | undefined;
   let outcome: Outcome;
@@ -52,12 +55,18 @@ export async function inSession({ about, started, parts }: SessionInput, perform
     outcome = { kind: "stopped early", message: (error as Error).message };
   }
 
-  console.log(`${reportOf(outcome)}${log ? `\nEvent log: ${log.path}` : ""}`);
+  say(`${reportOf(outcome)}${log ? `\nEvent log: ${log.path}` : ""}`);
   // Recorded after it is reported, so that a failing disk can't swallow the outcome.
   try {
     log?.record("run.outcome", { outcome: outcome.kind, message: outcome.message });
   } catch (error) {
-    console.error(`The event log could not be written: ${(error as Error).message}`);
+    complain(`The event log could not be written: ${(error as Error).message}`);
+  }
+  try {
+    if (log) await closing?.(log, interruption.insisted);
+  } catch (error) {
+    // How the command ended is settled.
+    complain((error as Error).message);
   }
   interruption.stopListening();
   // What was abandoned would otherwise go on in the background.

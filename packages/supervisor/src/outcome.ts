@@ -1,3 +1,5 @@
+import type { Entry } from "./summary.ts";
+
 /** How a run ends, with the exit code of each. */
 export const exitCodes = {
   "pull request": 0,
@@ -19,6 +21,8 @@ export interface Outcome {
   unsettled?: true;
   /** The ticket it is about, if the command works on several. */
   ticket?: number;
+  /** What the summary says about the ticket from now on. */
+  entry?: Entry;
 }
 
 /** A problem that doesn't go away by waiting, such as a missing login. */

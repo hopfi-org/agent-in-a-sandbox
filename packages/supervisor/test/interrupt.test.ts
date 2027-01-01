@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import { claudeRunner } from "../src/claude.ts";
-import { fakeClock } from "./fakes.ts";
+import { fakeClock, fakeNotifier } from "./fakes.ts";
 import { git, targetRepo } from "./target-repo.ts";
 import { gitHubWith } from "./tickets.ts";
 
@@ -30,7 +30,7 @@ test.each(["planning", "implementation"] as const)(
   async (step) => {
     const repo = targetRepo({ scenario: { agent: { ...good, quota: step } } });
 
-    const run = await repo.runHere({ ...claudeRunner(), clock: fakeClock("2026-12-30T12:00:00Z") });
+    const run = await repo.runHere({ ...claudeRunner(), clock: fakeClock("2026-12-30T12:00:00Z"), notifier: fakeNotifier() });
 
     expect(run.exitCode, run.stdout).toBe(12);
     expect(run.stdout).toContain("The Claude quota is used up. It resets on 30 Dec 2026, 22:50");
