@@ -69,9 +69,9 @@ function expectNewAttempt(repo: Repo, { stdout }: { stdout: string }) {
   expect(repo.pullRequests()).toMatchObject([{ head: secondBranch }]);
 }
 
-/** What belongs to the work is gone: once its pull request is closed, a new attempt starts. */
+/** What belongs to the work is gone: once its pull request is merged, a new attempt starts, though the approval is the same. */
 function expectForgotten(repo: Repo) {
-  repo.closePullRequests();
+  repo.mergePullRequests();
   const run = runAgain(repo);
   expect(run.stdout).not.toContain(continuing);
   expect(repo.pullRequests().at(-1)).toMatchObject({ head: secondBranch });

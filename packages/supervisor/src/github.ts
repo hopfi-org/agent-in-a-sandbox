@@ -1,6 +1,15 @@
 import type { EventLog } from "./event-log.ts";
 import { execute, type Finished } from "./process.ts";
-import type { Login, NewPullRequest, OpenPullRequest, TrackedTicket, Tracker } from "./tracker.ts";
+import type {
+  Login,
+  NewPullRequest,
+  OpenPullRequest,
+  PullRequestComment,
+  TrackedComment,
+  TrackedPullRequest,
+  TrackedTicket,
+  Tracker,
+} from "./tracker.ts";
 
 const query = `query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
   repository(owner: $owner, name: $name) {
@@ -12,7 +21,7 @@ const query = `query($owner: String!, $name: String!, $number: Int!, $cursor: St
       userContentEdits(first: 100) { pageInfo { hasNextPage } nodes { editor { __typename login } } }
       labels(first: 100) { nodes { name } }
       timelineItems(last: 100, itemTypes: [LABELED_EVENT]) {
-        nodes { ... on LabeledEvent { id label { name } actor { __typename login } } }
+        nodes { ... on LabeledEvent { id createdAt label { name } actor { __typename login } } }
       }
       blockedBy(first: 100) { pageInfo { hasNextPage } nodes { number state } }
       parent {
@@ -35,11 +44,56 @@ const query = `query($owner: String!, $name: String!, $number: Int!, $cursor: St
   }
 }`;
 
+const writtenFields = `url body author { __typename login }
+          userContentEdits(first: 100) { pageInfo { hasNextPage } nodes { editor { __typename login } } }`;
+
+/** The parts of a pull request that hold what people said, each with what is read of it. */
+const discussion = {
+  comments: { perPage: 100, fields: writtenFields },
+  reviews: { perPage: 100, fields: `state ${writtenFields}` },
+  // GitHub refuses a query that could return more than 500,000 nodes, so there are fewer threads on a page.
+  reviewThreads: {
+    perPage: 20,
+    fields: `path line originalLine comments(first: 100) { pageInfo { hasNextPage } nodes { state ${writtenFields} } }`,
+  },
+};
+
+const discussionQuery = (part: keyof typeof discussion) => `query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      ${part}(first: ${String(discussion[part].perPage)}, after: $cursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes { ${discussion[part].fields} }
+      }
+    }
+  }
+}`;
+
 type Actor = { __typename: string; login: string } | null;
 
 interface Page<T> {
   pageInfo: { hasNextPage: boolean; endCursor?: string };
   nodes: T[];
+}
+
+interface Written {
+  url: string;
+  body: string;
+  author: Actor;
+  userContentEdits: Page<{ editor: Actor }>;
+}
+
+/** A review or a comment on the code. While it is `PENDING`, it is a draft that only its author sees. */
+interface Submitted extends Written {
+  state: string;
+}
+
+interface Thread {
+  path: string;
+  /** Null if the comment is outdated or about the whole file. */
+  line: number | null;
+  originalLine: number | null;
+  comments: Page<Submitted>;
 }
 
 interface Issue {
@@ -49,14 +103,18 @@ interface Issue {
   author: Actor;
   userContentEdits: Page<{ editor: Actor }>;
   labels: { nodes: { name: string }[] };
-  timelineItems: { nodes: { id: string; label: { name: string }; actor: Actor }[] };
+  timelineItems: { nodes: { id: string; createdAt: string; label: { name: string }; actor: Actor }[] };
   blockedBy: Page<{ number: number; state: string }>;
   parent: { number: number; url: string; body: string; author: Actor; userContentEdits: Page<{ editor: Actor }> } | null;
-  comments: Page<{ url: string; body: string; author: Actor; userContentEdits: Page<{ editor: Actor }> }>;
+  comments: Page<Written>;
 }
 
 interface PullRequest {
+  number: number;
   html_url: string;
+  state: string;
+  merged_at: string | null;
+  closed_at: string | null;
   /** The repo is null if it was a fork that is gone. */
   head: { ref: string; repo: { full_name: string } | null };
 }
@@ -68,6 +126,15 @@ function writersOf(text: { author: Actor; userContentEdits: Page<{ editor: Actor
   const writers = [text.author, ...text.userContentEdits.nodes.map((edit) => edit.editor)].map(loginOf);
   return text.userContentEdits.pageInfo.hasNextPage ? [...writers, null] : writers;
 }
+
+const toComment = (written: Written): TrackedComment => ({
+  url: written.url,
+  body: written.body,
+  author: written.author?.login ?? "unknown",
+  writers: writersOf(written),
+});
+
+const isPublished = ({ state }: Submitted) => state !== "PENDING";
 
 /** GitHub, driven through the `gh` command-line tool, for the repo at `url`. */
 export async function githubTracker(url: string, log: EventLog): Promise<Tracker> {
@@ -143,14 +210,10 @@ export async function githubTracker(url: string, log: EventLog): Promise<Tracker
         id: event.id,
         label: event.label.name,
         by: loginOf(event.actor),
+        at: event.createdAt,
       })),
       blockers: issue.blockedBy.nodes.map((b) => ({ number: b.number, open: b.state !== "CLOSED" })),
-      comments: comments.map((comment) => ({
-        url: comment.url,
-        body: comment.body,
-        author: comment.author?.login ?? "unknown",
-        writers: writersOf(comment),
-      })),
+      comments: comments.map(toComment),
       parent: parent && { number: parent.number, url: parent.url, body: parent.body, writers: writersOf(parent) },
     };
   }
@@ -168,13 +231,58 @@ export async function githubTracker(url: string, log: EventLog): Promise<Tracker
     return answer;
   }
 
-  async function listOpenPullRequests(): Promise<OpenPullRequest[]> {
-    const list = `repos/${owner}/${name}/pulls?state=open&per_page=100`;
+  async function readPullRequests(state: "open" | "all"): Promise<TrackedPullRequest[]> {
+    const list = `repos/${owner}/${name}/pulls?state=${state}&per_page=100`;
     const pages = (await gh([...api, "--paginate", "--slurp", list])) as PullRequest[][];
     return pages
       .flat()
       .filter(({ head }) => head.repo?.full_name === repo.nameWithOwner)
-      .map((pull) => ({ url: pull.html_url, branch: pull.head.ref }));
+      .map((pull) => ({
+        number: pull.number,
+        url: pull.html_url,
+        branch: pull.head.ref,
+        open: pull.state === "open",
+        merged: pull.merged_at !== null,
+        closedAt: pull.closed_at,
+      }));
+  }
+
+  const listOpenPullRequests = (): Promise<OpenPullRequest[]> => readPullRequests("open");
+  const listPullRequests = () => readPullRequests("all");
+
+  /** All of one part of what was said on a pull request. */
+  async function readDiscussion<T>(number: number, part: keyof typeof discussion): Promise<T[]> {
+    const nodes: T[] = [];
+    let cursor: string | undefined;
+    for (;;) {
+      const fields = ["-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${String(number)}`];
+      if (cursor !== undefined) fields.push("-f", `cursor=${cursor}`);
+      const answer = (await gh([...api, "graphql", "-f", `query=${discussionQuery(part)}`, ...fields])) as {
+        data: { repository: { pullRequest: Record<string, Page<T>> } };
+      };
+      const page = answer.data.repository.pullRequest[part];
+      if (!page) throw new Error(`GitHub returned no ${part} for pull request #${String(number)}.`);
+      nodes.push(...page.nodes);
+      if (!page.pageInfo.hasNextPage) return nodes;
+      cursor = page.pageInfo.endCursor;
+    }
+  }
+
+  async function readPullRequestComments(number: number): Promise<PullRequestComment[]> {
+    const comments = await readDiscussion<Written>(number, "comments");
+    const reviews = await readDiscussion<Submitted>(number, "reviews");
+    const threads = await readDiscussion<Thread>(number, "reviewThreads");
+    return [
+      ...comments.map(toComment),
+      // One without a text only approves, or holds comments on the code.
+      ...reviews.filter((review) => isPublished(review) && review.body.trim() !== "").map(toComment),
+      ...threads.flatMap(({ path, line, originalLine, comments: { pageInfo, nodes } }) => {
+        if (pageInfo.hasNextPage) throw new Error(`Pull request #${String(number)} has too many comments on ${path} to read.`);
+        const at = line ?? originalLine;
+        const place = at === null ? path : `${path}:${String(at)}`;
+        return nodes.filter(isPublished).map((comment) => ({ ...toComment(comment), place }));
+      }),
+    ];
   }
 
   async function openPullRequest(pullRequest: NewPullRequest): Promise<string> {
@@ -207,6 +315,8 @@ export async function githubTracker(url: string, log: EventLog): Promise<Tracker
     readTicket,
     canWrite,
     listOpenPullRequests,
+    listPullRequests,
+    readPullRequestComments,
     openPullRequest,
     comment,
     addLabel,

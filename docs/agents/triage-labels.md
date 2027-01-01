@@ -16,7 +16,13 @@ One more label is Autopilot's own:
 | --------------------- | ------------------------------------------------------- |
 | `blocked-needs-human` | Autopilot stopped and needs a human to continue         |
 
-It differs from `needs-info`, which waits for the reporter, and from `ready-for-human`, which a human should implement. A comment on the ticket says why: either the agent has a question, or too many attempts failed. To continue, a collaborator answers or changes the ticket and applies `ready-for-agent` again, which also resets the count of failed attempts. You may leave `blocked-needs-human` in place: Autopilot removes it before it opens a pull request.
+It differs from `needs-info`, which waits for the reporter, and from `ready-for-human`, which a human should implement. It can mean three things:
+
+- The agent has a question. A comment on the ticket asks it.
+- Too many attempts failed. A comment on the ticket says why.
+- A human closed Autopilot's pull request without merging it. Autopilot adds no comment in this case.
+
+To continue, a collaborator answers or changes the ticket, or says on the ticket or the closed pull request what was wrong, and then applies `ready-for-agent` again. This also resets the count of failed attempts. If the ticket still has `ready-for-agent`, remove it first: GitHub doesn't record that a label is applied when it is already there. You may leave `blocked-needs-human` in place: Autopilot removes it before it opens a pull request.
 
 When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the corresponding label string from this table.
 

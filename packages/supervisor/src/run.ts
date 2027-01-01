@@ -10,6 +10,7 @@ import { reviewAndFix } from "./fix-round.ts";
 import { git } from "./git.ts";
 import { githubTracker } from "./github.ts";
 import { giveUp } from "./give-up.ts";
+import { replaceReadyLabel } from "./hand-over.ts";
 import { autopilotHome } from "./home.ts";
 import { interruptedText, listenForInterruption } from "./interruption.ts";
 import { acquireLock } from "./lock.ts";
@@ -23,7 +24,7 @@ import { pauseBeforeAttempt, waitForReset } from "./quota.ts";
 import type { Parts } from "./runner.ts";
 import { Sbx } from "./sbx.ts";
 import { findSetupProblem } from "./setup.ts";
-import { acceptTicket, type Spec, type Ticket } from "./ticket.ts";
+import { acceptTicket, blockedLabel, expectNoPullRequest, readyLabel, type Spec, type Ticket } from "./ticket.ts";
 import type { Tracker } from "./tracker.ts";
 
 /** Takes one ticket through a run, reports its outcome and returns the exit code. */
@@ -103,7 +104,9 @@ async function perform({ number, checkout, overrides, home, log, sbx, parts, fin
       if (!acceptance.accepted) {
         // Otherwise it is kept, as the ticket may be accepted again.
         if (await hasPullRequest(tracker, passedWork.read())) passedWork.delete();
-        return { kind: "stopped early", message: acceptance.reason };
+        if (!acceptance.rejected) return { kind: "stopped early", message: acceptance.reason };
+        sbx.interrupted.throwIfAborted();
+        return { kind: "stopped early", message: `${acceptance.reason}\n${await block(tracker, number)}` };
       }
       const { ticket, spec, title, approvalId } = acceptance;
       log.record("ticket.accepted", { approvalId });
@@ -179,6 +182,15 @@ async function perform({ number, checkout, overrides, home, log, sbx, parts, fin
   } finally {
     release();
   }
+}
+
+/** Takes the label from a ticket whose pull request was rejected. Returns what to tell the user. */
+async function block(tracker: Tracker, ticket: number): Promise<string> {
+  // It may have been opened again meanwhile.
+  await expectNoPullRequest(tracker, ticket);
+  const byHand = await replaceReadyLabel(tracker, ticket);
+  if (byHand !== "") return byHand;
+  return `${readyLabel} was replaced with ${blockedLabel}. Apply ${readyLabel} again to allow a new attempt.`;
 }
 
 interface PassedInput {

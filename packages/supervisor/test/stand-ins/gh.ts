@@ -24,16 +24,24 @@ export interface Issue {
   editors: (Actor | null)[];
   labels: string[];
   /** Every time a label was applied, oldest first. */
-  labeled: { label: string; actor: Actor | null }[];
+  labeled: { label: string; actor: Actor | null; at?: string }[];
   blockedBy: { number: number; state: "OPEN" | "CLOSED" }[];
   /** The issue that this one is a sub-issue of. GitHub fails if it isn't among the issues. */
   parent?: number;
   /** `editors`: who edited the comment after it was written, oldest first. */
-  comments: { author: Actor | null; editors?: Actor[]; body: string }[];
+  comments: Comment[];
+}
+
+export interface Comment {
+  author: Actor | null;
+  editors?: Actor[];
+  body: string;
 }
 
 export interface PullRequest {
   open: boolean;
+  merged?: boolean;
+  closedAt?: string;
   head: string;
   /** The repo its branch is in; null if that is gone. */
   from: string | null;
@@ -41,6 +49,11 @@ export interface PullRequest {
   draft: boolean;
   title: string;
   body: string;
+  comments?: Comment[];
+  /** One that is pending is a draft that only its author sees. */
+  reviews?: (Comment & { pending?: boolean })[];
+  /** Comments on lines or, without any line, on a whole file. An outdated one has only its original line. */
+  threads?: { path: string; line?: number; originalLine?: number; comments: (Comment & { pending?: boolean })[] }[];
 }
 
 export interface GitHub {
@@ -68,6 +81,10 @@ export interface GitHub {
 
 /** Small, so that reading more than one page is exercised. */
 const commentsPerPage = 2;
+
+/** For what a test gives no time: the label was applied before the pull request was closed. */
+const labeledAt = "2026-01-01T00:00:00Z";
+const closedAt = "2026-01-02T00:00:00Z";
 
 const state = process.env["STANDIN_GH"] ?? "";
 const args = process.argv.slice(2);
@@ -114,6 +131,7 @@ const inRepo = option("--repo") === `${host}/owner/repo`;
 /** Whether the call is this command, in the repo, and asks for exactly these fields, if any. */
 const isCall = (group: string, action: string, fields?: string) =>
   args[0] === group && args[1] === action && inRepo && (fields === undefined || option("--json") === fields);
+const pullRequestList = /^repos\/owner\/repo\/pulls\?state=(open|all)&per_page=100$/.exec(args.at(-1) ?? "");
 const permission = /^repos\/owner\/repo\/collaborators\/([^/]+)\/permission$/.exec(args.at(-1) ?? "");
 const labels = /^repos\/owner\/repo\/issues\/(\d+)\/labels(?:\/(.+))?$/.exec(args.find((a) => a.startsWith("repos/")) ?? "");
 // `gh api` asks github.com unless told otherwise, wherever the repo is.
@@ -128,6 +146,33 @@ if (args[0] === "repo" && args[1] === "view") {
   print({ nameWithOwner: name, url: `https://${host}/${name}` });
 } else if (args[0] === "repo" && args[1] === "clone") {
   execFileSync("git", ["clone", "--quiet", process.env["STANDIN_REMOTE"] ?? "", args[3] ?? ""]);
+} else if (args[0] === "api" && args.includes("graphql") && field("query")?.includes("pullRequest(number: $number)")) {
+  const number = Number(field("number"));
+  const pull = pullRequests[number - 101] ?? fail(`gh: Could not resolve to a PullRequest with the number of ${String(number)}.`);
+  const onePage = <T>(nodes: T[]) => ({ pageInfo: { hasNextPage: false }, nodes });
+  const written = (kind: string) => (comment: Comment & { pending?: boolean }, index: number) => ({
+    url: `${pullRequestUrl(number - 101)}#${kind}-${String(index + 1)}`,
+    body: comment.body,
+    author: comment.author,
+    userContentEdits: onePage((comment.editors ?? []).map((editor) => ({ editor }))),
+    state: comment.pending ? "PENDING" : kind === "review" ? "COMMENTED" : "SUBMITTED",
+  });
+  const connections: Record<string, unknown[]> = {
+    comments: (pull.comments ?? []).map(written("issuecomment")),
+    reviews: (pull.reviews ?? []).map(written("review")),
+    reviewThreads: (pull.threads ?? []).map(({ path, line, originalLine, comments }, index) => ({
+      path,
+      line: line ?? null,
+      originalLine: originalLine ?? line ?? null,
+      comments: onePage(comments.map(written(`thread-${String(index + 1)}`))),
+    })),
+  };
+  const asked = /(\w+)\(first: \d+, after: \$cursor\)/.exec(field("query") ?? "")?.[1] ?? "";
+  const nodes = connections[asked] ?? fail(`stand-in: unknown query for ${asked}`);
+  const from = Number(field("cursor") ?? 0);
+  const to = from + commentsPerPage;
+  const page = { pageInfo: { hasNextPage: to < nodes.length, endCursor: String(to) }, nodes: nodes.slice(from, to) };
+  print({ data: { repository: { pullRequest: { [asked]: page } } } });
 } else if (args[0] === "api" && args.includes("graphql") && field("query")?.startsWith("query")) {
   const number = Number(field("number"));
   const issue = github.issues[number];
@@ -153,7 +198,14 @@ if (args[0] === "repo" && args[1] === "view") {
           author: issue.author,
           userContentEdits: onePage(issue.editors.map((editor) => ({ editor }))),
           labels: { nodes: issue.labels.map((name) => ({ name })) },
-          timelineItems: { nodes: issue.labeled.map((e, i) => ({ id: `LE_${String(i)}`, label: { name: e.label }, actor: e.actor })) },
+          timelineItems: {
+            nodes: issue.labeled.map((e, i) => ({
+              id: `LE_${String(i)}`,
+              createdAt: e.at ?? labeledAt,
+              label: { name: e.label },
+              actor: e.actor,
+            })),
+          },
           blockedBy: onePage(issue.blockedBy),
           // Only a query that asks for it gets it, or fails on it.
           ...(field("query")?.includes("parent {") && { parent: issue.parent === undefined ? null : parentOf(issue.parent) }),
@@ -172,18 +224,29 @@ if (args[0] === "repo" && args[1] === "view") {
   });
 } else if (args[0] === "api" && args.length === 4 && permission) {
   print({ permission: github.permissions[permission[1] ?? ""] ?? "read" });
-} else if (args[0] === "api" && args.includes("--slurp") && args.at(-1) === "repos/owner/repo/pulls?state=open&per_page=100") {
-  const open = pullRequests.flatMap((pull, index) =>
-    pull.open
-      ? [{ html_url: pullRequestUrl(index), head: { ref: pull.head, repo: pull.from === null ? null : { full_name: pull.from } } }]
-      : [],
-  );
+} else if (args[0] === "api" && args.includes("--slurp") && pullRequestList) {
+  const listed = pullRequests.flatMap((pull, index) => {
+    if (!pull.open && pullRequestList[1] === "open") return [];
+    const closed = pull.open ? null : (pull.closedAt ?? closedAt);
+    return [
+      {
+        number: 101 + index,
+        html_url: pullRequestUrl(index),
+        state: pull.open ? "open" : "closed",
+        closed_at: closed,
+        merged_at: pull.merged ? closed : null,
+        head: { ref: pull.head, repo: pull.from === null ? null : { full_name: pull.from } },
+      },
+    ];
+  });
+  // GitHub lists the newest first.
+  listed.reverse();
   if (github.openedMeanwhile) {
     const { openedMeanwhile, ...rest } = github;
     writeFileSync(file, JSON.stringify({ ...rest, pullRequests: [...pullRequests, openedMeanwhile] }));
   }
   // One pull request per page, so that reading more than one page is exercised.
-  print(open.length === 0 ? [[]] : open.map((pull) => [pull]));
+  print(listed.length === 0 ? [[]] : listed.map((pull) => [pull]));
 } else if (args[0] === "pr" && args[1] === "create" && option("--repo") === `${host}/owner/repo` && option("--body-file") === "-") {
   if (github.trouble === "refused") fail("pull request create failed: GraphQL: stand-in refuses (createPullRequest)");
   const head = option("--head");
@@ -244,7 +307,7 @@ if (args[0] === "repo" && args[1] === "view") {
 } else if (isCall("pr", "close")) {
   const closed = Number(args[2]) - 101;
   if (!pullRequests[closed]) fail("GraphQL: Could not resolve to a PullRequest");
-  save({ pullRequests: pullRequests.map((pull, index) => (index === closed ? { ...pull, open: false } : pull)) });
+  save({ pullRequests: pullRequests.map((pull, index) => (index === closed ? { ...pull, open: false, closedAt: new Date().toISOString() } : pull)) });
 } else if (args[0] === "issue" && args[1] === "comment" && option("--repo") === `${host}/owner/repo` && option("--body-file") === "-") {
   if (github.trouble === "refused") fail("GraphQL: stand-in refuses (addComment)");
   const number = Number(args[2]);
@@ -264,7 +327,7 @@ if (args[0] === "repo" && args[1] === "view") {
   };
   const added = field("labels[]");
   if (option("--method") === "POST" && added !== undefined && labels[2] === undefined) {
-    change({ labels: [...new Set([...issue.labels, added])], labeled: [...issue.labeled, { label: added, actor: me }] });
+    change({ labels: [...new Set([...issue.labels, added])], labeled: [...issue.labeled, { label: added, actor: me, at: new Date().toISOString() }] });
   } else if (option("--method") === "DELETE" && labels[2] !== undefined) {
     if (!issue.labels.includes(labels[2])) fail("gh: Label does not exist (HTTP 404)");
     change({ labels: issue.labels.filter((name) => name !== labels[2]) });

@@ -103,9 +103,18 @@ export function targetRepo(
   const gitHub = () => JSON.parse(readFileSync(gitHubFile, "utf8")) as GitHub;
   const pullRequests = (): PullRequest[] => gitHub().pullRequests ?? [];
 
+  /** People act one minute after another, whatever the real time is. */
+  let minutes = 0;
+  const nextTime = () => new Date(Date.UTC(2026, 1, 1, 0, minutes++)).toISOString();
+
   const changeGitHub = (changes: Partial<GitHub>) => {
     writeFileSync(gitHubFile, JSON.stringify({ ...gitHub(), ...changes }));
   };
+
+  function endPullRequests(merged: boolean) {
+    const closedAt = nextTime();
+    changeGitHub({ pullRequests: pullRequests().map((pull) => (pull.open ? { ...pull, open: false, merged, closedAt } : pull)) });
+  }
 
   function ticket(): Issue {
     const issue = gitHub().issues[3];
@@ -197,10 +206,17 @@ export function targetRepo(
     ghCalls: () => lines(join(gitHubStandIn, "calls.jsonl")).map((line) => JSON.parse(line) as string[]),
     /** Every pull request on GitHub, oldest first. */
     pullRequests,
-    /** Closes every pull request, so that the ticket can be worked on again. */
+    /** A human closes every open pull request without merging it. */
     closePullRequests() {
-      const closed = pullRequests().map((pull) => ({ ...pull, open: false }));
-      changeGitHub({ pullRequests: closed });
+      endPullRequests(false);
+    },
+    /** A human merges every open pull request. The stand-in leaves `main` and the ticket as they are. */
+    mergePullRequests() {
+      endPullRequests(true);
+    },
+    /** What people say on the latest pull request. */
+    discussPullRequest(said: Pick<PullRequest, "comments" | "reviews" | "threads">) {
+      changeGitHub({ pullRequests: pullRequests().map((pull, i, all) => (i === all.length - 1 ? { ...pull, ...said } : pull)) });
     },
     /** Ticket #3 as it is on GitHub. */
     ticket,
@@ -217,7 +233,7 @@ export function targetRepo(
             ...ticket(),
             comments: [...earlier, ...comments],
             labels: [...new Set([...labels, "ready-for-agent"])],
-            labeled: [...labeled, { label: "ready-for-agent", actor: collaborator }],
+            labeled: [...labeled, { label: "ready-for-agent", actor: collaborator, at: nextTime() }],
           },
         },
       });

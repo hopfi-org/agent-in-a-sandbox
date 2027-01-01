@@ -81,7 +81,7 @@ The last command lets Git push over HTTPS with the same login. Skip it if you us
 
 **Check it:** `gh auth status` should show you as logged in, and `git push --dry-run origin HEAD:refs/heads/push-check` in the target repo should finish without asking for anything.
 
-In each target repo, create the label that Autopilot puts on a ticket when it has a question or gives up:
+In each target repo, create the label that Autopilot puts on a ticket when it has a question or gives up, or when a human closed its pull request without merging it:
 
 ```
 gh label create blocked-needs-human --description "Autopilot stopped and needs a human to continue" --color D93F0B

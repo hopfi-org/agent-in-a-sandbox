@@ -8,6 +8,10 @@ export interface Tracker {
   canWrite(login: string): Promise<boolean>;
   /** The open pull requests from the target repo's own branches, not from forks. */
   listOpenPullRequests(): Promise<OpenPullRequest[]>;
+  /** The same in any state, in no particular order. */
+  listPullRequests(): Promise<TrackedPullRequest[]>;
+  /** What people said on a pull request: comments, reviews and comments on the code. Its description isn't among them. */
+  readPullRequestComments(number: number): Promise<PullRequestComment[]>;
   /** Opens a pull request from a pushed branch against `main` and returns its URL. */
   openPullRequest(pullRequest: NewPullRequest): Promise<string>;
   /** Comments on a ticket and returns the comment's URL. */
@@ -20,6 +24,15 @@ export interface Tracker {
 export interface OpenPullRequest {
   url: string;
   branch: string;
+}
+
+export interface TrackedPullRequest extends OpenPullRequest {
+  /** A later pull request has a higher number. */
+  number: number;
+  open: boolean;
+  merged: boolean;
+  /** The time in ISO format, or null if it is open. */
+  closedAt: string | null;
 }
 
 export interface NewPullRequest {
@@ -39,14 +52,24 @@ export interface TrackedText {
   writers: (Login | null)[];
 }
 
+export interface TrackedComment extends TrackedText {
+  url: string;
+  author: string;
+}
+
+export interface PullRequestComment extends TrackedComment {
+  /** The file and, unless it is about the whole file, the line. Only a comment on the code has one. */
+  place?: string;
+}
+
 export interface TrackedTicket extends TrackedText {
   open: boolean;
   title: string;
   labels: string[];
   /** Every time a label was applied, oldest first. */
-  labelled: { id: string; label: string; by: Login | null }[];
+  labelled: { id: string; label: string; by: Login | null; /** The time in ISO format. */ at: string }[];
   blockers: { number: number; open: boolean }[];
-  comments: (TrackedText & { url: string; author: string })[];
+  comments: TrackedComment[];
   /** The issue that this one is a sub-issue of. */
   parent: (TrackedText & { number: number; url: string }) | null;
 }

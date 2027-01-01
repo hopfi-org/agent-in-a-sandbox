@@ -19,13 +19,18 @@ export async function handOver({ tracker, ticket, approvalId }: HandOverInput, t
   const comment = `${text}\n<!-- Autopilot, for ${approvalId} -->\n`;
   const url = (await findComment(tracker, ticket, comment)) ?? (await post(tracker, ticket, comment));
 
+  const byHand = await replaceReadyLabel(tracker, ticket);
+  return `Posted at ${url}${byHand === "" ? "" : `\n${byHand}`}`;
+}
+
+/** Marks a ticket as waiting for a human. Returns what the user has to do by hand, or an empty text. */
+export async function replaceReadyLabel(tracker: Tracker, ticket: number): Promise<string> {
   // Each label is tried, whatever becomes of the other: without the old one, no run starts again.
   const failed: string[] = [];
   const note = (error: unknown) => failed.push((error as Error).message);
   await tracker.removeLabel(ticket, readyLabel).catch(note);
   await tracker.addLabel(ticket, blockedLabel).catch(note);
-  const labels = failed.length > 0 ? `\nReplace ${readyLabel} with ${blockedLabel} by hand: ${failed.join("; ")}` : "";
-  return `Posted at ${url}${labels}`;
+  return failed.length > 0 ? `Replace ${readyLabel} with ${blockedLabel} by hand: ${failed.join("; ")}` : "";
 }
 
 /** Posts a comment. If that seems to fail, the ticket is read to see whether it did. */

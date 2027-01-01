@@ -2,7 +2,7 @@ import type { Config } from "./config.ts";
 import type { EventLog } from "./event-log.ts";
 import type { Failure } from "./failures.ts";
 import { agentFiles } from "./kit.ts";
-import { codeBlock } from "./markdown.ts";
+import { code, codeBlock } from "./markdown.ts";
 import { attemptShare, pauseAfterUsedUp, type Pause } from "./quota.ts";
 import type { Parts, StepResult } from "./runner.ts";
 import type { Sbx } from "./sbx.ts";
@@ -96,9 +96,25 @@ function readSummary(summary: unknown): string[] {
 }
 
 /** The ticket as an agent reads it. */
-export function ticketText({ number, body, comments }: Ticket): string {
-  const said = comments.map((comment) => `### ${comment.author} wrote\n\n${comment.body}`);
-  return [`# Ticket #${String(number)}`, body, ...(said.length > 0 ? ["## Comments", ...said] : [])].join("\n\n");
+export function ticketText({ number, body, comments, rejected }: Ticket): string {
+  const said = comments.map(commentText);
+  const parts = [`# Ticket #${String(number)}`, body, ...(said.length > 0 ? ["## Comments", ...said] : [])];
+  if (rejected) parts.push(...rejectionText(rejected));
+  return parts.join("\n\n");
+}
+
+function commentText({ author, body, place }: { author: string; body: string; place?: string }): string {
+  return `### ${author} wrote${place === undefined ? "" : ` at ${code(place)}`}\n\n${body}`;
+}
+
+function rejectionText({ branch, comments }: NonNullable<Ticket["rejected"]>): string[] {
+  const closed = `A human closed the pull request from the branch \`${branch}\` without merging it.`;
+  if (comments.length === 0) return ["## The rejected pull request", closed];
+  return [
+    "## Comments on the rejected pull request",
+    `${closed} These comments on it say what was wrong. Line numbers refer to the files on that branch.`,
+    ...comments.map(commentText),
+  ];
 }
 
 function assignmentText({ ticket, earlierBranch }: Assignment): string {
