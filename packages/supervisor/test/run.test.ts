@@ -46,6 +46,7 @@ test("starts every run from the current tip of main, with its own branch", () =>
   const repo = targetRepo();
   repo.run();
   repo.closePullRequests();
+  repo.relabel();
   writeFileSync(join(repo.checkout, "later.txt"), "");
   git(repo.checkout, "add", "later.txt");
   git(repo.checkout, "commit", "--quiet", "--message", "later");
@@ -63,6 +64,7 @@ test("creates a fresh sandbox in clone mode with the kit, no shared skills and n
   const repo = targetRepo();
   repo.run();
   repo.closePullRequests();
+  repo.relabel();
   repo.run();
 
   const created = repo.sbxCalls().filter(([command]) => command === "create");
@@ -173,6 +175,7 @@ test("refuses a second run while one is active", async () => {
   expect(second.stdout).toContain("Another run is active");
   expect((await finished)[0]).toBe(0);
   repo.closePullRequests();
+  repo.relabel();
   expect(repo.run().exitCode).toBe(0);
 });
 

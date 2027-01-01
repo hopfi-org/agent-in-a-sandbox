@@ -1,5 +1,5 @@
 import type { EventLog } from "./event-log.ts";
-import type { Login, OpenPullRequest, TrackedText, Tracker } from "./tracker.ts";
+import type { Login, OpenPullRequest, TrackedComment, TrackedPullRequest, TrackedText, Tracker } from "./tracker.ts";
 
 /** An attempt may start. */
 export const readyLabel = "ready-for-agent";
@@ -14,14 +14,19 @@ export const branchPrefix = (ticket: number) => `autopilot/ticket-${String(ticke
 /** The number of the attempt that a branch belongs to, or 0 if it belongs to none. */
 export const attemptNumber = (branch: string) => Number(/^autopilot\/ticket-\d+-attempt-(\d+)$/.exec(branch)?.[1] ?? 0);
 
-/** The open pull requests from attempts at this ticket. */
-async function findPullRequests(tracker: Tracker, ticket: number): Promise<OpenPullRequest[]> {
-  return (await tracker.listOpenPullRequests()).filter(({ branch }) => branch.startsWith(branchPrefix(ticket)));
+/** Those of the pull requests that come from attempts at this ticket. */
+const ofTicket = <T extends OpenPullRequest>(pulls: T[], ticket: number): T[] =>
+  pulls.filter(({ branch }) => branch.startsWith(branchPrefix(ticket)));
+
+/** The ticket's latest pull request, if a human closed that without merging it. */
+function findTurnedDown(pulls: TrackedPullRequest[]): TrackedPullRequest | undefined {
+  const [latest] = pulls.filter(({ branch }) => attemptNumber(branch) > 0).sort((one, other) => other.number - one.number);
+  return latest && !latest.open && !latest.merged ? latest : undefined;
 }
 
 /** Throws if there is one after all: an attempt takes long enough for someone else to have finished another. */
 export async function expectNoPullRequest(tracker: Tracker, ticket: number): Promise<void> {
-  const [other] = await findPullRequests(tracker, ticket);
+  const [other] = ofTicket(await tracker.listOpenPullRequests(), ticket);
   if (other) throw new Error(`The ticket already has an open pull request: ${other.url}`);
 }
 
@@ -30,6 +35,8 @@ export interface Ticket {
   number: number;
   body: string;
   comments: { author: string; body: string }[];
+  /** The latest pull request, if a human closed it without merging it. */
+  rejected?: { branch: string; comments: { author: string; body: string; place?: string }[] };
   allowedProtectedPaths: string[];
 }
 
@@ -50,12 +57,19 @@ export type Acceptance =
       /** Identifies the time the label was last applied. Applying it again is a new approval. */
       approvalId: string;
     }
-  | { accepted: false; reason: string };
+  | {
+      accepted: false;
+      reason: string;
+      /** Its pull request was closed without being merged, but it still has the label from before that. */
+      rejected: boolean;
+    };
 
 /** Decides whether a ticket may be worked on. It changes nothing. */
 export async function acceptTicket(tracker: Tracker, number: number, log: EventLog): Promise<Acceptance> {
+  // Before the ticket: a label that is applied in between is then never taken for an older one.
+  const pulls = ofTicket(await tracker.listPullRequests(), number);
   const tracked = await tracker.readTicket(number);
-  if (tracked === null) return { accepted: false, reason: `There is no ticket #${String(number)}.` };
+  if (tracked === null) return { accepted: false, reason: `There is no ticket #${String(number)}.`, rejected: false };
 
   const isCollaborator = async (login: Login | null) => login !== null && (await tracker.canWrite(login));
   const byCollaborators = async ({ writers }: TrackedText) => {
@@ -76,21 +90,41 @@ export async function acceptTicket(tracker: Tracker, number: number, log: EventL
   if (!(await byCollaborators(tracked))) problems.push("its body was written or edited by someone without write access");
   const openBlockers = tracked.blockers.filter((blocker) => blocker.open);
   if (openBlockers.length > 0) problems.push(`it is blocked by ${openBlockers.map((b) => `#${String(b.number)}`).join(", ")}`);
-  const open = await findPullRequests(tracker, number);
+  const open = pulls.filter((pull) => pull.open);
   if (open.length > 0) problems.push(`it already has an open pull request: ${open.map(({ url }) => url).join(", ")}`);
+  const turnedDown = findTurnedDown(pulls);
+  // GitHub's times are in whole seconds. In the same second, the label may have come first.
+  const readyAgain = lastLabelled !== undefined && Date.parse(lastLabelled.at) > Date.parse(turnedDown?.closedAt ?? "");
+  const rejected = turnedDown !== undefined && open.length === 0 && !readyAgain;
+  if (rejected) {
+    problems.push(`its pull request ${turnedDown.url} was closed without being merged, and ${readyLabel} hasn't been applied since`);
+  }
   const sections = readSections(tracked.body);
   for (const heading of headings) {
     if (!sections.has(heading.toLowerCase())) problems.push(`it lacks the heading "${heading}"`);
   }
 
   if (problems.length > 0 || !lastLabelled) {
-    return { accepted: false, reason: `Ticket #${String(number)} was refused: ${problems.join("; ")}.` };
+    const reason = `Ticket #${String(number)} was refused: ${problems.join("; ")}.`;
+    return { accepted: false, reason, rejected: rejected && tracked.labels.includes(readyLabel) };
   }
 
-  const comments: Ticket["comments"] = [];
-  for (const comment of tracked.comments) {
-    if (await byCollaborators(comment)) comments.push({ author: comment.author, body: comment.body });
-    else log.record("comment.ignored", { author: comment.author, url: comment.url });
+  const keepCollaborators = async <T extends TrackedComment>(all: T[]): Promise<T[]> => {
+    const kept: T[] = [];
+    for (const comment of all) {
+      if (await byCollaborators(comment)) kept.push(comment);
+      else log.record("comment.ignored", { author: comment.author, url: comment.url });
+    }
+    return kept;
+  };
+  const comments = (await keepCollaborators(tracked.comments)).map(({ author, body }) => ({ author, body }));
+  let rejection: Ticket["rejected"];
+  if (turnedDown) {
+    const said = await keepCollaborators(await tracker.readPullRequestComments(turnedDown.number));
+    rejection = {
+      branch: turnedDown.branch,
+      comments: said.map(({ author, body, place }) => ({ author, body, ...(place !== undefined && { place }) })),
+    };
   }
   let spec: Spec | undefined;
   const { parent } = tracked;
@@ -99,7 +133,7 @@ export async function acceptTicket(tracker: Tracker, number: number, log: EventL
     else log.record("spec.ignored", { number: parent.number, url: parent.url });
   }
   const allowedProtectedPaths = listedPaths(sections.get(pathsHeading.toLowerCase()) ?? []);
-  const ticket = { number, body: tracked.body, comments, allowedProtectedPaths };
+  const ticket = { number, body: tracked.body, comments, ...(rejection && { rejected: rejection }), allowedProtectedPaths };
   return { accepted: true, title: tracked.title, ticket, spec, approvalId: lastLabelled.id };
 }
 

@@ -381,6 +381,7 @@ test("gives a later attempt the work with the fix", () => {
   const repo = repoWith({});
   expect(repo.run().exitCode).toBe(0);
   repo.closePullRequests();
+  repo.relabel();
   repo.scenario({ agent: { work: `git show earlier/${branch}:fix.txt > seen.txt` } });
 
   const run = repo.run();

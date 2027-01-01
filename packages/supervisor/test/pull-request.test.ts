@@ -150,7 +150,7 @@ test("refuses a ticket with an open Autopilot pull request", () => {
 });
 
 test.each([
-  ["is closed", { open: false }],
+  ["was merged", { open: false, merged: true }],
   ["is for another ticket", { head: "autopilot/ticket-33-attempt-1" }],
   ["comes from someone's fork", { from: "outsider/repo" }],
   ["comes from a fork that is gone", { from: null }],
