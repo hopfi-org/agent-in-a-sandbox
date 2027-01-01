@@ -6,7 +6,7 @@ import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, onTestFinished } from "vitest";
 import { claudeRunner } from "../src/claude.ts";
-import { systemClock } from "../src/clock.ts";
+import { systemClock, type Clock } from "../src/clock.ts";
 import { macNotifier, type Notifier } from "../src/notifier.ts";
 import type { Parts } from "../src/runner.ts";
 import type { AgentCall } from "./stand-ins/claude.ts";
@@ -16,6 +16,7 @@ import type { Scenario } from "./stand-ins/sbx.ts";
 import { emptyDirectory } from "./autopilot.ts";
 import { fakeNotifier, type TestParts } from "./fakes.ts";
 import { InProcess, type Interrupter } from "./in-process.ts";
+import { atMost, reachLimit } from "./limits.ts";
 import { collaborator, gitHubWith } from "./tickets.ts";
 
 const cli = join(import.meta.dirname, "../src/cli.ts");
@@ -29,10 +30,19 @@ export function git(cwd: string, ...args: string[]) {
 }
 
 /** Where the real programs are that Autopilot and the stand-ins need. */
-const realPrograms = execFileSync("which", ["git", "sh", "mkdir", "rm"], { encoding: "utf8" }).trim().split("\n");
+const realPrograms = execFileSync("which", ["git", "sh", "mkdir", "mkfifo", "rm"], { encoding: "utf8" }).trim().split("\n");
 const standIns = join(import.meta.dirname, "stand-ins");
+const preloaded = (script: string) => [`--import=${pathToFileURL(join(standIns, script)).href}`];
 /** Lets a process of Autopilot's own look up every host without the network. */
-export const withoutNetwork = [`--import=${pathToFileURL(join(standIns, "dns.ts")).href}`];
+export const withoutNetwork = preloaded("dns.ts");
+/** Lets it take each interruption for one that came a second after the last. */
+export const interruptionsApart = preloaded("late.ts");
+
+/** Lines of a gate that never ends. It says when it has begun, and waits without keeping the computer busy. */
+export const endless = `mkfifo "$STANDIN_SBX/fifo-$$"
+echo $$ > "$STANDIN_SBX/hanging"
+read -r _ < "$STANDIN_SBX/fifo-$$"
+`;
 
 /** What is on `main`. */
 interface Content {
@@ -45,10 +55,12 @@ interface Content {
   keepGate?: boolean;
 }
 
+/** Where Node keeps what it compiled, so that each process of these tests starts faster than the one before. */
+const compiled = mkdtempSync(join(tmpdir(), "autopilot-compiled-"));
 /** Remotes with a checkout, one for each content that a test of this file asked for. */
 const prepared = new Map<string, string>();
 afterAll(() => {
-  for (const directory of prepared.values()) rmSync(directory, { recursive: true, force: true });
+  for (const directory of [compiled, ...prepared.values()]) rmSync(directory, { recursive: true, force: true });
 });
 
 /** Puts a remote with this content and a checkout of it into a directory. They are made once and then copied. */
@@ -170,7 +182,7 @@ export function targetRepo(
     return join(clones, String(name));
   };
 
-  let osascriptInstalled = false;
+  let osascript: boolean | "hangs" = false;
   /** Those of the command that was started last. */
   let latestPrograms: StandInPrograms | undefined;
 
@@ -193,7 +205,7 @@ export function targetRepo(
   }
 
   const programsFor = (command: InProcess) =>
-    standInPrograms(command, command.env, { sbx: sbxInstalled, gh: ghInstalled, osascript: osascriptInstalled });
+    standInPrograms(command, command.env, { sbx: sbxInstalled, gh: ghInstalled, osascript });
 
   /** What the real command uses, except for notifications. */
   const standard = (): TestParts => ({ ...claudeRunner(), clock: systemClock, notifier: fakeNotifier() });
@@ -233,13 +245,24 @@ export function targetRepo(
       for (const name of ["sbx", "gh"]) writeFileSync(join(bin, name), program(name), { mode: 0o755 });
       writeFileSync(join(sandboxBin, "claude"), program("claude"), { mode: 0o755 });
       writeFileSync(join(sandboxBin, "timeout"), program("timeout", "timeout.ts"), { mode: 0o755 });
-      const child = spawn(process.execPath, [...nodeOptions, cli, ...args], { cwd: checkout, env });
+      const child = spawn(process.execPath, [...nodeOptions, cli, ...args], { cwd: checkout, env: { ...env, NODE_COMPILE_CACHE: compiled } });
       const output = { stdout: "", stderr: "" };
       child.stdout.setEncoding("utf8").on("data", (chunk: string) => (output.stdout += chunk));
       child.stderr.setEncoding("utf8").on("data", (chunk: string) => (output.stderr += chunk));
       onTestFinished(() => void child.kill("SIGKILL"));
       const ended = once(child, "close").then(([exitCode]) => ({ exitCode: exitCode as number | null, ...output }));
-      return { kill: (signal: NodeJS.Signals) => child.kill(signal), ended };
+      /** Resolves once it has printed this to the standard error. */
+      const complained = (text: string) => {
+        const printed = new Promise<void>((resolve) => {
+          const look = () => {
+            if (output.stderr.includes(text)) resolve();
+          };
+          child.stderr.on("data", look);
+          look();
+        });
+        return atMost(reachLimit, () => `It never printed "${text}": ${output.stdout}${output.stderr}`, printed);
+      };
+      return { kill: (signal: NodeJS.Signals) => child.kill(signal), ended, complained };
     },
     /** The failed attempts recorded for ticket #3. */
     failures(): unknown[] {
@@ -314,18 +337,18 @@ export function targetRepo(
     /** Every `sbx` call so far, as its list of arguments. */
     sbxCalls: () => lines(join(standIn, "calls.jsonl")).map((line) => JSON.parse(line) as string[]),
     sandboxes: () => (existsSync(join(standIn, "sandboxes")) ? readdirSync(join(standIn, "sandboxes")) : []),
-    /** Makes `osascript` a program that only keeps its arguments, and returns those of each call. */
-    installOsascript() {
-      osascriptInstalled = true;
+    /** Makes `osascript` a program that only keeps its arguments and then ends or hangs. Returns those of each call. */
+    installOsascript({ hangs = false } = {}) {
+      osascript = hangs ? "hangs" : true;
       return () => lines(osascriptCalls).map((line) => JSON.parse(line) as string[]);
     },
-    /** Notifications of macOS, by the command that was started last. */
-    macNotifier: {
+    /** Notifications of macOS, by the command that was started last. The time they may take is this clock's. */
+    macNotifier: (clock: Clock = systemClock): Notifier => ({
       waiting(things) {
         if (!latestPrograms) throw new Error("No command was started.");
-        return macNotifier(latestPrograms).waiting(things);
+        return macNotifier(latestPrograms, clock).waiting(things);
       },
-    } satisfies Notifier,
+    }),
     /** The sandboxes in which the command that was started last has left the agent or the gate running. */
     stillRunning: () => latestPrograms?.inSandboxes() ?? [],
     /** Every call of Node by something on the PATH, as its arguments. */

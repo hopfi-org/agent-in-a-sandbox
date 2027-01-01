@@ -1,7 +1,7 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { git, targetRepo } from "./target-repo.ts";
+import { endless, git, targetRepo } from "./target-repo.ts";
 import { collaborator, gitHubWith } from "./tickets.ts";
 
 type Options = NonNullable<Parameters<typeof targetRepo>[0]>;
@@ -129,7 +129,7 @@ test("counts reaching the time limit even if the sandbox has to be kept", async 
 test("fails work that makes the gate run for ever", async () => {
   const repo = targetRepo({
     config: { timeLimitMinutes: 0.05, failedAttemptLimit: 1 },
-    files: { "gate.sh": "#!/bin/sh\necho started\necho $$ > \"$STANDIN_SBX/hanging\"\nwhile :; do :; done\n" },
+    files: { "gate.sh": `#!/bin/sh\necho started\n${endless}` },
     scenario: { agent: good },
   });
 

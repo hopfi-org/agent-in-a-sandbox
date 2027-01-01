@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import type { Agent, Fixer, Reviewer } from "./stand-ins/claude.ts";
-import { git, targetRepo } from "./target-repo.ts";
+import { endless, git, targetRepo } from "./target-repo.ts";
 import { gitHubWith, ticketBody } from "./tickets.ts";
 
 type Options = NonNullable<Parameters<typeof targetRepo>[0]>;
@@ -342,8 +342,7 @@ test("stops early when interrupted in the fix round, and keeps its commits", asy
 });
 
 test("stops early when interrupted while the fix is judged", async () => {
-  const endless = `#!/bin/sh\ntest -e fix.txt || exit 0\necho $$ > "$STANDIN_SBX/hanging"\nwhile :; do :; done\n`;
-  const repo = repoWith({}, { files: { "gate.sh": endless } });
+  const repo = repoWith({}, { files: { "gate.sh": `#!/bin/sh\ntest -e fix.txt || exit 0\n${endless}` } });
 
   const run = await repo.runUntil(hanging(repo));
 

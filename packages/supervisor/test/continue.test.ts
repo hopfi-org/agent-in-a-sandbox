@@ -1,11 +1,12 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import type { Agent, Reviewer } from "./stand-ins/claude.ts";
 import type { Step, StepResult } from "../src/runner.ts";
 import { fakeParts, fakeQuota } from "./fakes.ts";
-import { git, targetRepo } from "./target-repo.ts";
+import { endless, git, targetRepo } from "./target-repo.ts";
 import { collaborator, gitHubWith, outsider, ticketBody } from "./tickets.ts";
+import { isWritten } from "./until.ts";
 
 type Options = NonNullable<Parameters<typeof targetRepo>[0]>;
 type Repo = ReturnType<typeof targetRepo>;
@@ -30,7 +31,7 @@ const subjects = (repo: Repo, ref: string) => git(repo.remote, "log", "--format=
 /** Runs until something hangs in a sandbox, and stops the run there. */
 async function stopWhereItHangs(repo: Repo, signal: NodeJS.Signals = "SIGINT") {
   const hanging = join(repo.sbxState, "hanging");
-  const run = await repo.runUntil(() => existsSync(hanging) && readFileSync(hanging, "utf8").trim() !== "", signal);
+  const run = await repo.runUntil(() => isWritten(hanging), signal);
   expect(run.exitCode, run.stdout).toBe(signal === "SIGKILL" ? null : 12);
   rmSync(hanging);
   expect(repo.pullRequests()).toEqual([]);
@@ -135,24 +136,14 @@ test("pushes nothing when interrupted as the last review finishes, and keeps tha
 });
 
 test("continues when interrupted as the work passes", async () => {
-  const repo = targetRepo();
-  const planned: string[] = [];
-  const parts = fakeParts({ answers: { planning: ({ name }) => (planned.push(name), good(undefined)) } });
-  // Between the gate and the first review, while the verdict's sandbox is deleted.
-  const judged = setInterval(() => {
-    if (!existsSync(join(repo.home, "logs")) || events(repo, "gate.finished").length === 0) return;
-    clearInterval(judged);
-    process.emit("SIGINT", "SIGINT");
-  }, 1);
+  const repo = targetRepo({ scenario: { slowRemove: true } });
 
-  const stopped = await repo.runHere(parts);
-  clearInterval(judged);
-  const run = await repo.runHere(parts);
+  // Between the gate and the first review, while the verdict's sandbox is deleted.
+  const stopped = await repo.runUntil(() => events(repo, "gate.finished").length > 0);
 
   expect(stopped.exitCode, stopped.stdout).toBe(12);
-  expect(run.exitCode, run.stdout).toBe(0);
-  expect(run.stdout).toContain(continuing);
-  expect(planned).toHaveLength(1);
+  expect(reviews(repo)).toEqual([]);
+  expectContinued(repo, await runAgain(repo));
 });
 
 test.each(signals)("repeats only the fix round when stopped in it by %s", async (signal) => {
@@ -176,9 +167,7 @@ test.each(signals)("repeats the fix round when stopped by %s while the fix is ju
   const gate = `#!/bin/sh
 test -e fix.txt || exit 0
 test -e "$STANDIN_SBX/go" && exit 0
-echo $$ > "$STANDIN_SBX/hanging"
-while :; do :; done
-`;
+${endless}`;
   const repo = targetRepo({ files: { "gate.sh": gate }, scenario: { agent: { reviews: { Spec: found } } } });
   await stopWhereItHangs(repo, signal);
   writeFileSync(join(repo.sbxState, "go"), "");

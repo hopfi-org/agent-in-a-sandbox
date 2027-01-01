@@ -3,8 +3,9 @@ import { join } from "node:path";
 import { expect, test } from "vitest";
 import { claudeRunner } from "../src/claude.ts";
 import { fakeClock, fakeNotifier } from "./fakes.ts";
-import { git, targetRepo } from "./target-repo.ts";
+import { endless, git, targetRepo } from "./target-repo.ts";
 import { gitHubWith } from "./tickets.ts";
+import { reached } from "./until.ts";
 
 type Options = NonNullable<Parameters<typeof targetRepo>[0]>;
 type Repo = ReturnType<typeof targetRepo>;
@@ -64,6 +65,8 @@ test("takes a warning about the quota for no more than that", async () => {
   expect((await repo.run()).exitCode).toBe(0);
 });
 
+/** The calls that stop what runs in a sandbox. */
+const stops = (repo: Repo) => repo.sbxCalls().filter((args) => args.some((arg) => arg.includes("kill -TERM")));
 const hanging = (repo: Repo) => () => existsSync(join(repo.sbxState, "hanging"));
 
 test.each([
@@ -88,15 +91,15 @@ test.each([
 });
 
 /** A gate that never ends, and says when it has begun. */
-const endless = (options: Options = {}) =>
+const endlessGate = (options: Options = {}) =>
   targetRepo({
     ...options,
-    files: { "gate.sh": `#!/bin/sh\necho $$ > "$STANDIN_SBX/hanging"\nwhile :; do :; done\n` },
+    files: { "gate.sh": `#!/bin/sh\n${endless}` },
     scenario: { agent: good, ...options.scenario },
   });
 
 test("reaches no verdict when interrupted during it, and keeps the work", async () => {
-  const repo = endless();
+  const repo = endlessGate();
 
   const run = await repo.runUntil(hanging(repo));
 
@@ -140,6 +143,27 @@ test("quits at once when interrupted twice, and still says how it ended", async 
   expect(run.stdout.match(/Stopped early/g)).toHaveLength(1);
   expect(run.stdout).toContain(String(repo.sandboxes()[0]));
   expectUntouched(repo);
+});
+
+test("asks sbx three times to stop the agent, then leaves it to the user", async () => {
+  const repo = targetRepo({ scenario: { agent: { ...good, hang: "implementation" }, unstoppable: true } });
+  const run = repo.start();
+  await reached(repo.sbxState, hanging(repo));
+
+  run.interrupt();
+  await run.printed("couldn't stop what runs in the sandbox");
+
+  expect(run.output.stderr).toContain("Interrupt again to quit at once.");
+  expect(stops(repo)).toHaveLength(3);
+  // The agent can still commit, so nothing is fetched or deleted yet.
+  expect(repo.stillRunning()).toHaveLength(1);
+  expect(repo.sandboxes()).toHaveLength(1);
+  run.late += 1_000;
+  run.interrupt();
+  const { exitCode, stdout } = await run.ended;
+  expect(exitCode, stdout).toBe(12);
+  expect(stops(repo)).toHaveLength(3);
+  expect(stdout).toContain(String(repo.sandboxes()[0]));
 });
 
 test.each([

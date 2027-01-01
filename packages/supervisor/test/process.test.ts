@@ -1,9 +1,9 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test, vi } from "vitest";
+import { expect, test } from "vitest";
 import { systemPrograms } from "../src/process.ts";
 import { emptyDirectory } from "./autopilot.ts";
-import { reachLimit } from "./limits.ts";
+import { reached } from "./until.ts";
 
 // How real programs are started, and how what they do is passed on. In all other tests, stand-ins answer instead.
 
@@ -34,13 +34,12 @@ test("tells each line as it arrives: whole if it came in parts, without empty on
   const directory = emptyDirectory();
   const lines: string[] = [];
   // The program only goes on once the first line was told.
-  const go = join(directory, "go");
   const onLine = (line: string) => {
     lines.push(line);
-    if (lines.length === 1) void sh(`echo > "${go}"`);
+    if (lines.length === 1) void sh("echo > go", { cwd: directory });
   };
 
-  const { stdout } = await sh(`printf 'one\\ntw'; while [ ! -e "${go}" ]; do :; done; printf 'o\\n\\nthree'`, { onLine });
+  const { stdout } = await sh("mkfifo go; printf 'one\\ntw'; read -r _ < go; printf 'o\\n\\nthree'", { cwd: directory, onLine });
 
   expect(lines).toEqual(["one", "two", "three"]);
   expect(stdout).toBe("one\ntwo\n\nthree");
@@ -64,18 +63,28 @@ test("has no exit code for a program that isn't there", async () => {
   expect(run.stderr).toContain("ENOENT");
 });
 
-test("kills a program that takes too long", async () => {
-  expect((await sh("while :; do :; done", { timeout: 50 })).exitCode).toBe(null);
+test("kills a program once it is told to stop it, with all that it started", async () => {
+  const stop = new AbortController();
+  // The inner program writes to the same output, so this only comes back once it is gone too.
+  const script = "mkfifo never; sh -c 'echo started; read -r _ < never' & wait";
+
+  const run = await sh(script, { cwd: emptyDirectory(), stop: stop.signal, onLine: () => { stop.abort(); } });
+
+  expect(run).toMatchObject({ exitCode: null, stdout: "started\n" });
+});
+
+test("kills a program at once if it was told to before", async () => {
+  expect((await sh("mkfifo never; read -r _ < never", { cwd: emptyDirectory(), stop: AbortSignal.abort() })).exitCode).toBe(null);
 });
 
 test("ends every running program with all that it started", async () => {
   const directory = emptyDirectory();
   const programs = systemPrograms();
   // The inner program ignores what a terminal sends.
-  const script = `sh -c 'trap "" INT TERM HUP; echo > "$0"; while :; do :; done' "$1" & wait`;
+  const script = `sh -c 'trap "" INT TERM HUP; mkfifo "$0.never"; echo > "$0"; read -r _ < "$0.never"' "$1" & wait`;
   const files = ["one", "two"].map((name) => join(directory, name));
   const running = files.map((file) => programs.execute("sh", ["-c", script, "sh", file]));
-  await vi.waitFor(() => { expect(files.filter((file) => existsSync(file))).toEqual(files); }, { timeout: reachLimit, interval: 5 });
+  await reached(directory, () => files.every((file) => existsSync(file)));
 
   programs.killAll();
 
