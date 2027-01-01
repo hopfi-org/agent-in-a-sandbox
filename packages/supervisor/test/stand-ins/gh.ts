@@ -25,9 +25,12 @@ export interface Issue {
   labels: string[];
   /** Every time a label was applied, oldest first. */
   labeled: { label: string; actor: Actor | null; at?: string }[];
+  /** The state only counts for an issue that GitHub doesn't have. */
   blockedBy: { number: number; state: "OPEN" | "CLOSED" }[];
-  /** The issue that this one is a sub-issue of. GitHub fails if it isn't among the issues. */
+  /** The issue that this one is a sub-issue of, if none lists it. GitHub fails if it isn't among the issues. */
   parent?: number;
+  /** In the order that GitHub lists them. One in another repo is given with that. */
+  subIssues?: (number | { number: number; repo: string; state: "OPEN" | "CLOSED" })[];
   /** `editors`: who edited the comment after it was written, oldest first. */
   comments: Comment[];
 }
@@ -81,6 +84,7 @@ export interface GitHub {
 
 /** Small, so that reading more than one page is exercised. */
 const commentsPerPage = 2;
+const subIssuesPerPage = 2;
 /** As many as GitHub returns at most. */
 const editsPerPage = 100;
 
@@ -189,6 +193,19 @@ if (args[0] === "repo" && args[1] === "view") {
     nodes: editors.slice(from, to).map((editor) => ({ editor })),
   };
   print({ data: { repository: { issue: { state, body, author, userContentEdits } } } });
+} else if (args[0] === "api" && args.includes("graphql") && field("query")?.includes("subIssues(first: 100, after: $cursor)")) {
+  const number = Number(field("number"));
+  const issue = github.issues[number] ?? fail(`gh: Could not resolve to an Issue with the number of ${String(number)}.`);
+  const all = (issue.subIssues ?? []).map((sub) =>
+    typeof sub === "number" ? { number: sub, repo: "owner/repo", state: github.issues[sub]?.state ?? fail("stand-in: no such sub-issue") } : sub,
+  );
+  const from = Number(field("cursor") ?? 0);
+  const to = from + subIssuesPerPage;
+  const subIssues = {
+    pageInfo: { hasNextPage: to < all.length, endCursor: String(to) },
+    nodes: all.slice(from, to).map(({ number, repo, state }) => ({ number, state, repository: { nameWithOwner: repo } })),
+  };
+  print({ data: { repository: { issue: { url: `https://${host}/owner/repo/issues/${String(number)}`, subIssues } } } });
 } else if (args[0] === "api" && args.includes("graphql") && field("query")?.startsWith("query")) {
   const number = Number(field("number"));
   const issue = github.issues[number];
@@ -199,6 +216,8 @@ if (args[0] === "repo" && args[1] === "view") {
   const from = Number(field("cursor") ?? 0);
   const to = from + commentsPerPage;
   const onePage = <T>(nodes: T[]) => ({ pageInfo: { hasNextPage: false }, nodes });
+  const listedBy = Object.entries(github.issues).find(([, { subIssues }]) => subIssues?.includes(number))?.[0];
+  const parentNumber = listedBy === undefined ? issue.parent : Number(listedBy);
   const parentOf = (parent: number) => {
     const { body, author, editors } = github.issues[parent] ?? fail("gh: stand-in: something went wrong (HTTP 502)");
     const url = `https://${host}/owner/repo/issues/${String(parent)}`;
@@ -222,9 +241,9 @@ if (args[0] === "repo" && args[1] === "view") {
               actor: e.actor,
             })),
           },
-          blockedBy: onePage(issue.blockedBy),
+          blockedBy: onePage(issue.blockedBy.map((b) => ({ ...b, state: github.issues[b.number]?.state ?? b.state }))),
           // Only a query that asks for it gets it, or fails on it.
-          ...(field("query")?.includes("parent {") && { parent: issue.parent === undefined ? null : parentOf(issue.parent) }),
+          ...(field("query")?.includes("parent {") && { parent: parentNumber === undefined ? null : parentOf(parentNumber) }),
           comments: {
             pageInfo: { hasNextPage: to < issue.comments.length, endCursor: String(to) },
             nodes: issue.comments.slice(from, to).map((c, i) => ({

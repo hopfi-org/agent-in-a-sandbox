@@ -1,0 +1,92 @@
+import { randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { join } from "node:path";
+import { EventLog } from "./event-log.ts";
+import { autopilotHome } from "./home.ts";
+import { listenForInterruption } from "./interruption.ts";
+import { acquireLock } from "./lock.ts";
+import { exitCodes, reportOf, type Outcome } from "./outcome.ts";
+import { killAll } from "./process.ts";
+import type { Parts } from "./runner.ts";
+import { Sbx } from "./sbx.ts";
+import { findSetupProblem } from "./setup.ts";
+
+/** What a command that works on tickets has at hand while it runs. */
+export interface Session {
+  home: string;
+  log: EventLog;
+  sbx: Sbx;
+  parts: Parts;
+  /** Filled in with what is finished but not yet on GitHub, in case nobody waits for that. */
+  finished: string[];
+}
+
+interface SessionInput {
+  /** What the log's name says the command is about, such as `ticket-3`. */
+  about: string;
+  /** What the log's first event says. */
+  started: object;
+  parts: Parts;
+}
+
+/**
+ * Carries out a command that works on tickets, as the only one at a time. It can
+ * be interrupted, keeps an event log, reports how it ended and returns the exit code.
+ */
+export async function inSession({ about, started, parts }: SessionInput, perform: (session: Session) => Promise<Outcome>): Promise<number> {
+  const home = autopilotHome();
+  let log: EventLog | undefined;
+  let outcome: Outcome;
+  const interruption = listenForInterruption();
+  const finished: string[] = [];
+  try {
+    const time = new Date().toISOString().replaceAll(":", "-");
+    log = new EventLog(join(home, "logs", `${time}-${about}-${randomBytes(2).toString("hex")}.jsonl`));
+    log.record("run.started", started);
+    const sbx = new Sbx(log, interruption.signal);
+    outcome = await Promise.race([
+      locked(home, () => perform({ home, log: log as EventLog, sbx, parts, finished })),
+      once(interruption.insisted, "abort").then(() => abandon(sbx, finished)),
+    ]);
+  } catch (error) {
+    outcome = { kind: "stopped early", message: (error as Error).message };
+  }
+
+  console.log(`${reportOf(outcome)}${log ? `\nEvent log: ${log.path}` : ""}`);
+  // Recorded after it is reported, so that a failing disk can't swallow the outcome.
+  try {
+    log?.record("run.outcome", { outcome: outcome.kind, message: outcome.message });
+  } catch (error) {
+    console.error(`The event log could not be written: ${(error as Error).message}`);
+  }
+  interruption.stopListening();
+  // What was abandoned would otherwise go on in the background.
+  if (interruption.insisted.aborted) process.exit(exitCodes[outcome.kind]);
+  return exitCodes[outcome.kind];
+}
+
+async function locked(home: string, perform: () => Promise<Outcome>): Promise<Outcome> {
+  const release = acquireLock(join(home, "run.lock"));
+  if (!release) return { kind: "stopped early", message: "Another run is active." };
+  try {
+    return await perform();
+  } finally {
+    release();
+  }
+}
+
+/** Ends the run without waiting for anything. What was going on in a sandbox stays there. */
+function abandon(sbx: Sbx, finished: string[]): Outcome {
+  killAll();
+  const names = [...sbx.sandboxes].join(", ");
+  const left = names === "" ? "" : ` This may still be running, and may hold work: ${names}. Look with \`sbx ls\`.`;
+  const reason = `The run was interrupted twice, so nothing was cleaned up.${left}`;
+  return { kind: "stopped early", message: [reason, ...finished].join("\n") };
+}
+
+/** Throws if something is missing on this machine. */
+export async function checkSetup({ sbx, log }: Session): Promise<void> {
+  const problem = await findSetupProblem(sbx);
+  if (problem !== null) throw new Error(problem);
+  log.record("setup.checked");
+}

@@ -1,6 +1,8 @@
 /** How a run ends, with the exit code of each. */
 export const exitCodes = {
   "pull request": 0,
+  /** Every ticket of a spec is closed. */
+  done: 0,
   question: 10,
   failure: 11,
   "stopped early": 12,
@@ -9,4 +11,16 @@ export const exitCodes = {
 export interface Outcome {
   kind: keyof typeof exitCodes;
   message: string;
+  /** It stopped early only because this ticket may not be worked on. Others may. */
+  refused?: true;
+  /** The ticket it is about, if the command works on several. */
+  ticket?: number;
 }
+
+/** What the user is told. It is a single line if the command works on several tickets. */
+export function reportOf({ kind, message, ticket }: Outcome): string {
+  const title = kind.charAt(0).toUpperCase() + kind.slice(1);
+  return ticket === undefined ? `${title}: ${message}` : `${title} (ticket #${String(ticket)}): ${oneLine(message)}`;
+}
+
+export const oneLine = (text: string) => text.trim().replace(/\s*[\r\n]+\s*/g, " ");
