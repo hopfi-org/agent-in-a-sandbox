@@ -2,13 +2,13 @@
 
 Autopilot takes tickets that a human has approved and turns them into pull requests without supervision. This page lists the steps to get there, in order. Terms are defined in [GLOSSARY.md](../GLOSSARY.md); the reasons behind the main decisions are in [adr/](adr/).
 
-**Status (2026-12-31):** Stage 0 is done. Autopilot v0.1.0 passed the [live check](live-check.md) and completed its [first flight](research/2026-12-31-first-flight.md). Stage 1 is [specified](https://github.com/hopfi-org/agent-in-a-sandbox/issues/30); its tickets are next.
+**Status (2027-01-01):** Stage 0 is done. Stage 1 is [under way](https://github.com/hopfi-org/agent-in-a-sandbox/issues/30): v0.3.0 reviews its own work, and working through a whole spec is built but not released. Next are fast tests, keeping the Mac awake and merging without a human, then v0.4.0 and a night that proves it.
 
 ## How it works
 
 1. **A human sets the course.** Using interactive skills on the host, the human settles terms and decisions, writes a spec and cuts it into tickets on GitHub.
 2. **Autopilot does the work.** For each ticket, the supervisor starts an agent in a fresh sandbox, checks the result itself and opens a pull request.
-3. **A human merges**, until the merge policy says otherwise.
+3. **Autopilot merges what passed everything**, if the merge policy allows it. A human decides the rest.
 
 We build only Stage 0 by hand. From Stage 1 on, Autopilot builds itself, one ticket at a time.
 
@@ -56,7 +56,7 @@ Each target repo has an `autopilot.config.json`. The user can override the model
 | Gate | The one script that must succeed | None, required |
 | Protected paths | What an attempt may not change | None |
 | Allowed hosts | Hosts a sandbox may reach besides those the runner needs | None |
-| Merge policy | `human` or `auto` | `human` |
+| Merge policy | Who merges: `human`, or `auto` for [Autopilot itself](adr/0011-autopilot-merges-what-passed-everything.md) (planned for v0.4.0) | `human` |
 | Time limit | Longest the agent may work in one attempt; each verdict's gate and the fix round may take as long again | 60 minutes |
 | Attempt limit | Failed attempts before a human is asked | 2 |
 | Quota limit (`quotaLimitPercent`) | Share of any quota window from which no new attempt starts, so that the user keeps the rest; reviews and fix rounds of work that passed still start | 90% |
@@ -92,7 +92,7 @@ Each stage starts with its own design session, spec and tickets. The open questi
 
 ### Stage 1: many tickets, unattended
 
-**Done when** `autopilot work <spec>` has worked through a real spec of at least four tickets, some of them independent. It ran overnight, stopped only for questions and merges, and waited for at least one real quota reset.
+**Done when** `autopilot work <spec>` has worked through a real spec of at least four tickets, some of them independent. It ran overnight without help, merged at least one ticket by itself and finished one that was blocked by it, and waited for at least one real quota reset.
 
 - Work through the frontier of one spec in the order listed on GitHub, still one attempt at a time. Tickets [wait until their blockers are merged](adr/0009-tickets-wait-for-merged-blockers.md).
 - Leave part of the quota to the user, wait if it resets soon, and end if it doesn't. The supervisor knows the quota only through an interface. Waiting does not count towards the time or attempt limit.
@@ -100,7 +100,9 @@ Each stage starts with its own design session, spec and tickets. The open questi
 - Review passing work in three separate passes: coding standards, match with the spec, and weakened checks. Must-fix findings get one fix round. Pull requests with nothing left to fix open as ready for review instead of draft. [The verdict still decides](adr/0010-reviews-advise-the-verdict-decides.md).
 - Keep passed work on the host until its pull request is open. A run that was stopped continues it at the first review, fix round or pull request that hasn't finished. Applying `ready-for-agent` again or changing the ticket's text forces a new attempt.
 - Collect notes in one ticket for a later session. Once a pull request is merged, the next run adds its notes to the open ticket "Review notes". Reviewers get the ones that aren't ticked off, so that they don't repeat them.
-- Redo pull requests that conflict with `main`, and leave rejected ones until a human makes the ticket ready again.
+- Merge work that passed everything and go on from the new `main`. What doesn't meet all conditions waits for a human, without holding up independent tickets.
+- Leave rejected pull requests until a human makes the ticket ready again.
+- Run the whole test suite in at most a minute, without waiting for fixed times.
 
 The details are in the [spec](https://github.com/hopfi-org/agent-in-a-sandbox/issues/30). Reviews are built and released first, so that Autopilot already reviews the rest of its work on this stage.
 
@@ -133,15 +135,9 @@ The details are in the [spec](https://github.com/hopfi-org/agent-in-a-sandbox/is
 - Each language gets a sandbox add-on for `linux/arm64` and a verification setup.
 - Candidates: CrossHair and Hypothesis (Python); Kani, Verus and proptest (Rust); JBMC, OpenJML, jqwik and Lincheck (Java and Kotlin).
 
-### Stage 6: autonomous merging
-
-**Done when** this repo runs with the `auto` merge policy.
-
-- Requires a track record such as 20 consecutive pull requests merged unchanged. Protected paths still need a human.
-- Open: what makes Autopilot fall back to `human`?
-
 ### When needed
 
+- **Redoing pull requests that conflict with `main`** ([#47](https://github.com/hopfi-org/agent-in-a-sandbox/issues/47)): when merges by humans cause conflicts often enough.
 - **GitLab:** when a target repo uses it.
 - **More runners**, such as `pi` with a provider that supports it.
 - **Parallel attempts:** when both the hardware and the quota allow it.
