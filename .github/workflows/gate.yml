@@ -1,9 +1,11 @@
 name: Gate
 
+# For now, not on pushes to main: work is merged one ticket at a time, so that run would
+# only repeat what was tested already. Add it back once several people or runs merge at once:
+#   push:
+#     branches: [main]
 on:
   pull_request:
-  push:
-    branches: [main]
 
 permissions:
   contents: read
