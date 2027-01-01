@@ -26,7 +26,7 @@ interface WorkInput {
 
 /** Fetches a branch from a sandbox. It throws unless the host then has every commit made there. */
 export async function fetchWork({ sbx, log, clone, sandbox, branch }: WorkInput): Promise<void> {
-  await git(clone, "fetch", "--quiet", "--no-tags", `sandbox-${sandbox}`, `refs/heads/${branch}:refs/heads/${branch}`);
+  await git(sbx.programs, clone, "fetch", "--quiet", "--no-tags", `sandbox-${sandbox}`, `refs/heads/${branch}:refs/heads/${branch}`);
   log.record("commits.fetched", { branch });
   // Work can also sit on another branch, a detached HEAD or a stash.
   const left = await sbx.callOrThrow(["exec", sandbox, "sh", "-c", unfetched(branch)]);

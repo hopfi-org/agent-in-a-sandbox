@@ -15,13 +15,13 @@ const attemptGiven = (repo: Repo, option: string) => given(repo, option).slice(0
 const inKit = (path: string) =>
   join(import.meta.dirname, "../../../sandbox/kit/files", path.replace("/usr/local/share/autopilot/", ""));
 
-test("plans and then implements in the same sandbox, each with its configured model", () => {
+test("plans and then implements in the same sandbox, each with its configured model", async () => {
   const repo = targetRepo({
     config: { planningModel: "opus", implementationModel: "haiku" },
     scenario: { agent: { plan: "Change one thing, then another." } },
   });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(0);
   expect(attemptGiven(repo, "--model")).toEqual(["opus", "haiku"]);
@@ -54,10 +54,10 @@ test.each([
     ["--implementation-model", "haiku"],
     ["opus", "haiku"],
   ],
-])("uses %s", (_case, config, overrides, models) => {
+])("uses %s", async (_case, config, overrides, models) => {
   const repo = targetRepo({ config });
 
-  const run = repo.run(["run", "3", ...overrides]);
+  const run = await repo.run(["run", "3", ...overrides]);
 
   expect(run.exitCode, run.stdout + run.stderr).toBe(0);
   expect(attemptGiven(repo, "--model")).toEqual(models);
@@ -68,10 +68,10 @@ test.each([
   ["an overridden implementation model", {}, ["--implementation-model", "opus"], "opus"],
   ["the configured review model", { reviewModel: "fable" }, ["--implementation-model", "opus"], "fable"],
   ["an overridden review model", { reviewModel: "fable" }, ["--review-model=opus"], "opus"],
-])("reviews with %s", (_case, config, overrides, model) => {
+])("reviews with %s", async (_case, config, overrides, model) => {
   const repo = targetRepo({ config });
 
-  const run = repo.run(["run", "3", ...overrides]);
+  const run = await repo.run(["run", "3", ...overrides]);
 
   expect(run.exitCode, run.stdout + run.stderr).toBe(0);
   expect(given(repo, "--model").slice(2)).toEqual([model, model, model]);
@@ -82,20 +82,20 @@ test.each([
   [["--planning-model="]],
   [["--review-model= "]],
   [["--model", "opus"]],
-])("refuses the options %j and shows the usage", (options) => {
+])("refuses the options %j and shows the usage", async (options) => {
   const repo = targetRepo();
 
-  const run = repo.run(["run", "3", ...options]);
+  const run = await repo.run(["run", "3", ...options]);
 
   expect(run.exitCode).toBe(1);
   expect(run.stderr).toContain("Usage: autopilot");
   expect(repo.agentCalls()).toEqual([]);
 });
 
-test("starts the agent with only Bash, a short system prompt and no MCP servers or slash commands", () => {
+test("starts the agent with only Bash, a short system prompt and no MCP servers or slash commands", async () => {
   const repo = targetRepo();
 
-  repo.run();
+  await repo.run();
 
   expect(given(repo, "--tools")).toEqual(["Bash", "Bash", "Bash", "Bash", "Bash"]);
   for (const { args } of repo.agentCalls()) {
@@ -108,10 +108,10 @@ test("starts the agent with only Bash, a short system prompt and no MCP servers 
   expect(readFileSync(inKit(systemPrompt), "utf8").length).toBeLessThan(2000);
 });
 
-test("points the agent at skills that the kit carries", () => {
+test("points the agent at skills that the kit carries", async () => {
   const repo = targetRepo();
 
-  repo.run();
+  await repo.run();
 
   const [, implementation] = repo.agentCalls();
   const skill = /\/usr\/local\/share\/autopilot\/\S+SKILL\.md/.exec(implementation?.prompt ?? "")?.[0] ?? "";
@@ -121,7 +121,7 @@ test("points the agent at skills that the kit carries", () => {
   );
 });
 
-test("gives both steps the ticket with collaborators' comments and nobody else's", () => {
+test("gives both steps the ticket with collaborators' comments and nobody else's", async () => {
   const repo = targetRepo({
     github: gitHubWith({
       comments: [
@@ -131,7 +131,7 @@ test("gives both steps the ticket with collaborators' comments and nobody else's
     }),
   });
 
-  repo.run();
+  await repo.run();
 
   expect(repo.agentCalls()).toHaveLength(5);
   for (const { args, prompt } of repo.agentCalls()) {
@@ -141,10 +141,10 @@ test("gives both steps the ticket with collaborators' comments and nobody else's
   }
 });
 
-test("leaves no Claude attribution in any commit message", () => {
+test("leaves no Claude attribution in any commit message", async () => {
   const repo = targetRepo();
 
-  repo.run();
+  await repo.run();
 
   const messages = git(repo.ownClone(), "log", "--format=%B", "main..autopilot/ticket-3-attempt-1");
   expect(messages).toContain("Do the ticket");
@@ -159,10 +159,10 @@ test.each([
   ["returns no result", { result: null }, "invalid result: nothing"],
   ["returns an unknown status", { result: { status: "done" } }, `invalid result: {"status":"done"}`],
   ["asks an empty question", { result: { status: "question", question: "" } }, "invalid result"],
-] as const)("ends the run with a clear reason when the agent %s", (_case, agent, reason) => {
+] as const)("ends the run with a clear reason when the agent %s", async (_case, agent, reason) => {
   const repo = targetRepo({ scenario: { agent } });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   // It could be the network or the quota, so it isn't held against the ticket.
   expect(run.exitCode, run.stdout).toBe(12);
@@ -172,18 +172,18 @@ test.each([
   expect(repo.sandboxes()).toEqual([]);
 });
 
-test("doesn't start implementing when planning fails", () => {
+test("doesn't start implementing when planning fails", async () => {
   const repo = targetRepo({ scenario: { agent: { crash: "planning" } } });
 
-  repo.run();
+  await repo.run();
 
   expect(repo.agentCalls()).toHaveLength(1);
 });
 
-test("prints the agent's question and keeps the commits so far", () => {
+test("prints the agent's question and keeps the commits so far", async () => {
   const repo = targetRepo({ scenario: { agent: { result: { status: "question", question: "Which colour?" } } } });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(10);
   expect(run.stdout).toContain("Question: Which colour?");
@@ -191,10 +191,10 @@ test("prints the agent's question and keeps the commits so far", () => {
   expect(repo.sandboxes()).toEqual([]);
 });
 
-test("logs the agent's events, commands, token use and quota state for each step", () => {
+test("logs the agent's events, commands, token use and quota state for each step", async () => {
   const repo = targetRepo();
 
-  repo.run();
+  await repo.run();
 
   const [events = []] = repo.logs();
   const of = (type: string) => events.filter((event) => event["type"] === type);
@@ -213,18 +213,18 @@ test("logs the agent's events, commands, token use and quota state for each step
   expect(of("agent.quota")[0]).toMatchObject({ quota: { status: "allowed", resetsAt: 1798671000 } });
 });
 
-test("says where the commits are when the agent's result is invalid", () => {
+test("says where the commits are when the agent's result is invalid", async () => {
   const repo = targetRepo({ scenario: { agent: { result: null } } });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.stdout).toContain(`Branch autopilot/ticket-3-attempt-1 is in ${repo.ownClone()}`);
 });
 
-test("offers the implementation step a summary, without requiring it or restricting its shape", () => {
+test("offers the implementation step a summary, without requiring it or restricting its shape", async () => {
   const repo = targetRepo();
 
-  repo.run();
+  await repo.run();
 
   const schema = JSON.parse(given(repo, "--json-schema")[1] ?? "") as { properties: { summary: object }; required: string[] };
   expect(schema.required).toEqual(["status"]);

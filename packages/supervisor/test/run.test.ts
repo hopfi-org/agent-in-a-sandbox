@@ -1,15 +1,16 @@
-import { once } from "node:events";
+import type { ChildProcess } from "node:child_process";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { expect, test, vi } from "vitest";
 import { emptyDirectory } from "./autopilot.ts";
 import { reachLimit } from "./limits.ts";
 import { git, targetRepo } from "./target-repo.ts";
 
-test("brings the agent's commits to the host on the attempt's branch and deletes the sandbox", () => {
+test("brings the agent's commits to the host on the attempt's branch and deletes the sandbox", async () => {
   const repo = targetRepo();
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout + run.stderr).toBe(0);
   expect(run.stdout).toContain("Pull request: ");
@@ -21,13 +22,30 @@ test("brings the agent's commits to the host on the attempt's branch and deletes
   expect(repo.sandboxes()).toEqual([]);
 });
 
-test("leaves the user's checkout as it was, uncommitted changes included", () => {
+test("takes a ticket to its pull request without starting Node, so that the tests stay fast", async () => {
+  const started: ChildProcess[] = [];
+  const onStart = (message: unknown) => started.push((message as { process: ChildProcess }).process);
+  const repo = targetRepo();
+  subscribe("child_process", onStart);
+
+  const run = await repo.run();
+
+  unsubscribe("child_process", onStart);
+  expect(run.exitCode, run.stdout).toBe(0);
+  expect(repo.pullRequests()).toHaveLength(1);
+  const programs = new Set(started.map(({ spawnfile }) => basename(spawnfile)));
+  expect([...programs].sort()).toEqual(["git", "sh"]);
+  // Nor did a script or a Git command start it.
+  expect(repo.nodeCalls()).toEqual([]);
+});
+
+test("leaves the user's checkout as it was, uncommitted changes included", async () => {
   const repo = targetRepo();
   writeFileSync(join(repo.checkout, "autopilot.config.json"), "being edited");
   writeFileSync(join(repo.checkout, "notes.txt"), "not committed");
   const before = snapshot(repo.checkout);
 
-  expect(repo.run().exitCode).toBe(0);
+  expect((await repo.run()).exitCode).toBe(0);
 
   expect(snapshot(repo.checkout)).toEqual(before);
 });
@@ -42,9 +60,9 @@ function snapshot(checkout: string) {
   };
 }
 
-test("starts every run from the current tip of main, with its own branch", () => {
+test("starts every run from the current tip of main, with its own branch", async () => {
   const repo = targetRepo();
-  repo.run();
+  await repo.run();
   repo.closePullRequests();
   repo.relabel();
   writeFileSync(join(repo.checkout, "later.txt"), "");
@@ -52,7 +70,7 @@ test("starts every run from the current tip of main, with its own branch", () =>
   git(repo.checkout, "commit", "--quiet", "--message", "later");
   git(repo.checkout, "push", "--quiet", "origin", "main");
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode).toBe(0);
   expect(git(repo.ownClone(), "log", "--format=%s", "autopilot/ticket-3-attempt-2")).toBe(
@@ -60,12 +78,12 @@ test("starts every run from the current tip of main, with its own branch", () =>
   );
 });
 
-test("creates a fresh sandbox in clone mode with the kit, no shared skills and no MCP servers", () => {
+test("creates a fresh sandbox in clone mode with the kit, no shared skills and no MCP servers", async () => {
   const repo = targetRepo();
-  repo.run();
+  await repo.run();
   repo.closePullRequests();
   repo.relabel();
-  repo.run();
+  await repo.run();
 
   const created = repo.sbxCalls().filter(([command]) => command === "create");
 
@@ -78,12 +96,12 @@ test("creates a fresh sandbox in clone mode with the kit, no shared skills and n
   expect(first?.split(" ")[3]).not.toBe(second?.split(" ")[3]);
 });
 
-test("allows the runner's host and main's additional hosts for this sandbox only", () => {
+test("allows the runner's host and main's additional hosts for this sandbox only", async () => {
   const repo = targetRepo({ config: { allowedHosts: ["registry.npmjs.org:443"] } });
   // What the checkout says doesn't count: the configuration comes from main.
   writeFileSync(join(repo.checkout, "autopilot.config.json"), `{ "gate": "x", "allowedHosts": ["evil.example:443"] }`);
 
-  repo.run();
+  await repo.run();
 
   const [worked, judged, ...reviewers] = repo.sbxCalls().filter(([command]) => command === "create").map((args) => args[3]);
   expect(repo.sbxCalls().filter(([command, second]) => command === "policy" && second === "allow")).toEqual([
@@ -101,10 +119,10 @@ test.each([
   ["sbx stores a GitHub secret", { scenario: { githubSecret: true } }, "sbx secret rm github"],
   ["sbx can't list its secrets", { scenario: { fail: ["secret ls"] } }, "stand-in: secret ls failed"],
   ["the base policy allows hosts", { scenario: { globalAllow: ["example.com:443"] } }, "must block everything"],
-])("stops before creating a sandbox when %s", (_case, options, reason) => {
+])("stops before creating a sandbox when %s", async (_case, options, reason) => {
   const repo = targetRepo(options);
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode).toBe(12);
   expect(run.stdout).toContain("Stopped early");
@@ -115,10 +133,10 @@ test.each([
   expect(repo.sbxCalls().filter(([command]) => command === "policy").every(([, second]) => second === "ls")).toBe(true);
 });
 
-test("keeps the sandbox and names it when its commits can't be fetched", () => {
+test("keeps the sandbox and names it when its commits can't be fetched", async () => {
   const repo = targetRepo({ scenario: { breakRemote: true } });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode).toBe(12);
   const [kept] = repo.sandboxes();
@@ -129,29 +147,29 @@ test("keeps the sandbox and names it when its commits can't be fetched", () => {
 test.each([
   ["creating the sandbox", "create"],
   ["allowing the hosts", "policy allow"],
-])("stops early and leaves no sandbox behind when %s fails", (_case, command) => {
+])("stops early and leaves no sandbox behind when %s fails", async (_case, command) => {
   const repo = targetRepo({ scenario: { fail: [command] } });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode).toBe(12);
   expect(run.stdout).toContain(`stand-in: ${command} failed`);
   expect(repo.sandboxes()).toEqual([]);
 });
 
-test("still reports the fetched work when the sandbox can't be deleted", () => {
+test("still reports the fetched work when the sandbox can't be deleted", async () => {
   const repo = targetRepo({ scenario: { fail: ["rm"] } });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode).toBe(0);
   expect(run.stdout).toContain("could not be deleted");
 });
 
-test("stops early when the configuration on main is invalid", () => {
+test("stops early when the configuration on main is invalid", async () => {
   const repo = targetRepo({ config: { mergePolicy: "auto" } });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode).toBe(12);
   expect(run.stdout).toContain(`"mergePolicy" must be "human"`);
@@ -162,113 +180,113 @@ test("refuses a second run while one is active", async () => {
   const release = join(emptyDirectory(), "release");
   const repo = targetRepo({ scenario: { waitFor: release } });
   const first = repo.start();
-  const finished = once(first, "close");
   await vi.waitFor(() => {
     expect(repo.sandboxes()).toHaveLength(1);
   }, reachLimit);
 
   // A different time zone and language must not make the lock look stale.
-  const second = repo.run(["run", "3"], { TZ: "Asia/Tokyo", LC_ALL: "de_DE.UTF-8" });
+  const second = await repo.run(["run", "3"], { TZ: "Asia/Tokyo", LC_ALL: "de_DE.UTF-8" });
   writeFileSync(release, "");
 
   expect(second.exitCode).toBe(12);
   expect(second.stdout).toContain("Another run is active");
-  expect((await finished)[0]).toBe(0);
+  expect((await first.ended).exitCode).toBe(0);
   repo.closePullRequests();
   repo.relabel();
-  expect(repo.run().exitCode).toBe(0);
+  expect((await repo.run()).exitCode).toBe(0);
 });
 
 test("runs again after a run that crashed", async () => {
   const release = join(emptyDirectory(), "release");
   const repo = targetRepo({ scenario: { waitFor: release } });
-  const crashed = repo.start();
-  const gone = once(crashed, "close");
+  const crashed = repo.startProcess();
   await vi.waitFor(() => {
     expect(repo.sbxCalls().some(([command, , program]) => command === "exec" && program === "git")).toBe(true);
   }, reachLimit);
+  // Also between two processes, only one can have a run.
+  expect((await repo.run()).stdout).toContain("Another run is active");
   crashed.kill("SIGKILL");
-  await gone;
+  expect((await crashed.ended).exitCode).toBe(null);
   writeFileSync(release, "");
 
   repo.scenario({});
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(0);
 });
 
-test("keeps the sandbox when it holds commits that aren't on the attempt's branch", () => {
+test("keeps the sandbox when it holds commits that aren't on the attempt's branch", async () => {
   const repo = targetRepo({ scenario: { strayCommit: true } });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(12);
   const [kept] = repo.sandboxes();
   expect(run.stdout).toContain(`The sandbox ${String(kept)} is kept`);
 });
 
-test("keeps the sandbox when it holds a stash", () => {
+test("keeps the sandbox when it holds a stash", async () => {
   const work = "echo x > half && git add half && git stash --quiet && echo y > done";
   const repo = targetRepo({ scenario: { agent: { work } } });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(12);
   expect(repo.sandboxes()).toHaveLength(1);
 });
 
-test("gives the attempt after a kept sandbox its own branch name", () => {
+test("gives the attempt after a kept sandbox its own branch name", async () => {
   const repo = targetRepo({ scenario: { breakRemote: true } });
-  repo.run();
+  await repo.run();
   repo.scenario({});
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.stdout).toContain("autopilot/ticket-3-attempt-2");
 });
 
-test("isn't blocked by a lock file that holds nothing", () => {
+test("isn't blocked by a lock file that holds nothing", async () => {
   const repo = targetRepo();
   mkdirSync(repo.home, { recursive: true });
   writeFileSync(join(repo.home, "run.lock"), "");
 
-  expect(repo.run().exitCode).toBe(0);
+  expect((await repo.run()).exitCode).toBe(0);
 });
 
-test("refuses an origin URL with a credential in it, without repeating the credential", () => {
+test("refuses an origin URL with a credential in it, without repeating the credential", async () => {
   const repo = targetRepo();
   git(repo.checkout, "remote", "set-url", "origin", "https://someone:hunter2@example.invalid/repo.git");
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode).toBe(12);
   expect(run.stdout).toContain("contains a credential");
   expect(run.stdout + JSON.stringify(repo.logs())).not.toContain("hunter2");
 });
 
-test("still ends with an outcome when the event log can't be written", () => {
+test("still ends with an outcome when the event log can't be written", async () => {
   const repo = targetRepo();
   writeFileSync(repo.home, "a file where the folder should be");
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode).toBe(12);
   expect(run.stdout).toContain("Stopped early");
 });
 
-test("still reports the outcome when the event log stops working", () => {
+test("still reports the outcome when the event log stops working", async () => {
   const repo = targetRepo({ scenario: { breakLog: true } });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.stdout).toContain("Stopped early");
   expect(run.exitCode, run.stderr).toBe(12);
 });
 
-test("logs each step of the run and its outcome, outside the target repo", () => {
+test("logs each step of the run and its outcome, outside the target repo", async () => {
   const repo = targetRepo();
 
-  const run = repo.run();
+  const run = await repo.run();
 
   const [events = []] = repo.logs();
   expect(events.map((event) => event["type"]).filter((type) => !["sbx", "gh", "agent.event", "agent.command", "agent.usage", "agent.quota"].includes(String(type)))).toEqual([
@@ -323,8 +341,8 @@ test("logs each step of the run and its outcome, outside the target repo", () =>
 
 test.each([[["run"]], [["run", "three"]], [["run", "0"]], [["run", "3", "4"]]])(
   "refuses %j and shows the usage",
-  (args) => {
-    const run = targetRepo().run(args);
+  async (args) => {
+    const run = await targetRepo().run(args);
 
     expect(run.exitCode).toBe(1);
     expect(run.stderr).toContain("Usage: autopilot");

@@ -1,7 +1,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { macNotifier } from "../src/notifier.ts";
 import type { QuotaWindow } from "../src/quota.ts";
 import type { Parts, Step, StepResult } from "../src/runner.ts";
 import { fakeClock, fakeNotifier, fakeParts, fakeQuota, type fakeRunner } from "./fakes.ts";
@@ -148,7 +147,7 @@ test("has macOS show only the number of things to do", async () => {
   const { repo, work } = setUp([3, 4], { 3: {}, 4: { title: "Secret title" } });
   const calls = repo.installOsascript();
 
-  await work({ implementation: asking("Which colour?") }, { notifier: macNotifier });
+  await work({ implementation: asking("Which colour?") }, { notifier: repo.macNotifier });
 
   expect(calls()).toEqual([["-e", 'display notification "2 things to do" with title "Autopilot"']]);
 });
@@ -157,7 +156,7 @@ test("goes on where there is no osascript", async () => {
   const { repo, during, work } = setUp([3], { 3: {} });
   during.push(() => { repo.changeTicket(closed); });
 
-  const { exitCode, stdout } = await work({}, { notifier: macNotifier });
+  const { exitCode, stdout } = await work({}, { notifier: repo.macNotifier });
 
   expect(exitCode, stdout).toBe(0);
   expect(repo.logs().flat().filter(({ type }) => type === "notification.failed")).toHaveLength(1);

@@ -5,6 +5,7 @@ import { git } from "./git.ts";
 import { logTrouble, type KeptNotes, type Note } from "./kept-notes.ts";
 import { code, words } from "./markdown.ts";
 import type { Outcome } from "./outcome.ts";
+import type { Programs } from "./process.ts";
 import { reviewNames, type Finding, type Reviews } from "./review.ts";
 import { blockedLabel, expectNoPullRequest, Refusal } from "./ticket.ts";
 import type { NewPullRequest, Tracker } from "./tracker.ts";
@@ -19,26 +20,27 @@ export interface PullRequestInput {
   /** Where the notes go, so that they can be collected once the pull request is merged. */
   keptNotes: KeptNotes;
   log: EventLog;
+  programs: Programs;
 }
 
 /**
  * Pushes the branch of a passed attempt and opens a pull request for it. It is
  * a draft unless all reviews finished and left nothing that must be fixed.
  */
-export async function openPullRequest({ tracker, ticket, clone, attempt, reviews, keptNotes, log }: PullRequestInput): Promise<Outcome> {
+export async function openPullRequest({ tracker, ticket, clone, attempt, reviews, keptNotes, log, programs }: PullRequestInput): Promise<Outcome> {
   const { base, branch, verdict, summary } = attempt;
   const { tip } = verdict;
   const why = whyDraft(reviews);
   let pushed = false;
   let url: string;
   try {
-    const commits = await subjects(clone, base, tip);
+    const commits = await subjects(programs, clone, base, tip);
     const body = descriptionOf(ticket.number, reviewSection(reviews, why), summary, commits, verdict);
     await expectNoPullRequest(tracker, ticket.number);
     // A ticket with a pull request no longer waits for a human's answer.
     await tracker.removeLabel(ticket.number, blockedLabel);
     // Exactly the commit that was judged, and to this branch alone.
-    await git(clone, "push", "--quiet", "origin", `${tip}:refs/heads/${branch}`);
+    await git(programs, clone, "push", "--quiet", "origin", `${tip}:refs/heads/${branch}`);
     pushed = true;
     log.record("branch.pushed", { branch, commit: tip });
     const notes = reviews.findings
@@ -103,8 +105,8 @@ async function open(tracker: Tracker, pullRequest: NewPullRequest): Promise<stri
 }
 
 /** The first line of each commit message, oldest first. */
-async function subjects(clone: string, base: string, tip: string): Promise<string[]> {
-  const messages = await git(clone, "log", "--reverse", "--format=%B%x00", `${base}..${tip}`);
+async function subjects(programs: Programs, clone: string, base: string, tip: string): Promise<string[]> {
+  const messages = await git(programs, clone, "log", "--reverse", "--format=%B%x00", `${base}..${tip}`);
   return messages.split("\0").map((message) => message.trim().split("\n")[0] ?? "").filter((line) => line !== "");
 }
 

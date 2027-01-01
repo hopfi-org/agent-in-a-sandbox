@@ -11,19 +11,19 @@ export function fakeQuota(...windows: QuotaWindow[]): Quota & { set: (...windows
 
 /**
  * A clock that only moves when someone waits, and then at once. It keeps the
- * times that were waited for. What `onWait` does happens during the wait.
+ * times that were waited for. What `onWait` does happens during the wait, which
+ * lasts until that is done.
  */
-export function fakeClock(time: string, onWait: () => void = () => undefined): Clock & { waits: string[] } {
+export function fakeClock(time: string, onWait: () => unknown = () => undefined): Clock & { waits: string[] } {
   let now = new Date(time);
   const waits: string[] = [];
   return {
     waits,
     now: () => now,
-    waitUntil(until, interrupted) {
+    async waitUntil(until, interrupted) {
       waits.push(until.toISOString());
-      onWait();
+      await onWait();
       if (!interrupted.aborted && until > now) now = until;
-      return Promise.resolve();
     },
   };
 }
@@ -67,8 +67,11 @@ export function fakeRunner(answers: Partial<Record<Step["name"], FakeAnswer>>): 
   };
 }
 
+/** The parts that a test can choose itself. The target repo adds the programs. */
+export type TestParts = Omit<Parts, "programs" | "startAutopilot">;
+
 /** What the outermost level hands over, with a runner that does everything well unless told otherwise. */
-export function fakeParts({ answers = {}, ...parts }: Partial<Parts> & { answers?: Parameters<typeof fakeRunner>[0] } = {}): Parts {
+export function fakeParts({ answers = {}, ...parts }: Partial<TestParts> & { answers?: Parameters<typeof fakeRunner>[0] } = {}): TestParts {
   const good = (structured: unknown): StepResult => ({ ok: true, text: "Do it.", structured });
   return {
     runner: fakeRunner({

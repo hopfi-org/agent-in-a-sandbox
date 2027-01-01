@@ -5,10 +5,9 @@
  * ticket, changing its labels, and opening and editing one, and for the live
  * check, closing a ticket or a pull request. Anything else fails.
  */
-import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { setTimeout } from "node:timers/promises";
+import { fail as failCall, need, standIn } from "./call.ts";
 
 export interface Actor {
   __typename: "User" | "Bot";
@@ -69,7 +68,7 @@ export interface GitHub {
    * lost, or the supervisor is killed, or the event log can't be written any more.
    */
   trouble?: "refused" | "answer lost" | "killed" | "log broken" | undefined;
-  /** Every call takes a second. */
+  /** Every call takes long enough to be interrupted in it. */
   slow?: boolean;
   /** Label changes that fail. */
   labelsLocked?: ("POST" | "DELETE")[];
@@ -94,326 +93,325 @@ const editsPerPage = 100;
 const labeledAt = "2026-01-01T00:00:00Z";
 const closedAt = "2026-01-02T00:00:00Z";
 
-const state = process.env["STANDIN_GH"] ?? "";
-const args = process.argv.slice(2);
-const file = join(state, "github.json");
-const github = JSON.parse(readFileSync(file, "utf8")) as GitHub;
-appendFileSync(join(state, "calls.jsonl"), `${JSON.stringify(args)}\n`);
-
-const pullRequests = github.pullRequests ?? [];
-const pullRequestUrl = (index: number) => `https://${github.host ?? "github.com"}/owner/repo/pull/${String(101 + index)}`;
-const option = (name: string) => args[args.indexOf(name) + 1] ?? "";
-
-const print = (value: unknown) => {
-  console.log(JSON.stringify(value));
-};
-
-function fail(message: string): never {
-  console.error(message);
-  process.exit(1);
-}
-
 /** Whoever is signed in to `gh`. */
 const me: Actor = { __typename: "User", login: "collaborator" };
 
-const save = (changes: Partial<GitHub>) => {
-  writeFileSync(file, JSON.stringify({ ...github, ...changes }));
-};
+export const gh = standIn(async (call) => {
+  const { args, env } = call;
+  const state = env["STANDIN_GH"] ?? "";
+  const file = join(state, "github.json");
+  const github = JSON.parse(readFileSync(file, "utf8")) as GitHub;
+  appendFileSync(join(state, "calls.jsonl"), `${JSON.stringify(args)}\n`);
 
-/** The trouble that comes once something was made. */
-function afterwards() {
-  if (github.trouble === "answer lost") fail("stand-in: connection reset");
-  // The script around this program is replaced by it, so its parent is the supervisor.
-  if (github.trouble === "killed") process.kill(process.ppid, "SIGKILL");
-  if (github.trouble !== "log broken") return;
-  const logs = join(process.env["AUTOPILOT_HOME"] ?? "", "logs");
-  for (const log of readdirSync(logs)) {
-    rmSync(join(logs, log));
-    mkdirSync(join(logs, log));
+  const pullRequests = github.pullRequests ?? [];
+  const pullRequestUrl = (index: number) => `https://${github.host ?? "github.com"}/owner/repo/pull/${String(101 + index)}`;
+  const option = (name: string) => args[args.indexOf(name) + 1] ?? "";
+
+  const say = (text: string) => {
+    call.write(`${text}\n`);
+  };
+  const print = (value: unknown) => {
+    say(JSON.stringify(value));
+  };
+
+  const fail = (message: string): never => failCall(call, 1, message);
+
+  const save = (changes: Partial<GitHub>) => {
+    writeFileSync(file, JSON.stringify({ ...github, ...changes }));
+  };
+
+  /** The trouble that comes once something was made. */
+  async function afterwards() {
+    if (github.trouble === "answer lost") fail("stand-in: connection reset");
+    if (github.trouble === "killed") await call.killSupervisor();
+    if (github.trouble !== "log broken") return;
+    const logs = join(env["AUTOPILOT_HOME"] ?? "", "logs");
+    for (const log of readdirSync(logs)) {
+      rmSync(join(logs, log));
+      mkdirSync(join(logs, log));
+    }
   }
-}
 
-/** The value of a `-f name=value` or `-F name=value` argument. */
-const field = (name: string) => args.find((a) => a.startsWith(`${name}=`))?.slice(name.length + 1);
+  /** The value of a `-f name=value` or `-F name=value` argument. */
+  const field = (name: string) => args.find((a) => a.startsWith(`${name}=`))?.slice(name.length + 1);
 
-const host = github.host ?? "github.com";
-const inRepo = option("--repo") === `${host}/owner/repo`;
-/** Whether the call is this command, in the repo, and asks for exactly these fields, if any. */
-const isCall = (group: string, action: string, fields?: string) =>
-  args[0] === group && args[1] === action && inRepo && (fields === undefined || option("--json") === fields);
-const pullRequestList = /^repos\/owner\/repo\/pulls\?state=(open|all)&per_page=100$/.exec(args.at(-1) ?? "");
-const permission = /^repos\/owner\/repo\/collaborators\/([^/]+)\/permission$/.exec(args.at(-1) ?? "");
-const issueList = /^repos\/owner\/repo\/issues\?state=(open|all)&per_page=100$/.exec(args.at(-1) ?? "");
-const issuePath = /^repos\/owner\/repo\/issues(?:\/(\d+))?$/.exec(args.find((a) => a.startsWith("repos/")) ?? "");
-const labels = /^repos\/owner\/repo\/issues\/(\d+)\/labels(?:\/(.+))?$/.exec(args.find((a) => a.startsWith("repos/")) ?? "");
-// `gh api` asks github.com unless told otherwise, wherever the repo is.
-if (args[0] === "api" && args[args.indexOf("--hostname") + 1] !== host) fail(`stand-in: wrong host for ${args.join(" ")}`);
+  const host = github.host ?? "github.com";
+  const inRepo = option("--repo") === `${host}/owner/repo`;
+  /** Whether the call is this command, in the repo, and asks for exactly these fields, if any. */
+  const isCall = (group: string, action: string, fields?: string) =>
+    args[0] === group && args[1] === action && inRepo && (fields === undefined || option("--json") === fields);
+  const pullRequestList = /^repos\/owner\/repo\/pulls\?state=(open|all)&per_page=100$/.exec(args.at(-1) ?? "");
+  const permission = /^repos\/owner\/repo\/collaborators\/([^/]+)\/permission$/.exec(args.at(-1) ?? "");
+  const issueList = /^repos\/owner\/repo\/issues\?state=(open|all)&per_page=100$/.exec(args.at(-1) ?? "");
+  const issuePath = /^repos\/owner\/repo\/issues(?:\/(\d+))?$/.exec(args.find((a) => a.startsWith("repos/")) ?? "");
+  const labels = /^repos\/owner\/repo\/issues\/(\d+)\/labels(?:\/(.+))?$/.exec(args.find((a) => a.startsWith("repos/")) ?? "");
+  // `gh api` asks github.com unless told otherwise, wherever the repo is.
+  if (args[0] === "api" && args[args.indexOf("--hostname") + 1] !== host) fail(`stand-in: wrong host for ${args.join(" ")}`);
 
-if (github.slow) await setTimeout(1_000);
-if (github.unreachable) fail("error connecting to api.github.com");
-if (github.signedIn === false) fail("To get started with GitHub CLI, please run:  gh auth login");
+  if (github.slow) await call.pause();
+  if (github.unreachable) fail("error connecting to api.github.com");
+  if (github.signedIn === false) fail("To get started with GitHub CLI, please run:  gh auth login");
 
-if (args[0] === "repo" && args[1] === "view") {
-  // Tests keep the repo in a local directory. Only a URL of GitHub's own names another one.
-  const name = /^https:\/\/github\.com\/([^/]+\/[^/]+)$/.exec(args[2] ?? "")?.[1] ?? "owner/repo";
-  print({ nameWithOwner: name, url: `https://${host}/${name}` });
-} else if (args[0] === "repo" && args[1] === "clone") {
-  execFileSync("git", ["clone", "--quiet", process.env["STANDIN_REMOTE"] ?? "", args[3] ?? ""]);
-} else if (args[0] === "api" && args.includes("graphql") && field("query")?.includes("pullRequest(number: $number)")) {
-  const number = Number(field("number"));
-  const pull = pullRequests[number - 101] ?? fail(`gh: Could not resolve to a PullRequest with the number of ${String(number)}.`);
-  const onePage = <T>(nodes: T[]) => ({ pageInfo: { hasNextPage: false }, nodes });
-  const written = (kind: string) => (comment: Comment & { pending?: boolean }, index: number) => ({
-    url: `${pullRequestUrl(number - 101)}#${kind}-${String(index + 1)}`,
-    body: comment.body,
-    author: comment.author,
-    userContentEdits: onePage((comment.editors ?? []).map((editor) => ({ editor }))),
-    state: comment.pending ? "PENDING" : kind === "review" ? "COMMENTED" : "SUBMITTED",
-  });
-  const connections: Record<string, unknown[]> = {
-    comments: (pull.comments ?? []).map(written("issuecomment")),
-    reviews: (pull.reviews ?? []).map(written("review")),
-    reviewThreads: (pull.threads ?? []).map(({ path, line, originalLine, comments }, index) => ({
-      path,
-      line: line ?? null,
-      originalLine: originalLine ?? line ?? null,
-      comments: onePage(comments.map(written(`thread-${String(index + 1)}`))),
-    })),
-  };
-  const asked = /(\w+)\(first: \d+, after: \$cursor\)/.exec(field("query") ?? "")?.[1] ?? "";
-  const nodes = connections[asked] ?? fail(`stand-in: unknown query for ${asked}`);
-  const from = Number(field("cursor") ?? 0);
-  const to = from + commentsPerPage;
-  const page = { pageInfo: { hasNextPage: to < nodes.length, endCursor: String(to) }, nodes: nodes.slice(from, to) };
-  print({ data: { repository: { pullRequest: { [asked]: page } } } });
-} else if (args[0] === "api" && args.includes("graphql") && field("query")?.includes("userContentEdits(first: 100, after: $cursor)")) {
-  const { state, body, author, editors } =
-    github.issues[Number(field("number"))] ?? fail("gh: Could not resolve to an Issue with that number.");
-  const from = Number(field("cursor") ?? 0);
-  const to = from + editsPerPage;
-  const userContentEdits = {
-    pageInfo: { hasNextPage: to < editors.length, endCursor: String(to) },
-    nodes: editors.slice(from, to).map((editor) => ({ editor })),
-  };
-  print({ data: { repository: { issue: { state, body, author, userContentEdits } } } });
-} else if (args[0] === "api" && args.includes("graphql") && field("query")?.includes("subIssues(first: 100, after: $cursor)")) {
-  const number = Number(field("number"));
-  const issue = github.issues[number] ?? fail(`gh: Could not resolve to an Issue with the number of ${String(number)}.`);
-  const all = (issue.subIssues ?? []).map((sub) =>
-    typeof sub === "number" ? { number: sub, repo: "owner/repo", state: github.issues[sub]?.state ?? fail("stand-in: no such sub-issue") } : sub,
-  );
-  const from = Number(field("cursor") ?? 0);
-  const to = from + subIssuesPerPage;
-  const subIssues = {
-    pageInfo: { hasNextPage: to < all.length, endCursor: String(to) },
-    nodes: all.slice(from, to).map(({ number, repo, state }) => ({
-      ...{ number, state, repository: { nameWithOwner: repo } },
-      url: `https://${host}/${repo}/issues/${String(number)}`,
-    })),
-  };
-  print({ data: { repository: { issue: { url: `https://${host}/owner/repo/issues/${String(number)}`, subIssues } } } });
-} else if (args[0] === "api" && args.includes("graphql") && field("query")?.startsWith("query")) {
-  const number = Number(field("number"));
-  const issue = github.issues[number];
-  if (!issue) {
-    print({ data: { repository: { issue: null } } });
-    fail(`gh: Could not resolve to an Issue with the number of ${String(number)}.`);
-  }
-  const from = Number(field("cursor") ?? 0);
-  const to = from + commentsPerPage;
-  const onePage = <T>(nodes: T[]) => ({ pageInfo: { hasNextPage: false }, nodes });
-  const listedBy = Object.entries(github.issues).find(([, { subIssues }]) => subIssues?.includes(number))?.[0];
-  const parentNumber = listedBy === undefined ? issue.parent : Number(listedBy);
-  const parentOf = (parent: number) => {
-    const { body, author, editors } = github.issues[parent] ?? fail("gh: stand-in: something went wrong (HTTP 502)");
-    const url = `https://${host}/owner/repo/issues/${String(parent)}`;
-    return { number: parent, url, body, author, userContentEdits: onePage(editors.map((editor) => ({ editor }))) };
-  };
-  print({
-    data: {
-      repository: {
-        issue: {
-          state: issue.state,
-          title: issue.title,
-          body: issue.body,
-          author: issue.author,
-          userContentEdits: onePage(issue.editors.map((editor) => ({ editor }))),
-          labels: { nodes: issue.labels.map((name) => ({ name })) },
-          timelineItems: {
-            nodes: issue.labeled.map((e, i) => ({
-              id: `LE_${String(i)}`,
-              createdAt: e.at ?? labeledAt,
-              label: { name: e.label },
-              actor: e.actor,
-            })),
-          },
-          blockedBy: onePage(issue.blockedBy.map((b) => ({ ...b, state: github.issues[b.number]?.state ?? b.state }))),
-          // Only a query that asks for it gets it, or fails on it.
-          ...(field("query")?.includes("parent {") && { parent: parentNumber === undefined ? null : parentOf(parentNumber) }),
-          comments: {
-            pageInfo: { hasNextPage: to < issue.comments.length, endCursor: String(to) },
-            nodes: issue.comments.slice(from, to).map((c, i) => ({
-              url: `https://github.com/owner/repo/issues/${String(number)}#issuecomment-${String(from + i + 1)}`,
-              body: c.body,
-              author: c.author,
-              userContentEdits: onePage((c.editors ?? []).map((editor) => ({ editor }))),
-            })),
+  if (args[0] === "repo" && args[1] === "view") {
+    // Tests keep the repo in a local directory. Only a URL of GitHub's own names another one.
+    const name = /^https:\/\/github\.com\/([^/]+\/[^/]+)$/.exec(args[2] ?? "")?.[1] ?? "owner/repo";
+    print({ nameWithOwner: name, url: `https://${host}/${name}` });
+  } else if (args[0] === "repo" && args[1] === "clone") {
+    await need(call, "git", ["clone", "--quiet", env["STANDIN_REMOTE"] ?? "", args[3] ?? ""]);
+  } else if (args[0] === "api" && args.includes("graphql") && field("query")?.includes("pullRequest(number: $number)")) {
+    const number = Number(field("number"));
+    const pull = pullRequests[number - 101] ?? fail(`gh: Could not resolve to a PullRequest with the number of ${String(number)}.`);
+    const onePage = <T>(nodes: T[]) => ({ pageInfo: { hasNextPage: false }, nodes });
+    const written = (kind: string) => (comment: Comment & { pending?: boolean }, index: number) => ({
+      url: `${pullRequestUrl(number - 101)}#${kind}-${String(index + 1)}`,
+      body: comment.body,
+      author: comment.author,
+      userContentEdits: onePage((comment.editors ?? []).map((editor) => ({ editor }))),
+      state: comment.pending ? "PENDING" : kind === "review" ? "COMMENTED" : "SUBMITTED",
+    });
+    const connections: Record<string, unknown[]> = {
+      comments: (pull.comments ?? []).map(written("issuecomment")),
+      reviews: (pull.reviews ?? []).map(written("review")),
+      reviewThreads: (pull.threads ?? []).map(({ path, line, originalLine, comments }, index) => ({
+        path,
+        line: line ?? null,
+        originalLine: originalLine ?? line ?? null,
+        comments: onePage(comments.map(written(`thread-${String(index + 1)}`))),
+      })),
+    };
+    const asked = /(\w+)\(first: \d+, after: \$cursor\)/.exec(field("query") ?? "")?.[1] ?? "";
+    const nodes = connections[asked] ?? fail(`stand-in: unknown query for ${asked}`);
+    const from = Number(field("cursor") ?? 0);
+    const to = from + commentsPerPage;
+    const page = { pageInfo: { hasNextPage: to < nodes.length, endCursor: String(to) }, nodes: nodes.slice(from, to) };
+    print({ data: { repository: { pullRequest: { [asked]: page } } } });
+  } else if (args[0] === "api" && args.includes("graphql") && field("query")?.includes("userContentEdits(first: 100, after: $cursor)")) {
+    const { state, body, author, editors } =
+      github.issues[Number(field("number"))] ?? fail("gh: Could not resolve to an Issue with that number.");
+    const from = Number(field("cursor") ?? 0);
+    const to = from + editsPerPage;
+    const userContentEdits = {
+      pageInfo: { hasNextPage: to < editors.length, endCursor: String(to) },
+      nodes: editors.slice(from, to).map((editor) => ({ editor })),
+    };
+    print({ data: { repository: { issue: { state, body, author, userContentEdits } } } });
+  } else if (args[0] === "api" && args.includes("graphql") && field("query")?.includes("subIssues(first: 100, after: $cursor)")) {
+    const number = Number(field("number"));
+    const issue = github.issues[number] ?? fail(`gh: Could not resolve to an Issue with the number of ${String(number)}.`);
+    const all = (issue.subIssues ?? []).map((sub) =>
+      typeof sub === "number" ? { number: sub, repo: "owner/repo", state: github.issues[sub]?.state ?? fail("stand-in: no such sub-issue") } : sub,
+    );
+    const from = Number(field("cursor") ?? 0);
+    const to = from + subIssuesPerPage;
+    const subIssues = {
+      pageInfo: { hasNextPage: to < all.length, endCursor: String(to) },
+      nodes: all.slice(from, to).map(({ number, repo, state }) => ({
+        ...{ number, state, repository: { nameWithOwner: repo } },
+        url: `https://${host}/${repo}/issues/${String(number)}`,
+      })),
+    };
+    print({ data: { repository: { issue: { url: `https://${host}/owner/repo/issues/${String(number)}`, subIssues } } } });
+  } else if (args[0] === "api" && args.includes("graphql") && field("query")?.startsWith("query")) {
+    const number = Number(field("number"));
+    const issue = github.issues[number];
+    if (!issue) {
+      print({ data: { repository: { issue: null } } });
+      return fail(`gh: Could not resolve to an Issue with the number of ${String(number)}.`);
+    }
+    const from = Number(field("cursor") ?? 0);
+    const to = from + commentsPerPage;
+    const onePage = <T>(nodes: T[]) => ({ pageInfo: { hasNextPage: false }, nodes });
+    const listedBy = Object.entries(github.issues).find(([, { subIssues }]) => subIssues?.includes(number))?.[0];
+    const parentNumber = listedBy === undefined ? issue.parent : Number(listedBy);
+    const parentOf = (parent: number) => {
+      const { body, author, editors } = github.issues[parent] ?? fail("gh: stand-in: something went wrong (HTTP 502)");
+      const url = `https://${host}/owner/repo/issues/${String(parent)}`;
+      return { number: parent, url, body, author, userContentEdits: onePage(editors.map((editor) => ({ editor }))) };
+    };
+    print({
+      data: {
+        repository: {
+          issue: {
+            state: issue.state,
+            title: issue.title,
+            body: issue.body,
+            author: issue.author,
+            userContentEdits: onePage(issue.editors.map((editor) => ({ editor }))),
+            labels: { nodes: issue.labels.map((name) => ({ name })) },
+            timelineItems: {
+              nodes: issue.labeled.map((e, i) => ({
+                id: `LE_${String(i)}`,
+                createdAt: e.at ?? labeledAt,
+                label: { name: e.label },
+                actor: e.actor,
+              })),
+            },
+            blockedBy: onePage(issue.blockedBy.map((b) => ({ ...b, state: github.issues[b.number]?.state ?? b.state }))),
+            // Only a query that asks for it gets it, or fails on it.
+            ...(field("query")?.includes("parent {") && { parent: parentNumber === undefined ? null : parentOf(parentNumber) }),
+            comments: {
+              pageInfo: { hasNextPage: to < issue.comments.length, endCursor: String(to) },
+              nodes: issue.comments.slice(from, to).map((c, i) => ({
+                url: `https://github.com/owner/repo/issues/${String(number)}#issuecomment-${String(from + i + 1)}`,
+                body: c.body,
+                author: c.author,
+                userContentEdits: onePage((c.editors ?? []).map((editor) => ({ editor }))),
+              })),
+            },
           },
         },
       },
-    },
-  });
-} else if (args[0] === "api" && args.length === 4 && permission) {
-  print({ permission: github.permissions[permission[1] ?? ""] ?? "read" });
-} else if (args[0] === "api" && args.includes("--slurp") && pullRequestList) {
-  const listed = pullRequests.flatMap((pull, index) => {
-    if (!pull.open && pullRequestList[1] === "open") return [];
-    const closed = pull.open ? null : (pull.closedAt ?? closedAt);
-    return [
-      {
-        number: 101 + index,
-        html_url: pullRequestUrl(index),
-        state: pull.open ? "open" : "closed",
-        closed_at: closed,
-        merged_at: pull.merged ? closed : null,
-        draft: pull.draft,
-        head: { ref: pull.head, repo: pull.from === null ? null : { full_name: pull.from } },
-      },
-    ];
-  });
-  // GitHub lists the newest first.
-  listed.reverse();
-  if (github.openedMeanwhile) {
-    const { openedMeanwhile, ...rest } = github;
-    writeFileSync(file, JSON.stringify({ ...rest, pullRequests: [...pullRequests, openedMeanwhile] }));
-  }
-  // One pull request per page, so that reading more than one page is exercised.
-  print(listed.length === 0 ? [[]] : listed.map((pull) => [pull]));
-} else if (args[0] === "api" && args.includes("--slurp") && issueList) {
-  const issues = Object.entries(github.issues).map(([number, { state, title, body, author }]) => ({
-    number: Number(number),
-    html_url: `https://${host}/owner/repo/issues/${number}`,
-    state: state.toLowerCase(),
-    title,
-    body: body === "" ? null : body,
-    user: author && { login: author.login, type: author.__typename },
-  }));
-  // To GitHub, every pull request is an issue too.
-  const pulls = pullRequests.map(({ open, title, body }, index) => ({
-    number: 101 + index,
-    html_url: pullRequestUrl(index),
-    state: open ? "open" : "closed",
-    title,
-    body,
-    user: { login: me.login, type: me.__typename },
-    pull_request: { html_url: pullRequestUrl(index) },
-  }));
-  const listed = [...issues, ...pulls].filter(({ state }) => issueList[1] === "all" || state === "open").reverse();
-  print(listed.length === 0 ? [[]] : listed.map((issue) => [issue]));
-} else if (args[0] === "api" && issuePath && option("--input") === "-") {
-  if (github.trouble === "refused") fail("gh: stand-in refuses (HTTP 403)");
-  const given = JSON.parse(readFileSync(0, "utf8")) as { title?: string; body?: string; labels?: string[] };
-  const { title, body = "", labels = [] } = given;
-  if (body.length > 65_536) fail("gh: Validation Failed: body is too long (HTTP 422)");
-  if (option("--method") === "POST" && issuePath[1] === undefined && title !== undefined) {
+    });
+  } else if (args[0] === "api" && args.length === 4 && permission) {
+    print({ permission: github.permissions[permission[1] ?? ""] ?? "read" });
+  } else if (args[0] === "api" && args.includes("--slurp") && pullRequestList) {
+    const listed = pullRequests.flatMap((pull, index) => {
+      if (!pull.open && pullRequestList[1] === "open") return [];
+      const closed = pull.open ? null : (pull.closedAt ?? closedAt);
+      return [
+        {
+          number: 101 + index,
+          html_url: pullRequestUrl(index),
+          state: pull.open ? "open" : "closed",
+          closed_at: closed,
+          merged_at: pull.merged ? closed : null,
+          draft: pull.draft,
+          head: { ref: pull.head, repo: pull.from === null ? null : { full_name: pull.from } },
+        },
+      ];
+    });
+    // GitHub lists the newest first.
+    listed.reverse();
+    if (github.openedMeanwhile) {
+      const { openedMeanwhile, ...rest } = github;
+      writeFileSync(file, JSON.stringify({ ...rest, pullRequests: [...pullRequests, openedMeanwhile] }));
+    }
+    // One pull request per page, so that reading more than one page is exercised.
+    print(listed.length === 0 ? [[]] : listed.map((pull) => [pull]));
+  } else if (args[0] === "api" && args.includes("--slurp") && issueList) {
+    const issues = Object.entries(github.issues).map(([number, { state, title, body, author }]) => ({
+      number: Number(number),
+      html_url: `https://${host}/owner/repo/issues/${number}`,
+      state: state.toLowerCase(),
+      title,
+      body: body === "" ? null : body,
+      user: author && { login: author.login, type: author.__typename },
+    }));
+    // To GitHub, every pull request is an issue too.
+    const pulls = pullRequests.map(({ open, title, body }, index) => ({
+      number: 101 + index,
+      html_url: pullRequestUrl(index),
+      state: open ? "open" : "closed",
+      title,
+      body,
+      user: { login: me.login, type: me.__typename },
+      pull_request: { html_url: pullRequestUrl(index) },
+    }));
+    const listed = [...issues, ...pulls].filter(({ state }) => issueList[1] === "all" || state === "open").reverse();
+    print(listed.length === 0 ? [[]] : listed.map((issue) => [issue]));
+  } else if (args[0] === "api" && issuePath && option("--input") === "-") {
+    if (github.trouble === "refused") fail("gh: stand-in refuses (HTTP 403)");
+    const given = JSON.parse(call.input()) as { title?: string; body?: string; labels?: string[] };
+    const { title, body = "", labels = [] } = given;
+    if (body.length > 65_536) fail("gh: Validation Failed: body is too long (HTTP 422)");
+    if (option("--method") === "POST" && issuePath[1] === undefined && title !== undefined) {
+      const number = Math.max(0, ...Object.keys(github.issues).map(Number)) + 1;
+      const labeled = labels.map((label) => ({ label, actor: me }));
+      const opened: Issue = { state: "OPEN", title, body, author: me, editors: [], labels, labeled, blockedBy: [], comments: [] };
+      save({ issues: { ...github.issues, [number]: opened } });
+      await afterwards();
+      print({ number });
+    } else if (option("--method") === "PATCH" && issuePath[1] !== undefined && Object.keys(given).join() === "body") {
+      const number = Number(issuePath[1]);
+      const issue = github.issues[number] ?? fail("gh: Not Found (HTTP 404)");
+      save({ issues: { ...github.issues, [number]: { ...issue, body, editors: [...issue.editors, me] } } });
+      await afterwards();
+      print({ number });
+    } else fail(`stand-in: unknown command ${args.join(" ")}`);
+  } else if (args[0] === "pr" && args[1] === "create" && option("--repo") === `${host}/owner/repo` && option("--body-file") === "-") {
+    if (github.trouble === "refused") fail("pull request create failed: GraphQL: stand-in refuses (createPullRequest)");
+    const head = option("--head");
+    // GitHub knows only branches that were pushed.
+    await need(call, "git", ["-C", env["STANDIN_REMOTE"] ?? "", "rev-parse", "--verify", "--quiet", `refs/heads/${head}`]);
+    const opened: PullRequest = {
+      open: true,
+      head,
+      from: "owner/repo",
+      base: option("--base"),
+      draft: args.includes("--draft"),
+      title: option("--title"),
+      body: call.input(),
+    };
+    save({ pullRequests: [...pullRequests, opened] });
+    await afterwards();
+    say(pullRequestUrl(pullRequests.length));
+  } else if (isCall("label", "list", "name")) {
+    print([{ name: "ready-for-agent" }, { name: "blocked-needs-human" }]);
+  } else if (isCall("issue", "create") && option("--body-file") === "-") {
     const number = Math.max(0, ...Object.keys(github.issues).map(Number)) + 1;
-    const labeled = labels.map((label) => ({ label, actor: me }));
-    const opened: Issue = { state: "OPEN", title, body, author: me, editors: [], labels, labeled, blockedBy: [], comments: [] };
+    const label = option("--label");
+    const opened: Issue = {
+      state: "OPEN",
+      title: option("--title"),
+      body: call.input(),
+      author: me,
+      editors: [],
+      labels: [label],
+      labeled: [{ label, actor: me }],
+      blockedBy: [],
+      comments: [],
+    };
     save({ issues: { ...github.issues, [number]: opened } });
-    afterwards();
-    print({ number });
-  } else if (option("--method") === "PATCH" && issuePath[1] !== undefined && Object.keys(given).join() === "body") {
-    const number = Number(issuePath[1]);
+    say(`https://${host}/owner/repo/issues/${String(number)}`);
+  } else if (isCall("issue", "list", "number,title") && option("--state") === "open") {
+    const open = Object.entries(github.issues).filter(([, issue]) => issue.state === "OPEN");
+    print(open.map(([number, { title }]) => ({ number: Number(number), title })));
+  } else if (isCall("issue", "view", "state")) {
+    const { state } = github.issues[Number(args[2])] ?? fail("GraphQL: Could not resolve to an issue or pull request");
+    print({ state });
+  } else if (isCall("issue", "close")) {
+    const number = Number(args[2]);
+    const issue = github.issues[number] ?? fail("GraphQL: Could not resolve to an issue or pull request");
+    save({ issues: { ...github.issues, [number]: { ...issue, state: "CLOSED" } } });
+  } else if (isCall("pr", "list", "number,url,baseRefName,headRefName,files") && option("--state") === "open") {
+    const open = [];
+    for (const [index, pull] of pullRequests.entries()) {
+      if (!pull.open) continue;
+      const changed = await need(call, "git", ["-C", env["STANDIN_REMOTE"] ?? "", "diff", "--name-only", `${pull.base}...${pull.head}`]);
+      const files = changed.split("\n").flatMap((path) => (path === "" ? [] : [{ path }]));
+      open.push({ number: 101 + index, url: pullRequestUrl(index), baseRefName: pull.base, headRefName: pull.head, files });
+    }
+    print(open);
+  } else if (isCall("pr", "close")) {
+    const closed = Number(args[2]) - 101;
+    if (!pullRequests[closed]) fail("GraphQL: Could not resolve to a PullRequest");
+    save({ pullRequests: pullRequests.map((pull, index) => (index === closed ? { ...pull, open: false, closedAt: new Date().toISOString() } : pull)) });
+  } else if (args[0] === "issue" && args[1] === "comment" && option("--repo") === `${host}/owner/repo` && option("--body-file") === "-") {
+    if (github.trouble === "refused") fail("GraphQL: stand-in refuses (addComment)");
+    const number = Number(args[2]);
+    const issue = github.issues[number] ?? fail("GraphQL: Could not resolve to an issue or pull request");
+    const body = call.input();
+    const comments = [...issue.comments, { author: me, body }];
+    save({ issues: { ...github.issues, [number]: { ...issue, comments } } });
+    await afterwards();
+    say(`https://${host}/owner/repo/issues/${String(number)}#issuecomment-${String(comments.length)}`);
+  } else if (args[0] === "api" && labels) {
+    if (github.labelsLocked?.some((method) => method === option("--method"))) fail("gh: stand-in locks labels (HTTP 403)");
+    const number = Number(labels[1]);
     const issue = github.issues[number] ?? fail("gh: Not Found (HTTP 404)");
-    save({ issues: { ...github.issues, [number]: { ...issue, body, editors: [...issue.editors, me] } } });
-    afterwards();
-    print({ number });
-  } else fail(`stand-in: unknown command ${args.join(" ")}`);
-} else if (args[0] === "pr" && args[1] === "create" && option("--repo") === `${host}/owner/repo` && option("--body-file") === "-") {
-  if (github.trouble === "refused") fail("pull request create failed: GraphQL: stand-in refuses (createPullRequest)");
-  const head = option("--head");
-  // GitHub knows only branches that were pushed.
-  execFileSync("git", ["-C", process.env["STANDIN_REMOTE"] ?? "", "rev-parse", "--verify", "--quiet", `refs/heads/${head}`]);
-  const opened: PullRequest = {
-    open: true,
-    head,
-    from: "owner/repo",
-    base: option("--base"),
-    draft: args.includes("--draft"),
-    title: option("--title"),
-    body: readFileSync(0, "utf8"),
-  };
-  save({ pullRequests: [...pullRequests, opened] });
-  afterwards();
-  console.log(pullRequestUrl(pullRequests.length));
-} else if (isCall("label", "list", "name")) {
-  print([{ name: "ready-for-agent" }, { name: "blocked-needs-human" }]);
-} else if (isCall("issue", "create") && option("--body-file") === "-") {
-  const number = Math.max(0, ...Object.keys(github.issues).map(Number)) + 1;
-  const label = option("--label");
-  const opened: Issue = {
-    state: "OPEN",
-    title: option("--title"),
-    body: readFileSync(0, "utf8"),
-    author: me,
-    editors: [],
-    labels: [label],
-    labeled: [{ label, actor: me }],
-    blockedBy: [],
-    comments: [],
-  };
-  save({ issues: { ...github.issues, [number]: opened } });
-  console.log(`https://${host}/owner/repo/issues/${String(number)}`);
-} else if (isCall("issue", "list", "number,title") && option("--state") === "open") {
-  const open = Object.entries(github.issues).filter(([, issue]) => issue.state === "OPEN");
-  print(open.map(([number, { title }]) => ({ number: Number(number), title })));
-} else if (isCall("issue", "view", "state")) {
-  const { state } = github.issues[Number(args[2])] ?? fail("GraphQL: Could not resolve to an issue or pull request");
-  print({ state });
-} else if (isCall("issue", "close")) {
-  const number = Number(args[2]);
-  const issue = github.issues[number] ?? fail("GraphQL: Could not resolve to an issue or pull request");
-  save({ issues: { ...github.issues, [number]: { ...issue, state: "CLOSED" } } });
-} else if (isCall("pr", "list", "number,url,baseRefName,headRefName,files") && option("--state") === "open") {
-  const filesOf = ({ base, head }: PullRequest) =>
-    execFileSync("git", ["-C", process.env["STANDIN_REMOTE"] ?? "", "diff", "--name-only", `${base}...${head}`], { encoding: "utf8" })
-      .split("\n")
-      .flatMap((path) => (path === "" ? [] : [{ path }]));
-  print(
-    pullRequests.flatMap((pull, index) =>
-      pull.open
-        ? [{ number: 101 + index, url: pullRequestUrl(index), baseRefName: pull.base, headRefName: pull.head, files: filesOf(pull) }]
-        : [],
-    ),
-  );
-} else if (isCall("pr", "close")) {
-  const closed = Number(args[2]) - 101;
-  if (!pullRequests[closed]) fail("GraphQL: Could not resolve to a PullRequest");
-  save({ pullRequests: pullRequests.map((pull, index) => (index === closed ? { ...pull, open: false, closedAt: new Date().toISOString() } : pull)) });
-} else if (args[0] === "issue" && args[1] === "comment" && option("--repo") === `${host}/owner/repo` && option("--body-file") === "-") {
-  if (github.trouble === "refused") fail("GraphQL: stand-in refuses (addComment)");
-  const number = Number(args[2]);
-  const issue = github.issues[number] ?? fail("GraphQL: Could not resolve to an issue or pull request");
-  const body = readFileSync(0, "utf8");
-  const comments = [...issue.comments, { author: me, body }];
-  save({ issues: { ...github.issues, [number]: { ...issue, comments } } });
-  afterwards();
-  console.log(`https://${host}/owner/repo/issues/${String(number)}#issuecomment-${String(comments.length)}`);
-} else if (args[0] === "api" && labels) {
-  if (github.labelsLocked?.some((method) => method === option("--method"))) fail("gh: stand-in locks labels (HTTP 403)");
-  const number = Number(labels[1]);
-  const issue = github.issues[number] ?? fail("gh: Not Found (HTTP 404)");
-  const change = (changes: Partial<Issue>) => {
-    save({ issues: { ...github.issues, [number]: { ...issue, ...changes } } });
-    print((changes.labels ?? []).map((name) => ({ name })));
-  };
-  const added = field("labels[]");
-  if (option("--method") === "POST" && added !== undefined && labels[2] === undefined) {
-    change({ labels: [...new Set([...issue.labels, added])], labeled: [...issue.labeled, { label: added, actor: me, at: new Date().toISOString() }] });
-  } else if (option("--method") === "DELETE" && labels[2] !== undefined) {
-    if (!issue.labels.includes(labels[2])) fail("gh: Label does not exist (HTTP 404)");
-    change({ labels: issue.labels.filter((name) => name !== labels[2]) });
-  } else fail(`stand-in: unknown command ${args.join(" ")}`);
-} else {
-  fail(`stand-in: unknown command ${args.join(" ")}`);
-}
+    const change = (changes: Partial<Issue>) => {
+      save({ issues: { ...github.issues, [number]: { ...issue, ...changes } } });
+      print((changes.labels ?? []).map((name) => ({ name })));
+    };
+    const added = field("labels[]");
+    if (option("--method") === "POST" && added !== undefined && labels[2] === undefined) {
+      change({ labels: [...new Set([...issue.labels, added])], labeled: [...issue.labeled, { label: added, actor: me, at: new Date().toISOString() }] });
+    } else if (option("--method") === "DELETE" && labels[2] !== undefined) {
+      if (!issue.labels.includes(labels[2])) fail("gh: Label does not exist (HTTP 404)");
+      change({ labels: issue.labels.filter((name) => name !== labels[2]) });
+    } else fail(`stand-in: unknown command ${args.join(" ")}`);
+  } else {
+    fail(`stand-in: unknown command ${args.join(" ")}`);
+  }
+  return 0;
+});

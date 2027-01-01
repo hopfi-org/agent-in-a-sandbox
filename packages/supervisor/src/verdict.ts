@@ -6,6 +6,7 @@ import { configFileName } from "./config.ts";
 import { git } from "./git.ts";
 import { interruptedText } from "./interruption.ts";
 import { findUnreachable } from "./network.ts";
+import type { Programs } from "./process.ts";
 import { allowHosts, createSandbox, execWithin, removeSandbox, sandboxName, type Ended } from "./sandbox.ts";
 
 export interface Verdict {
@@ -41,13 +42,14 @@ export async function reachVerdict(input: VerdictInput): Promise<Verdict> {
 
 async function judge(input: VerdictInput): Promise<Verdict> {
   const { ticket, clone, base, branch, config } = input;
-  const tip = await git(clone, "rev-parse", branch);
-  if ((await git(clone, "rev-list", "--count", `${base}..${tip}`)) === "0") {
+  const { programs } = input.sbx;
+  const tip = await git(programs, clone, "rev-parse", branch);
+  if ((await git(programs, clone, "rev-list", "--count", `${base}..${tip}`)) === "0") {
     return { passed: false, reason: "The attempt has no commits.", tip, changes: [], protectedChanges: [] };
   }
 
-  const links = await linksIn(clone, base);
-  const changes = await readChanges(clone, base, tip);
+  const links = await linksIn(programs, clone, base);
+  const changes = await readChanges(programs, clone, base, tip);
   const protectedPaths = followLinks(config.protectedPaths, links);
   const protectedChanges = changes.filter(({ path }) => isUnder(path, protectedPaths));
   const judged = { tip, changes, protectedChanges };
@@ -82,12 +84,12 @@ function isUnder(file: string, paths: string[]): boolean {
 }
 
 /** The symbolic links of a commit that point into the repo: where each is, and what it points at. */
-async function linksIn(clone: string, commit: string): Promise<Map<string, string>> {
+async function linksIn(programs: Programs, clone: string, commit: string): Promise<Map<string, string>> {
   const links = new Map<string, string>();
-  for (const entry of (await git(clone, "ls-tree", "-r", "-z", "--full-tree", commit)).split("\0")) {
+  for (const entry of (await git(programs, clone, "ls-tree", "-r", "-z", "--full-tree", commit)).split("\0")) {
     const [, object, path] = /^120000 blob (\S+)\t([\s\S]+)$/.exec(entry) ?? [];
     if (object === undefined || path === undefined) continue;
-    const target = await git(clone, "cat-file", "blob", object);
+    const target = await git(programs, clone, "cat-file", "blob", object);
     const resolved = posix.join(posix.dirname(path), target);
     if (!posix.isAbsolute(target) && resolved !== ".." && !resolved.startsWith("../")) {
       links.set(path, withoutSlash(resolved));

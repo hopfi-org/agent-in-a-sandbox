@@ -5,7 +5,7 @@ import { githubTracker } from "./github.ts";
 import { KeptNotes } from "./kept-notes.ts";
 import { oneLine, reportOf, type Outcome } from "./outcome.ts";
 import { findOrigin } from "./own-clone.ts";
-import { killAll } from "./process.ts";
+import type { Programs } from "./process.ts";
 import { recordNotes } from "./review-notes.ts";
 import { settleRefused, workOn } from "./run.ts";
 import type { Parts } from "./runner.ts";
@@ -27,7 +27,7 @@ type SpecTicket = TrackedSpec["tickets"][number];
 /** Works through the tickets of a spec until all are closed, and returns the exit code. */
 export async function workThrough(spec: number, checkout: string, parts: Parts): Promise<number> {
   const progress: Progress = { reported: new Map(), saidWhy: false, notified: false, summary: new Summary({ spec, ...parts }) };
-  const closing = (log: EventLog, insisted: AbortSignal) => summarizeEnd({ spec, checkout, progress, log, insisted });
+  const closing = (log: EventLog, insisted: AbortSignal) => summarizeEnd({ spec, checkout, progress, log, programs: parts.programs, insisted });
   return inSession({ about: `spec-${String(spec)}`, started: { spec, checkout }, parts, closing }, async (session) => {
     const outcome = await workUntilOver(spec, checkout, session, progress).catch(outcomeOf);
     return namingKept(outcome, session.sbx.keptWithWork);
@@ -39,6 +39,7 @@ interface EndInput {
   checkout: string;
   progress: Progress;
   log: EventLog;
+  programs: Programs;
   insisted: AbortSignal;
 }
 
@@ -55,7 +56,7 @@ async function summarizeEnd({ insisted, ...input }: EndInput): Promise<void> {
         (error: unknown) => outdated(`the tickets couldn't be read again: ${(error as Error).message}`),
       ),
       once(insisted, "abort").then(() => {
-        killAll();
+        input.programs.killAll();
         return quit;
       }),
     ]);
@@ -64,8 +65,8 @@ async function summarizeEnd({ insisted, ...input }: EndInput): Promise<void> {
 }
 
 /** Brings the summary up to date. It changes nothing on GitHub. */
-async function readAgain({ spec, checkout, progress: { reported, summary }, log }: Omit<EndInput, "insisted">): Promise<void> {
-  const tracker = await githubTracker(await findOrigin(checkout), log);
+async function readAgain({ spec, checkout, progress: { reported, summary }, log, programs }: Omit<EndInput, "insisted">): Promise<void> {
+  const tracker = await githubTracker(await findOrigin(programs, checkout), log, programs);
   const tracked = await tracker.readSpec(spec);
   const open = tracked?.tickets.filter((ticket) => ticket.open) ?? [];
   summary.follow(tracker, open);
@@ -96,7 +97,7 @@ function namingKept(outcome: Outcome, sandboxes: Set<string>): Outcome {
 /** Goes from ticket to ticket, and waits out trouble in between. */
 async function workUntilOver(spec: number, checkout: string, session: Session, progress: Progress): Promise<Outcome> {
   const { interrupted } = session.sbx;
-  const origin = await findOrigin(checkout);
+  const origin = await findOrigin(session.parts.programs, checkout);
   const trouble = new Trouble(session);
   for (;;) {
     interrupted.throwIfAborted();
@@ -129,11 +130,11 @@ interface NextInput {
 
 /** Reads everything again and works on the next ticket, or waits for one. Returns an outcome only if the command can't simply go on. */
 async function workOnNext({ spec, origin, session, trouble, progress }: NextInput): Promise<Outcome | undefined> {
-  const { log, sbx } = session;
+  const { log, sbx, parts } = session;
   const { reported, summary } = progress;
   await checkSetup(session);
   // A new one each time: it remembers who has write access, and this can go on for days.
-  const tracker = await githubTracker(origin, log);
+  const tracker = await githubTracker(origin, log, parts.programs);
   const keptNotes = new KeptNotes(join(session.home, "notes", tracker.repo));
   const tracked = await tracker.readSpec(spec);
   summary.follow(tracker, tracked?.tickets ?? []);

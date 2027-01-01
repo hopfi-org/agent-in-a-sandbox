@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import { claudeRunner } from "../src/claude.ts";
@@ -19,9 +19,9 @@ function expectUntouched(repo: Repo) {
   expect(repo.failures()).toEqual([]);
 }
 
-function expectRunsAgain(repo: Repo) {
+async function expectRunsAgain(repo: Repo) {
   repo.scenario({ agent: good });
-  const run = repo.run();
+  const run = await repo.run();
   expect(run.exitCode, run.stdout).toBe(0);
 }
 
@@ -38,7 +38,7 @@ test.each(["planning", "implementation"] as const)(
     expectUntouched(repo);
     // What was committed before is on the host.
     if (step === "implementation") expect(git(repo.ownClone(), "show", `${branch}:feature.txt`)).toBe("fine");
-    expectRunsAgain(repo);
+    await expectRunsAgain(repo);
   },
 );
 
@@ -58,10 +58,10 @@ test("ends a wait for the quota at once when interrupted", async () => {
   expectUntouched(repo);
 });
 
-test("takes a warning about the quota for no more than that", () => {
+test("takes a warning about the quota for no more than that", async () => {
   const repo = targetRepo({ scenario: { agent: { ...good, quotaWarning: true } } });
 
-  expect(repo.run().exitCode).toBe(0);
+  expect((await repo.run()).exitCode).toBe(0);
 });
 
 const hanging = (repo: Repo) => () => existsSync(join(repo.sbxState, "hanging"));
@@ -80,12 +80,11 @@ test.each([
   expect(run.stdout).toContain("Stopped early: The run was interrupted.");
   expect(repo.agentCalls()).toHaveLength(step === "planning" ? 1 : 2);
   // The agent is gone, not just left alone.
-  const agent = Number(readFileSync(join(repo.sbxState, "hanging"), "utf8"));
-  expect(() => process.kill(agent, 0)).toThrow();
+  expect(repo.stillRunning()).toEqual([]);
   if (step === "implementation") expect(git(repo.ownClone(), "show", `${branch}:feature.txt`)).toBe("fine");
   expect(repo.sandboxes()).toEqual([]);
   expectUntouched(repo);
-  expectRunsAgain(repo);
+  await expectRunsAgain(repo);
 });
 
 /** A gate that never ends, and says when it has begun. */
@@ -148,27 +147,27 @@ test.each([
   ["GitHub can't be read", (repo: Repo) => { repo.changeGitHub({ signedIn: false }); }],
   ["the attempt's sandbox can't be made", (repo: Repo) => { repo.scenario({ fail: ["create"] }); }],
   ["the verdict's sandbox can't be made", (repo: Repo) => { repo.scenario({ agent: good, fail: ["create:shell"] }); }],
-] as const)("ends with a reason and counts nothing when %s", (_case, breakIt) => {
+] as const)("ends with a reason and counts nothing when %s", async (_case, breakIt) => {
   const repo = targetRepo();
   breakIt(repo);
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(12);
   expect(run.stdout).toMatch(/Stopped early: \S+/);
   expectUntouched(repo);
 });
 
-test("keeps the work and names its branch when GitHub fails after a passing verdict", () => {
+test("keeps the work and names its branch when GitHub fails after a passing verdict", async () => {
   const repo = targetRepo({ scenario: { agent: good }, github: { ...gitHubWith(), trouble: "refused" } });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(12);
   expect(run.stdout).toContain(`Branch ${branch} is in ${repo.ownClone()}`);
   expectUntouched(repo);
   repo.changeGitHub({ trouble: undefined });
-  expectRunsAgain(repo);
+  await expectRunsAgain(repo);
 });
 
 test.each(["SIGHUP", "SIGINT"] as const)("takes %s that arrives twice at once for one", async (signal) => {
@@ -191,7 +190,7 @@ test("hands no ticket over once it is interrupted", async () => {
     scenario: { agent: good },
     github: { ...gitHubWith(), trouble: "refused" },
   });
-  expect(repo.run().exitCode).toBe(11);
+  expect((await repo.run()).exitCode).toBe(11);
   repo.changeGitHub({ trouble: undefined, slow: true });
   const before = repo.ghCalls().length;
 
@@ -227,11 +226,11 @@ test("names the finished work when interrupted twice while opening the pull requ
   expect(run.stdout).toContain("a pull request may have been opened");
 });
 
-test("counts no failed gate while the network is down", () => {
+test("counts no failed gate while the network is down", async () => {
   // Nothing listens on that port.
   const repo = targetRepo({ config: { allowedHosts: ["127.0.0.1:1"] }, files: failingGate, scenario: { agent: good } });
 
-  const run = repo.run();
+  const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(12);
   expect(run.stdout).toContain("127.0.0.1:1 can't be reached");

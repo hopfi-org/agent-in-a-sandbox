@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { Scenario } from "./stand-ins/sbx.ts";
 import { targetRepo } from "./target-repo.ts";
 
@@ -12,7 +11,8 @@ const work = `while read -r line; do last=$line; done < "$STANDIN_SBX/claude-cal
 id=\${last#*live-check/}; id=\${id%%.txt*}
 mkdir -p live-check; echo "$id" > "live-check/$id.txt"`;
 
-const dns = pathToFileURL(join(import.meta.dirname, "stand-ins/dns.ts")).href;
+// Every host has an address that is kept for examples, so that no test needs the network.
+vi.mock("node:dns/promises", () => ({ lookup: () => Promise.resolve({ address: "192.0.2.1", family: 4 }) }));
 
 interface Point {
   passed: boolean;
@@ -21,9 +21,9 @@ interface Point {
 }
 
 /** Runs a live check in which the agent does its ticket, and the reviewers and `sbx` behave like this. */
-function liveChecked({ agent = {}, ...scenario }: Scenario = {}) {
+async function liveChecked({ agent = {}, ...scenario }: Scenario = {}) {
   const repo = targetRepo({ scenario: { ...scenario, agent: { work, ...agent } } });
-  const run = repo.run(["live-check", "owner/repo"], { NODE_OPTIONS: `--disable-warning=ExperimentalWarning --import=${dns}` });
+  const run = await repo.run(["live-check", "owner/repo"]);
   const points = new Map<string, Point>();
   for (const line of run.stdout.split("\n")) {
     const [, result, rest] = /^(pass|FAIL) {2}(.+)$/.exec(line) ?? [];
@@ -41,8 +41,8 @@ const reviewed = "The work was reviewed";
 const nothingLeft = "Nothing is left over";
 const mustFix = { level: "must fix", place: "gate.sh:1", explanation: "It is wrong.", reason: "The file exists." };
 
-test("passes every point when the ticket's reviews all finish, and leaves nothing", () => {
-  const { exitCode, stdout, failed, points, repo } = liveChecked();
+test("passes every point when the ticket's reviews all finish, and leaves nothing", async () => {
+  const { exitCode, stdout, failed, points, repo } = await liveChecked();
 
   expect(failed, stdout).toEqual([]);
   expect(exitCode).toBe(0);
@@ -54,24 +54,24 @@ test("passes every point when the ticket's reviews all finish, and leaves nothin
   expect(tickets.map(([, action]) => action)).toEqual(["create", "close"]);
 });
 
-test("counts reviews that finish, whatever they find", () => {
+test("counts reviews that finish, whatever they find", async () => {
   const note = { level: "note", explanation: "It could be shorter." };
-  const { exitCode, stdout, failed } = liveChecked({ agent: { reviews: { Spec: { findings: [note] } } } });
+  const { exitCode, stdout, failed } = await liveChecked({ agent: { reviews: { Spec: { findings: [note] } } } });
 
   expect(failed, stdout).toEqual([]);
   expect(exitCode).toBe(0);
 });
 
-test("names a review that is missing, though there is a pull request", () => {
-  const { exitCode, stdout, failed, points } = liveChecked({ agent: { reviews: { Spec: { crash: true } } } });
+test("names a review that is missing, though there is a pull request", async () => {
+  const { exitCode, stdout, failed, points } = await liveChecked({ agent: { reviews: { Spec: { crash: true } } } });
 
   expect(failed, stdout).toEqual([reviewed]);
   expect(points.get(reviewed)?.text).toBe("Missing: Spec.");
   expect(exitCode).toBe(1);
 });
 
-test("names a review that is missing after the fix round, though it finished before", () => {
-  const { exitCode, stdout, failed, points, repo } = liveChecked({
+test("names a review that is missing after the fix round, though it finished before", async () => {
+  const { exitCode, stdout, failed, points, repo } = await liveChecked({
     agent: {
       reviews: { Spec: [{ findings: [mustFix] }, { crash: true }, { crash: true }] },
       fix: { idle: true, answers: [{ finding: 1, fixed: false, reason: "The gate is as it should be." }] },
@@ -84,16 +84,16 @@ test("names a review that is missing after the fix round, though it finished bef
   expect(exitCode).toBe(1);
 });
 
-test("names every review that is missing because the quota ran out", () => {
-  const { exitCode, stdout, points } = liveChecked({ agent: { reviews: { Spec: { quota: true } } } });
+test("names every review that is missing because the quota ran out", async () => {
+  const { exitCode, stdout, points } = await liveChecked({ agent: { reviews: { Spec: { quota: true } } } });
 
   expect(points.get(reviewed), stdout).toEqual({ passed: false, text: "Missing: Spec, Checks." });
   expect(points.get(nothingLeft)?.passed).toBe(true);
   expect(exitCode).toBe(1);
 });
 
-test("fails when a review's sandbox is left over", () => {
-  const { exitCode, stdout, failed, points, repo } = liveChecked({ keeps: "-review-" });
+test("fails when a review's sandbox is left over", async () => {
+  const { exitCode, stdout, failed, points, repo } = await liveChecked({ keeps: "-review-" });
 
   expect(failed, stdout).toEqual([nothingLeft]);
   expect(repo.sandboxes()).toHaveLength(3);
@@ -104,8 +104,8 @@ test("fails when a review's sandbox is left over", () => {
 test.each([
   ["example.com", "a blocked host can't be reached"],
   ["api.github.com", "GitHub can't be reached"],
-])("fails before there is a ticket when a reviewer's sandbox reaches %s", (host, point) => {
-  const { exitCode, stdout, points, repo } = liveChecked({ opens: { reviewer: [host] } });
+])("fails before there is a ticket when a reviewer's sandbox reaches %s", async (host, point) => {
+  const { exitCode, stdout, points, repo } = await liveChecked({ opens: { reviewer: [host] } });
 
   const isolation = [...points].filter(([name, { passed }]) => name.includes("sandbox: ") && !passed);
   expect(isolation, stdout).toEqual([[`Reviewer's sandbox: ${point}`, { passed: false, text: `${host} can be reached.` }]]);
@@ -115,17 +115,17 @@ test.each([
   expect(exitCode).toBe(1);
 });
 
-test("fails when a reviewer's sandbox holds a real login token", () => {
-  const { exitCode, stdout, points } = liveChecked({ holdsToken: "reviewer" });
+test("fails when a reviewer's sandbox holds a real login token", async () => {
+  const { exitCode, stdout, points } = await liveChecked({ holdsToken: "reviewer" });
 
   const isolation = [...points].filter(([name, { passed }]) => name.includes("sandbox: ") && !passed);
   expect(isolation.map(([name]) => name), stdout).toEqual(["Reviewer's sandbox: no real login token is present"]);
   expect(exitCode).toBe(1);
 });
 
-test("the documentation lists exactly the points that are printed, in their order", () => {
+test("the documentation lists exactly the points that are printed, in their order", async () => {
   const guide = readFileSync(join(import.meta.dirname, "../../../docs/live-check.md"), "utf8");
-  const { stdout, points } = liveChecked();
+  const { stdout, points } = await liveChecked();
 
   // The points are in bold at the start of a list item. Those on a sandbox are listed under its name.
   const documented: string[] = [];

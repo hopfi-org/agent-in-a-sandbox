@@ -105,7 +105,7 @@ export async function reviewAndFix(input: Input): Promise<Reviewed | Outcome> {
       if (fix.kind === "dropped") return withoutFix(fix.reason);
 
       let fixed = verdict;
-      if ((await git(clone, "rev-parse", fix.branch)) !== verdict.tip) {
+      if ((await git(parts.programs, clone, "rev-parse", fix.branch)) !== verdict.tip) {
         try {
           fixed = await reachVerdict({ ticket, clone, base, branch: fix.branch, config, sbx, log });
         } catch (error) {
@@ -123,7 +123,7 @@ export async function reviewAndFix(input: Input): Promise<Reviewed | Outcome> {
       const used = ended({ verdict: fixed, unresolved: unresolvedOf(findings, fix.answers) });
       try {
         // A later attempt looks for earlier work on the attempt's branch, so that has to hold what is pushed.
-        await git(clone, "branch", "--move", "--force", fix.branch, branch);
+        await git(parts.programs, clone, "branch", "--move", "--force", fix.branch, branch);
       } catch (error) {
         return withoutFix((error as Error).message);
       }

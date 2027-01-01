@@ -6,7 +6,6 @@ import { autopilotHome } from "./home.ts";
 import { listenForInterruption } from "./interruption.ts";
 import { acquireLock } from "./lock.ts";
 import { exitCodes, LastingProblem, reportOf, type Outcome } from "./outcome.ts";
-import { killAll } from "./process.ts";
 import type { Parts } from "./runner.ts";
 import { complain, say } from "./say.ts";
 import { Sbx } from "./sbx.ts";
@@ -46,7 +45,7 @@ export async function inSession({ about, started, parts, closing }: SessionInput
     const time = new Date().toISOString().replaceAll(":", "-");
     log = new EventLog(join(home, "logs", `${time}-${about}-${randomBytes(2).toString("hex")}.jsonl`));
     log.record("run.started", started);
-    const sbx = new Sbx(log, interruption.signal);
+    const sbx = new Sbx(parts.programs, log, interruption.signal);
     outcome = await Promise.race([
       locked(home, () => perform({ home, log: log as EventLog, sbx, parts, finished })),
       once(interruption.insisted, "abort").then(() => abandon(sbx, finished)),
@@ -86,7 +85,7 @@ async function locked(home: string, perform: () => Promise<Outcome>): Promise<Ou
 
 /** Ends the run without waiting for anything. What was going on in a sandbox stays there. */
 function abandon(sbx: Sbx, finished: string[]): Outcome {
-  killAll();
+  sbx.programs.killAll();
   const names = [...sbx.sandboxes].join(", ");
   const left = names === "" ? "" : ` This may still be running, and may hold work: ${names}. Look with \`sbx ls\`.`;
   const reason = `The run was interrupted twice, so nothing was cleaned up.${left}`;

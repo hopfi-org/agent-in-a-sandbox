@@ -27,16 +27,11 @@ const reviews = (repo: Repo) => repo.agentCalls().flatMap(({ prompt }) => /the p
 const events = (repo: Repo, type: string) => repo.logs().flat().filter((event) => event["type"] === type);
 const subjects = (repo: Repo, ref: string) => git(repo.remote, "log", "--format=%s", `main..${ref}`).split("\n");
 
-/** Runs until something hangs in a sandbox, and stops the run there. What hung is gone afterwards, as if its sandbox were. */
+/** Runs until something hangs in a sandbox, and stops the run there. */
 async function stopWhereItHangs(repo: Repo, signal: NodeJS.Signals = "SIGINT") {
   const hanging = join(repo.sbxState, "hanging");
   const run = await repo.runUntil(() => existsSync(hanging) && readFileSync(hanging, "utf8").trim() !== "", signal);
   expect(run.exitCode, run.stdout).toBe(signal === "SIGKILL" ? null : 12);
-  try {
-    process.kill(Number(readFileSync(hanging, "utf8")), "SIGKILL");
-  } catch {
-    // The run has ended it.
-  }
   rmSync(hanging);
   expect(repo.pullRequests()).toEqual([]);
   expect(Object.keys(repo.remoteBranches())).toEqual(["main"]);
@@ -50,8 +45,8 @@ async function stoppedInReview(options: Options = {}) {
 }
 
 /** Runs the ticket again and expects that to end with a pull request. */
-function runAgain(repo: Repo) {
-  const run = repo.run();
+async function runAgain(repo: Repo) {
+  const run = await repo.run();
   expect(run.exitCode, run.stdout).toBe(0);
   return run;
 }
@@ -70,9 +65,9 @@ function expectNewAttempt(repo: Repo, { stdout }: { stdout: string }) {
 }
 
 /** What belongs to the work is gone: once its pull request is merged, a new attempt starts, though the approval is the same. */
-function expectForgotten(repo: Repo) {
+async function expectForgotten(repo: Repo) {
   repo.mergePullRequests();
-  const run = runAgain(repo);
+  const run = await runAgain(repo);
   expect(run.stdout).not.toContain(continuing);
   expect(repo.pullRequests().at(-1)).toMatchObject({ head: secondBranch });
 }
@@ -81,20 +76,20 @@ test.each(signals)("repeats only the review in which it was stopped by %s, and d
   const repo = targetRepo({ scenario: { agent: hangsInSpec } });
   await stopWhereItHangs(repo, signal);
 
-  const run = runAgain(repo);
+  const run = await runAgain(repo);
 
   expectContinued(repo, run);
   expect(reviews(repo)).toEqual(["Standards", "Spec", "Spec", "Checks"]);
   expect(repo.pullRequests()).toMatchObject([{ draft: false }]);
   expect(repo.failures()).toEqual([]);
-  expectForgotten(repo);
+  await expectForgotten(repo);
 });
 
 test("keeps what a finished review found", async () => {
   const note = { level: "note", explanation: "A shorter name would do." };
   const repo = await stoppedInReview({ scenario: { agent: { reviews: { Standards: [{ findings: [note] }], Spec: [{ hang: true }] } } } });
 
-  runAgain(repo);
+  await runAgain(repo);
 
   expect(repo.pullRequests()[0]?.body).toContain("Standards: `A shorter name would do.`");
 });
@@ -107,7 +102,7 @@ test.each([["SIGINT", 2], ["SIGKILL", 1]] as const)("only opens the pull request
   repo.changeGitHub({ slow: false });
   const before = repo.agentCalls().length;
 
-  const run = runAgain(repo);
+  const run = await runAgain(repo);
 
   expectContinued(repo, run);
   expect(repo.agentCalls()).toHaveLength(before);
@@ -166,7 +161,7 @@ test.each(signals)("repeats only the fix round when stopped in it by %s", async 
   await stopWhereItHangs(repo, signal);
   repo.scenario({ agent: { reviews: reviewers, fix: { work: "echo again > fix.txt" } } });
 
-  const run = runAgain(repo);
+  const run = await runAgain(repo);
 
   expectContinued(repo, run);
   expect(reviews(repo)).toEqual(["Standards", "Spec", "Checks", "Standards", "Spec", "Checks"]);
@@ -188,7 +183,7 @@ while :; do :; done
   await stopWhereItHangs(repo, signal);
   writeFileSync(join(repo.sbxState, "go"), "");
 
-  const run = runAgain(repo);
+  const run = await runAgain(repo);
 
   expectContinued(repo, run);
   expect(fixes(repo)).toHaveLength(2);
@@ -201,7 +196,7 @@ test.each(signals)("reviews exactly the fixed commits when stopped by %s in the 
   const repo = targetRepo({ scenario: { agent: { reviews: { Spec: [...found, { hang: true }] }, fix: { answers: [disputed] } } } });
   await stopWhereItHangs(repo, signal);
 
-  const run = runAgain(repo);
+  const run = await runAgain(repo);
 
   expectContinued(repo, run);
   expect(fixes(repo)).toHaveLength(1);
@@ -215,18 +210,18 @@ test.each(signals)("reviews exactly the fixed commits when stopped by %s in the 
   expect(checkedOut.slice(3).map((call) => call.at(-1))).toEqual([pushed, pushed, pushed, pushed]);
 });
 
-test("opens the pull request without a fix that was dropped before, and says so", () => {
+test("opens the pull request without a fix that was dropped before, and says so", async () => {
   const gate = "#!/bin/sh\nif git grep -q broken -- ':!gate.sh'; then exit 1; fi\n";
   const repo = targetRepo({
     files: { "gate.sh": gate },
     scenario: { agent: { reviews: { Spec: found }, fix: { work: "echo broken > fix.txt" } } },
     github: { ...gitHubWith(), trouble: "refused" },
   });
-  expect(repo.run().exitCode).toBe(12);
+  expect((await repo.run()).exitCode).toBe(12);
   repo.changeGitHub({ trouble: undefined });
   const before = repo.agentCalls().length;
 
-  const run = runAgain(repo);
+  const run = await runAgain(repo);
 
   expectContinued(repo, run);
   expect(repo.agentCalls()).toHaveLength(before);
@@ -240,18 +235,18 @@ test("opens the pull request without a fix that was dropped before, and says so"
 test.each<[string, Agent, boolean]>([
   ["finished", {}, false],
   ["finished, except for a missing one", { reviews: { Checks: { crash: true } } }, true],
-])("opens a refused pull request without new reviews when all of them %s", (_case, agent, draft) => {
+])("opens a refused pull request without new reviews when all of them %s", async (_case, agent, draft) => {
   const repo = targetRepo({ scenario: { agent }, github: { ...gitHubWith(), trouble: "refused" } });
-  expect(repo.run().exitCode).toBe(12);
+  expect((await repo.run()).exitCode).toBe(12);
   repo.changeGitHub({ trouble: undefined });
   const before = repo.agentCalls().length;
 
-  const run = runAgain(repo);
+  const run = await runAgain(repo);
 
   expectContinued(repo, run);
   expect(repo.agentCalls()).toHaveLength(before);
   expect(repo.pullRequests()).toMatchObject([{ draft }]);
-  expectForgotten(repo);
+  await expectForgotten(repo);
 });
 
 test.each<[string, (repo: Repo) => void]>([
@@ -262,7 +257,7 @@ test.each<[string, (repo: Repo) => void]>([
   const repo = await stoppedInReview();
   change(repo);
 
-  expectNewAttempt(repo, runAgain(repo));
+  expectNewAttempt(repo, await runAgain(repo));
 });
 
 /** Someone pushes this to main. */
@@ -281,14 +276,14 @@ test.each<[string, (repo: Repo) => void]>([
   const repo = await stoppedInReview();
   change(repo);
 
-  expectContinued(repo, runAgain(repo));
+  expectContinued(repo, await runAgain(repo));
 });
 
 test("starts anew when the commits are gone", async () => {
   const repo = await stoppedInReview();
   rmSync(repo.ownClone(), { recursive: true });
 
-  const run = runAgain(repo);
+  const run = await runAgain(repo);
 
   expect(run.stdout).not.toContain(continuing);
   expect(plannings(repo)).toHaveLength(2);
@@ -298,7 +293,7 @@ test("starts anew and says so when what was kept can't be read", async () => {
   const repo = await stoppedInReview();
   writeFileSync(join(repo.home, "passed/github.com/owner/repo/ticket-3.json"), "{");
 
-  const run = runAgain(repo);
+  const run = await runAgain(repo);
 
   expect(run.stderr).toContain("can't be continued");
   expectNewAttempt(repo, run);
@@ -307,12 +302,12 @@ test("starts anew and says so when what was kept can't be read", async () => {
 test("keeps the work while the ticket is refused", async () => {
   const repo = await stoppedInReview();
   repo.changeTicket({ state: "CLOSED" });
-  const refused = repo.run();
+  const refused = await repo.run();
   expect(refused.exitCode, refused.stdout).toBe(12);
   expect(refused.stdout).toContain("it is closed");
   repo.changeTicket({ state: "OPEN" });
 
-  expectContinued(repo, runAgain(repo));
+  expectContinued(repo, await runAgain(repo));
 });
 
 test("forgets the work when its pull request turns out to be open", async () => {
@@ -320,11 +315,11 @@ test("forgets the work when its pull request turns out to be open", async () => 
   // As if the run had been killed just after opening it.
   const pull = { open: true, head: branch, from: "owner/repo", base: "main", draft: false, title: "Make a thing", body: "" };
   repo.changeGitHub({ pullRequests: [pull] });
-  const refused = repo.run();
+  const refused = await repo.run();
   expect(refused.exitCode, refused.stdout).toBe(12);
   expect(refused.stdout).toContain("already has an open pull request");
 
-  expectForgotten(repo);
+  await expectForgotten(repo);
 });
 
 test("continues above the quota limit and after a failed attempt, without counting anything", async () => {

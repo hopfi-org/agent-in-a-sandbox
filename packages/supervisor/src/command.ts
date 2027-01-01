@@ -41,7 +41,7 @@ async function carryOut(args: string[], parts: Parts): Promise<number> {
   if (name === "work" && target !== undefined && isNumber(target) && rest.length === 0) {
     return workThrough(Number(target), process.cwd(), parts);
   }
-  if (name === "live-check" && target !== undefined && !target.startsWith("-") && rest.length === 0) return liveCheck(target);
+  if (name === "live-check" && target !== undefined && !target.startsWith("-") && rest.length === 0) return liveCheck(target, parts);
 
   const command = args.length === 1 ? args[0] : undefined;
 

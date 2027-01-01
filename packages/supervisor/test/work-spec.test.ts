@@ -1,5 +1,4 @@
 import { existsSync } from "node:fs";
-import { once } from "node:events";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 import type { QuotaWindow } from "../src/quota.ts";
@@ -31,10 +30,8 @@ const ticketOf = ({ sandbox }: Step) => Number(/ticket-(\d+)-/.exec(sandbox)?.[1
 function setUp(subIssues: Issue["subIssues"], tickets: Record<number, Partial<Issue>>, options: Options = {}, ...windows: QuotaWindow[]) {
   const repo = targetRepo({ github: gitHubWithSpec(subIssues, tickets), ...options });
   const quota = fakeQuota(...windows);
-  const during: (() => void)[] = [];
-  const clock = fakeClock(start, () => {
-    (during.shift() ?? interrupt)();
-  });
+  const during: (() => unknown)[] = [];
+  const clock = fakeClock(start, () => (during.shift() ?? interrupt)());
   const work = (answers: Answers = {}) => repo.runHere(fakeParts({ quota, clock, answers }), ["work", "30"]);
   return { repo, clock, during, work };
 }
@@ -262,8 +259,8 @@ test("ends a wait when interrupted, and carries on when started again", async ()
 
 test("keeps `autopilot run` from starting, also while it waits", async () => {
   const { repo, during, work } = setUp([3], { 3: {}, 4: {} });
-  const refused: ReturnType<Repo["run"]>[] = [];
-  during.push(() => refused.push(repo.run(["run", "4"])), () => { merge(repo); });
+  const refused: Awaited<ReturnType<Repo["run"]>>[] = [];
+  during.push(async () => refused.push(await repo.run(["run", "4"])), () => { merge(repo); });
 
   const { exitCode, stdout } = await work();
 
@@ -276,7 +273,6 @@ test("keeps `autopilot run` from starting, also while it waits", async () => {
 test("doesn't start while `autopilot run` is active", async () => {
   const { repo, work } = setUp([4], { 3: {}, 4: {} }, { scenario: { agent: { hang: "planning" } } });
   const active = repo.start();
-  const ended = once(active, "close");
   try {
     await vi.waitFor(() => { expect(existsSync(join(repo.sbxState, "hanging"))).toBe(true); }, reachLimit);
 
@@ -286,7 +282,7 @@ test("doesn't start while `autopilot run` is active", async () => {
     expect(stdout).toContain("Stopped early: Another run is active.");
     expect(attempted(repo)).toEqual([3]);
   } finally {
-    active.kill("SIGINT");
-    await ended;
+    active.interrupt();
+    await active.ended;
   }
 });

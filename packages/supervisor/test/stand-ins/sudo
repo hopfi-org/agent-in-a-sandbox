@@ -1,0 +1,13 @@
+#!/bin/sh
+# Stands in for `sudo` inside a "sandbox". The live check uses it to search the
+# whole sandbox for tokens. Here that would be the computer the tests run on, so
+# the script it is given never runs. It prints what the search would: the made-up
+# token's file and variable, and where the sandbox holds a real token, if it does.
+for file in /var/tmp/live-check-*; do
+  token=
+  # Another test may delete its own file just now.
+  { read -r token < "$file"; } 2> /dev/null
+  if [ "$token" = "$PLANTED" ]; then echo "$file"; fi
+done
+echo PLANTED
+if [ -n "$STANDIN_TOKEN" ]; then echo "$STANDIN_TOKEN"; fi

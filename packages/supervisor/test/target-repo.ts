@@ -1,17 +1,24 @@
-import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { dirname, join } from "node:path";
-import { setTimeout } from "node:timers/promises";
-import { vi } from "vitest";
-import { main } from "../src/command.ts";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { afterAll, onTestFinished } from "vitest";
+import { claudeRunner } from "../src/claude.ts";
+import { systemClock } from "../src/clock.ts";
+import { macNotifier, type Notifier } from "../src/notifier.ts";
 import type { Parts } from "../src/runner.ts";
-import type { Call } from "./stand-ins/claude.ts";
+import type { AgentCall } from "./stand-ins/claude.ts";
 import type { GitHub, Issue, PullRequest } from "./stand-ins/gh.ts";
+import { standInPrograms, type StandInPrograms } from "./stand-ins/in-process.ts";
 import type { Scenario } from "./stand-ins/sbx.ts";
-import { cli, emptyDirectory } from "./autopilot.ts";
-import { reachLimit, runLimit, stopLimit } from "./limits.ts";
+import { emptyDirectory } from "./autopilot.ts";
+import { fakeNotifier, type TestParts } from "./fakes.ts";
+import { InProcess, type Interrupter } from "./in-process.ts";
 import { collaborator, gitHubWith } from "./tickets.ts";
+
+const cli = join(import.meta.dirname, "../src/cli.ts");
 
 export function git(cwd: string, ...args: string[]) {
   return execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@localhost", ...args], {
@@ -21,7 +28,65 @@ export function git(cwd: string, ...args: string[]) {
   }).trim();
 }
 
-const which = (program: string) => execFileSync("which", [program], { encoding: "utf8" }).trim();
+/** Where the real programs are that Autopilot and the stand-ins need. */
+const realPrograms = execFileSync("which", ["git", "sh", "mkdir", "rm"], { encoding: "utf8" }).trim().split("\n");
+const standIns = join(import.meta.dirname, "stand-ins");
+/** Lets a process of Autopilot's own look up every host without the network. */
+export const withoutNetwork = [`--import=${pathToFileURL(join(standIns, "dns.ts")).href}`];
+
+/** What is on `main`. */
+interface Content {
+  config?: object;
+  /** Further files on main, by path. */
+  files?: Record<string, string>;
+  /** Symbolic links on main: path to target. */
+  links?: Record<string, string>;
+  /** False to leave out `gate.sh`, so that it can be a link. */
+  keepGate?: boolean;
+}
+
+/** Remotes with a checkout, one for each content that a test of this file asked for. */
+const prepared = new Map<string, string>();
+afterAll(() => {
+  for (const directory of prepared.values()) rmSync(directory, { recursive: true, force: true });
+});
+
+/** Puts a remote with this content and a checkout of it into a directory. They are made once and then copied. */
+function provideRepo(root: string, content: Content): { remote: string; checkout: string } {
+  const key = JSON.stringify(content);
+  let original = prepared.get(key);
+  if (original === undefined) {
+    original = mkdtempSync(join(tmpdir(), "autopilot-prepared-"));
+    prepared.set(key, original);
+    prepareRepo(original, content);
+  }
+  cpSync(original, root, { recursive: true, verbatimSymlinks: true });
+  const [remote, checkout] = [join(root, "remote.git"), join(root, "checkout")];
+  const settings = join(checkout, ".git/config");
+  writeFileSync(settings, readFileSync(settings, "utf8").replaceAll(original, root));
+  return { remote, checkout };
+}
+
+function prepareRepo(root: string, { config, files, links = {}, keepGate }: Content): void {
+  const remote = join(root, "remote.git");
+  const checkout = join(root, "checkout");
+  git(root, "init", "--quiet", "--bare", "--initial-branch=main", remote);
+  git(root, "clone", "--quiet", remote, checkout);
+  git(checkout, "checkout", "--quiet", "-B", "main");
+  writeFileSync(join(checkout, "autopilot.config.json"), JSON.stringify({ gate: "gate.sh", ...config }));
+  // Unless a test brings its own, the gate passes everything.
+  for (const [path, text] of Object.entries({ ...(keepGate !== false && { "gate.sh": "#!/bin/sh\n" }), ...files })) {
+    mkdirSync(dirname(join(checkout, path)), { recursive: true });
+    writeFileSync(join(checkout, path), text, { mode: 0o755 });
+  }
+  for (const [path, target] of Object.entries(links)) {
+    mkdirSync(dirname(join(checkout, path)), { recursive: true });
+    symlinkSync(target, join(checkout, path));
+  }
+  git(checkout, "add", "--all");
+  git(checkout, "commit", "--quiet", "--message", "first");
+  git(checkout, "push", "--quiet", "origin", "main");
+}
 
 /**
  * A target repo as a developer has it: a checkout of a remote repository, both
@@ -29,14 +94,7 @@ const which = (program: string) => execFileSync("which", [program], { encoding: 
  * told otherwise, GitHub has a ticket #3 that is ready to be worked on.
  */
 export function targetRepo(
-  options: {
-    config?: object;
-    /** Further files on main, by path. */
-    files?: Record<string, string>;
-    /** Symbolic links on main: path to target. */
-    links?: Record<string, string>;
-    /** False to leave out `gate.sh`, so that it can be a link. */
-    keepGate?: boolean;
+  options: Content & {
     scenario?: Scenario;
     github?: GitHub;
     sbxInstalled?: boolean;
@@ -44,43 +102,25 @@ export function targetRepo(
   } = {},
 ) {
   const root = emptyDirectory();
-  const remote = join(root, "remote.git");
-  const checkout = join(root, "checkout");
+  const { config, files, links, keepGate, sbxInstalled = true, ghInstalled = true } = options;
+  const { remote, checkout } = provideRepo(root, {
+    ...(config && { config }),
+    ...(files && { files }),
+    ...(links && { links }),
+    ...(keepGate !== undefined && { keepGate }),
+  });
   const home = join(root, "home");
   const standIn = join(root, "sbx-state");
   const bin = join(root, "bin");
   const gitHubStandIn = join(root, "gh-state");
   const sandboxBin = join(root, "sandbox-bin");
+  const osascriptCalls = join(root, "osascript-calls.jsonl");
   for (const directory of [standIn, gitHubStandIn, bin, sandboxBin]) mkdirSync(directory);
 
-  git(root, "init", "--quiet", "--bare", "--initial-branch=main", remote);
-  git(root, "clone", "--quiet", remote, checkout);
-  git(checkout, "checkout", "--quiet", "-B", "main");
-  writeFileSync(join(checkout, "autopilot.config.json"), JSON.stringify({ gate: "gate.sh", ...options.config }));
-  // Unless a test brings its own, the gate passes everything.
-  for (const [path, text] of Object.entries({ ...(options.keepGate !== false && { "gate.sh": "#!/bin/sh\n" }), ...options.files })) {
-    mkdirSync(dirname(join(checkout, path)), { recursive: true });
-    writeFileSync(join(checkout, path), text, { mode: 0o755 });
-  }
-  for (const [path, target] of Object.entries(options.links ?? {})) {
-    mkdirSync(dirname(join(checkout, path)), { recursive: true });
-    symlinkSync(target, join(checkout, path));
-  }
-  git(checkout, "add", "--all");
-  git(checkout, "commit", "--quiet", "--message", "first");
-  git(checkout, "push", "--quiet", "origin", "main");
-
   // Only these programs are on the PATH, so that no real `sbx` can be reached.
-  for (const program of ["git", "sh", "ps", "mkdir", "rm"]) symlinkSync(which(program), join(bin, program));
-  symlinkSync(process.execPath, join(bin, "node"));
-  function standInFor(program: string, where = bin) {
-    const script = join(import.meta.dirname, `stand-ins/${program}.ts`);
-    writeFileSync(join(where, program), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
-    chmodSync(join(where, program), 0o755);
-  }
-  if (options.sbxInstalled !== false) standInFor("sbx");
-  if (options.ghInstalled !== false) standInFor("gh");
-  for (const program of ["claude", "timeout", "curl", "ssh-add", "sudo"]) standInFor(program, sandboxBin);
+  for (const program of realPrograms) symlinkSync(program, join(bin, basename(program)));
+  symlinkSync(join(standIns, "node"), join(bin, "node"));
+  for (const program of ["curl", "ssh-add", "sudo"]) symlinkSync(join(standIns, program), join(sandboxBin, program));
   writeFileSync(join(gitHubStandIn, "github.json"), JSON.stringify(options.github ?? gitHubWith()));
 
   const env = {
@@ -90,6 +130,7 @@ export function targetRepo(
     STANDIN_GH: gitHubStandIn,
     STANDIN_REMOTE: remote,
     STANDIN_SANDBOX_BIN: sandboxBin,
+    STANDIN_OSASCRIPT: osascriptCalls,
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_CONFIG_NOSYSTEM: "1",
   };
@@ -129,6 +170,34 @@ export function targetRepo(
     return join(clones, String(name));
   };
 
+  let osascriptInstalled = false;
+  /** Those of the command that was started last. */
+  let latestPrograms: StandInPrograms | undefined;
+
+  /** The command in this repo, in the test's own process. */
+  function begin(args: string[], parts: TestParts, options: Partial<ConstructorParameters<typeof InProcess>[0]> = {}) {
+    return new InProcess({
+      ...{ args, cwd: checkout, ...options, env: { ...env, ...options.env } },
+      parts: (command): Parts => ({
+        ...parts,
+        programs: (latestPrograms = programsFor(command)),
+        startAutopilot: (given, { cwd, home, interruption }) => {
+          const started = begin(given, standard(), { cwd, env: { ...options.env, AUTOPILOT_HOME: home }, output: command.output });
+          for (const signal of [interruption.signal, interruption.insisted]) {
+            signal.addEventListener("abort", () => { started.interrupt(); }, { once: true });
+          }
+          return started.ended.then(({ exitCode }) => exitCode);
+        },
+      }),
+    });
+  }
+
+  const programsFor = (command: InProcess) =>
+    standInPrograms(command, command.env, { sbx: sbxInstalled, gh: ghInstalled, osascript: osascriptInstalled });
+
+  /** What the real command uses, except for notifications. */
+  const standard = (): TestParts => ({ ...claudeRunner(), clock: systemClock, notifier: fakeNotifier() });
+
   return {
     remote,
     checkout,
@@ -137,64 +206,40 @@ export function targetRepo(
     sbxState: standIn,
     scenario,
     ownClone,
-    run(args: string[] = ["run", "3"], extra: Record<string, string> = {}) {
-      const run = spawnSync(process.execPath, [cli, ...args], {
-        cwd: checkout,
-        env: { ...env, ...extra },
-        encoding: "utf8",
-        // A run that waits for ever fails its test instead of hanging the suite.
-        timeout: runLimit,
-        // Autopilot takes SIGTERM as an interruption. A run that ignored it would block here past every limit.
-        killSignal: "SIGKILL",
-      });
-      if ((run.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
-        throw new Error(`The run didn't end: ${run.stdout}${run.stderr}`);
-      }
-      return { exitCode: run.status, stdout: run.stdout, stderr: run.stderr };
+    /** Runs the command until it ends. What hangs in a sandbox is at its time limit at once. */
+    run: (args: string[] = ["run", "3"], extra: Record<string, string> = {}) => begin(args, standard(), { env: extra }).ended,
+    /** Like `run`, but the test can hand in fakes. */
+    runHere: (parts: TestParts, args: string[] = ["run", "3"]) => begin(args, parts).ended,
+    /** Starts a run without waiting for it. What hangs in a sandbox does so until the run is interrupted. */
+    start: (args: string[] = ["run", "3"]) => begin(args, standard(), { patient: true }),
+    /** Starts a run and interrupts it, once it is ready for that and something takes a while. */
+    runUntil(ready: () => boolean, signal: NodeJS.Signals = "SIGINT", times = 1, apart = 500, args = ["run", "3"]) {
+      const interrupter: Interrupter = { ready, signal, times, apart };
+      const parts = standard();
+      const clock: Parts["clock"] = {
+        now: () => parts.clock.now(),
+        async waitUntil(time, interrupted) {
+          await command.moment();
+          await parts.clock.waitUntil(time, interrupted);
+        },
+      };
+      const command = begin(args, { ...parts, clock }, { interrupter });
+      return command.ended;
     },
-    /** Like `run`, but in the test's own process and in UTC, so that the test can hand in fakes. */
-    async runHere(parts: Parts, args: string[] = ["run", "3"]) {
-      const before = process.cwd();
-      const output = { stdout: "", stderr: "" };
-      const log = vi.spyOn(console, "log").mockImplementation((text: string) => void (output.stdout += `${text}\n`));
-      const error = vi.spyOn(console, "error").mockImplementation((text: string) => void (output.stderr += `${text}\n`));
-      try {
-        for (const [name, value] of Object.entries({ ...env, TZ: "UTC" })) vi.stubEnv(name, value);
-        process.chdir(checkout);
-        return { exitCode: await main(args, parts), ...output };
-      } finally {
-        process.chdir(before);
-        vi.unstubAllEnvs();
-        log.mockRestore();
-        error.mockRestore();
-      }
-    },
-    start(args: string[] = ["run", "3"]) {
-      return spawn(process.execPath, [cli, ...args], { cwd: checkout, env, stdio: "ignore" });
-    },
-    /** Starts a run and, once it is ready for that, interrupts it as a terminal does: with its whole process group. */
-    async runUntil(ready: () => boolean, signal: NodeJS.Signals = "SIGINT", times = 1, apart = 500, args = ["run", "3"]) {
-      const child = spawn(process.execPath, [cli, ...args], { cwd: checkout, env, detached: true });
+    /** Starts the command as a process of its own, with the stand-ins as real programs. */
+    startProcess(args: string[] = ["run", "3"], nodeOptions: string[] = []) {
+      const program = (name: string, script = "program.ts") =>
+        `#!/bin/sh\nexec "${process.execPath}" "${join(standIns, script)}" ${script === "program.ts" ? name : ""} "$@"\n`;
+      for (const name of ["sbx", "gh"]) writeFileSync(join(bin, name), program(name), { mode: 0o755 });
+      writeFileSync(join(sandboxBin, "claude"), program("claude"), { mode: 0o755 });
+      writeFileSync(join(sandboxBin, "timeout"), program("timeout", "timeout.ts"), { mode: 0o755 });
+      const child = spawn(process.execPath, [...nodeOptions, cli, ...args], { cwd: checkout, env });
       const output = { stdout: "", stderr: "" };
       child.stdout.setEncoding("utf8").on("data", (chunk: string) => (output.stdout += chunk));
       child.stderr.setEncoding("utf8").on("data", (chunk: string) => (output.stderr += chunk));
-      const closed = once(child, "close");
-      const group = -(child.pid ?? 0);
-      try {
-        await vi.waitFor(() => {
-          if (!ready()) throw new Error(`The run never got there: ${output.stdout}${output.stderr}`);
-        }, reachLimit);
-        for (let i = 0; i < times; i++) {
-          if (i > 0) await setTimeout(apart);
-          process.kill(group, signal);
-        }
-        const patience = AbortSignal.timeout(stopLimit);
-        const [exitCode] = (await Promise.race([closed, once(patience, "abort")])) as [number | null];
-        if (patience.aborted) throw new Error(`The run didn't stop: ${output.stdout}${output.stderr}`);
-        return { exitCode, ...output };
-      } finally {
-        if (child.exitCode === null && child.signalCode === null) process.kill(group, "SIGKILL");
-      }
+      onTestFinished(() => void child.kill("SIGKILL"));
+      const ended = once(child, "close").then(([exitCode]) => ({ exitCode: exitCode as number | null, ...output }));
+      return { kill: (signal: NodeJS.Signals) => child.kill(signal), ended };
     },
     /** The failed attempts recorded for ticket #3. */
     failures(): unknown[] {
@@ -202,7 +247,7 @@ export function targetRepo(
       return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as unknown[]) : [];
     },
     /** Every start of the agent so far: its arguments and what it was told. */
-    agentCalls: () => lines(join(standIn, "claude-calls.jsonl")).map((line) => JSON.parse(line) as Call),
+    agentCalls: () => lines(join(standIn, "claude-calls.jsonl")).map((line) => JSON.parse(line) as AgentCall),
     ghCalls: () => lines(join(gitHubStandIn, "calls.jsonl")).map((line) => JSON.parse(line) as string[]),
     /** Every pull request on GitHub, oldest first. */
     pullRequests,
@@ -271,13 +316,20 @@ export function targetRepo(
     sandboxes: () => (existsSync(join(standIn, "sandboxes")) ? readdirSync(join(standIn, "sandboxes")) : []),
     /** Makes `osascript` a program that only keeps its arguments, and returns those of each call. */
     installOsascript() {
-      const script = join(bin, "osascript.mjs");
-      const calls = join(root, "osascript-calls.jsonl");
-      const note = `appendFileSync(${JSON.stringify(calls)}, JSON.stringify(process.argv.slice(2)) + "\\n");`;
-      writeFileSync(script, `import { appendFileSync } from "node:fs";\n${note}\n`);
-      writeFileSync(join(bin, "osascript"), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 });
-      return () => lines(calls).map((line) => JSON.parse(line) as string[]);
+      osascriptInstalled = true;
+      return () => lines(osascriptCalls).map((line) => JSON.parse(line) as string[]);
     },
+    /** Notifications of macOS, by the command that was started last. */
+    macNotifier: {
+      waiting(things) {
+        if (!latestPrograms) throw new Error("No command was started.");
+        return macNotifier(latestPrograms).waiting(things);
+      },
+    } satisfies Notifier,
+    /** The sandboxes in which the command that was started last has left the agent or the gate running. */
+    stillRunning: () => latestPrograms?.inSandboxes() ?? [],
+    /** Every call of Node by something on the PATH, as its arguments. */
+    nodeCalls: () => lines(join(standIn, "node-calls")),
     /** The saved summary of each run, oldest run first. */
     summaries() {
       const directory = join(home, "logs");

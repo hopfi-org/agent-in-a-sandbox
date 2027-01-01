@@ -19,56 +19,67 @@ export interface Options {
   onLine?: (line: string) => void;
 }
 
-/** The programs that are running, each the leader of its own process group. */
-const running = new Set<number>();
-
-/** Ends every program that is still running, for when nobody will wait for it. */
-export function killAll(): void {
-  for (const pid of running) {
-    try {
-      process.kill(-pid, "SIGKILL");
-    } catch {
-      // It has just ended by itself.
-    }
-  }
+/** What starts programs on this computer: Git, `sbx`, `gh` and the like. */
+export interface Programs {
+  execute(program: string, args: string[], options?: Options): Promise<Finished>;
+  /** Ends every program that is still running, for when nobody will wait for it. */
+  killAll(): void;
 }
 
-export function execute(program: string, args: string[], options: Options = {}): Promise<Finished> {
-  const { cwd, env, input, timeout, onLine } = options;
-  return new Promise((resolve, reject) => {
-    const stdio = [input === undefined ? "ignore" : "pipe", "pipe", "pipe"] as const;
-    // In a process group of its own, so that Ctrl-C reaches us alone and nothing is cut off halfway.
-    const child = spawn(program, args, { cwd, env, stdio: [...stdio], detached: true, timeout, killSignal: "SIGKILL" });
-    const { pid } = child;
-    if (pid !== undefined) running.add(pid);
-    const output = { stdout: "", stderr: "" };
-    let pending = "";
-    let failed: Error | undefined;
-    // What the listener throws is passed on once the program has finished.
-    const tell = (line: string) => {
+/** The programs that are installed on this computer. */
+export function systemPrograms(): Programs {
+  /** The programs that are running, each the leader of its own process group. */
+  const running = new Set<number>();
+
+  function killAll(): void {
+    for (const pid of running) {
       try {
-        if (line !== "") onLine?.(line);
-      } catch (error) {
-        failed ??= error as Error;
+        process.kill(-pid, "SIGKILL");
+      } catch {
+        // It has just ended by itself.
       }
-    };
-    child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
-      output.stdout += chunk;
-      const lines = (pending + chunk).split("\n");
-      pending = lines.pop() ?? "";
-      lines.forEach(tell);
+    }
+  }
+
+  function execute(program: string, args: string[], options: Options = {}): Promise<Finished> {
+    const { cwd, env, input, timeout, onLine } = options;
+    return new Promise((resolve, reject) => {
+      const stdio = [input === undefined ? "ignore" : "pipe", "pipe", "pipe"] as const;
+      // In a process group of its own, so that Ctrl-C reaches us alone and nothing is cut off halfway.
+      const child = spawn(program, args, { cwd, env, stdio: [...stdio], detached: true, timeout, killSignal: "SIGKILL" });
+      const { pid } = child;
+      if (pid !== undefined) running.add(pid);
+      const output = { stdout: "", stderr: "" };
+      let pending = "";
+      let failed: Error | undefined;
+      // What the listener throws is passed on once the program has finished.
+      const tell = (line: string) => {
+        try {
+          if (line !== "") onLine?.(line);
+        } catch (error) {
+          failed ??= error as Error;
+        }
+      };
+      child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
+        output.stdout += chunk;
+        const lines = (pending + chunk).split("\n");
+        pending = lines.pop() ?? "";
+        lines.forEach(tell);
+      });
+      child.stderr?.setEncoding("utf8").on("data", (chunk: string) => (output.stderr += chunk));
+      // A program that ends without reading its input shows that by how it exits.
+      child.stdin?.on("error", () => undefined).end(input);
+      child.on("error", (error) => {
+        resolve({ exitCode: null, stdout: "", stderr: error.message });
+      });
+      child.on("close", (exitCode) => {
+        if (pid !== undefined) running.delete(pid);
+        tell(pending);
+        if (failed) reject(failed);
+        else resolve({ exitCode, ...output });
+      });
     });
-    child.stderr?.setEncoding("utf8").on("data", (chunk: string) => (output.stderr += chunk));
-    // A program that ends without reading its input shows that by how it exits.
-    child.stdin?.on("error", () => undefined).end(input);
-    child.on("error", (error) => {
-      resolve({ exitCode: null, stdout: "", stderr: error.message });
-    });
-    child.on("close", (exitCode) => {
-      if (pid !== undefined) running.delete(pid);
-      tell(pending);
-      if (failed) reject(failed);
-      else resolve({ exitCode, ...output });
-    });
-  });
+  }
+
+  return { execute, killAll };
 }

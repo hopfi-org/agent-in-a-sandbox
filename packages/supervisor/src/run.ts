@@ -14,6 +14,7 @@ import { KeptNotes } from "./kept-notes.ts";
 import { LastingProblem, type Outcome } from "./outcome.ts";
 import { findOrigin, updateOwnClone } from "./own-clone.ts";
 import { currentTip, PassedWorkFile, type PassedWork } from "./passed-work.ts";
+import type { Programs } from "./process.ts";
 import { openPullRequest } from "./pull-request.ts";
 import { postQuestion } from "./question.ts";
 import { pauseBeforeAttempt, waitForReset } from "./quota.ts";
@@ -31,8 +32,8 @@ export async function run(ticket: number, checkout: string, overrides: Overrides
   return inSession({ about: `ticket-${String(ticket)}`, started, parts }, async (session) => {
     const { home, log, sbx } = session;
     await checkSetup(session);
-    const origin = await findOrigin(checkout);
-    const tracker = await githubTracker(origin, log);
+    const origin = await findOrigin(parts.programs, checkout);
+    const tracker = await githubTracker(origin, log, parts.programs);
     const keptNotes = new KeptNotes(join(home, "notes", tracker.repo));
     await recordNotes({ tracker, keptNotes, log, interrupted: sbx.interrupted });
     return workOn({ session, number: ticket, overrides, origin, tracker, keptNotes });
@@ -76,10 +77,10 @@ export async function workOn(input: WorkInput): Promise<Outcome> {
     log.record("ticket.accepted", { approvalId });
     onAccepted?.(approvalId);
 
-    const { path: clone, base } = await updateOwnClone(home, origin);
+    const { path: clone, base } = await updateOwnClone(parts.programs, home, origin);
     log.record("clone.updated", { clone, base });
     const configAt = async (commit: string) => {
-      const source = await git(clone, "show", `${commit}:${configFileName}`).catch((error: unknown) => {
+      const source = await git(parts.programs, clone, "show", `${commit}:${configFileName}`).catch((error: unknown) => {
         // The clone has the commit, so the file is missing.
         throw new ConfigError((error as Error).message, { cause: error });
       });
@@ -91,7 +92,7 @@ export async function workOn(input: WorkInput): Promise<Outcome> {
     // Before anything that holds up or counts attempts: this work needs no new one.
     const earlier = passedWork.read();
     if (earlier) {
-      const restored = await restoreBranch(clone, earlier);
+      const restored = await restoreBranch(parts.programs, clone, earlier);
       sbx.interrupted.throwIfAborted();
       if (restored && earlier.approvalId === approvalId && earlier.text === ticketText(ticket)) {
         const { attempt } = earlier;
@@ -209,7 +210,7 @@ interface PassedInput {
 
 /** Does what is still to be done with passed work: reviews, a fix round, and the pull request. */
 async function finishPassed({ work, file, keptNotes, tracker, title, finished, ...input }: PassedInput): Promise<Outcome> {
-  const { ticket, clone, sbx, log } = input;
+  const { ticket, clone, sbx, log, parts } = input;
   const onProgress = (report: string) => {
     finished.splice(0, Infinity, `Verdict: pass. The reviews haven't finished.\n${report}`);
   };
@@ -225,7 +226,7 @@ async function finishPassed({ work, file, keptNotes, tracker, title, finished, .
     return { kind: "stopped early", message: `${message}\n${attempt.report}` };
   }
   finished.splice(0, Infinity, `Verdict: pass. Look on GitHub: a pull request may have been opened.\n${attempt.report}`);
-  const outcome = await openPullRequest({ tracker, ticket: { number: ticket.number, title }, clone, attempt, reviews, keptNotes, log });
+  const outcome = await openPullRequest({ tracker, ticket: { number: ticket.number, title }, clone, attempt, reviews, keptNotes, log, programs: parts.programs });
   if (outcome.kind === "pull request") file.delete();
   return outcome;
 }
@@ -234,14 +235,14 @@ async function finishPassed({ work, file, keptNotes, tracker, title, finished, .
  * Puts the branch of passed work on the commit to use, and says whether the
  * clone still has that. A run that was killed may not have got to moving it.
  */
-async function restoreBranch(clone: string, work: PassedWork): Promise<boolean> {
+async function restoreBranch(programs: Programs, clone: string, work: PassedWork): Promise<boolean> {
   const tip = currentTip(work);
   try {
-    await git(clone, "cat-file", "-e", `${tip}^{commit}`);
+    await git(programs, clone, "cat-file", "-e", `${tip}^{commit}`);
   } catch {
     return false;
   }
-  await git(clone, "branch", "--force", work.attempt.branch, tip);
+  await git(programs, clone, "branch", "--force", work.attempt.branch, tip);
   return true;
 }
 

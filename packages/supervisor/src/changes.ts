@@ -1,4 +1,5 @@
 import { git } from "./git.ts";
+import type { Programs } from "./process.ts";
 
 /** A file that differs between two commits. A moved file is one deleted and one added. */
 export interface Change {
@@ -6,10 +7,10 @@ export interface Change {
   kind: "added" | "changed" | "deleted";
 }
 
-export async function readChanges(clone: string, base: string, tip: string): Promise<Change[]> {
+export async function readChanges(programs: Programs, clone: string, base: string, tip: string): Promise<Change[]> {
   // Without rename detection, a renamed file also shows under its old name.
   const options = ["--name-status", "--no-renames", "--ignore-submodules=none", "-z"];
-  const fields = (await git(clone, "diff", ...options, base, tip)).split("\0");
+  const fields = (await git(programs, clone, "diff", ...options, base, tip)).split("\0");
   const changes: Change[] = [];
   for (let i = 0; i + 1 < fields.length; i += 2) {
     const [status, path = ""] = fields.slice(i, i + 2);

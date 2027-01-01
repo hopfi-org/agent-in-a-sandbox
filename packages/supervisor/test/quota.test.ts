@@ -10,7 +10,7 @@ type Repo = ReturnType<typeof targetRepo>;
 const branch = "autopilot/ticket-3-attempt-1";
 
 /** The run stopped, and nothing was posted, counted or taken from the ticket. */
-function expectStopped(repo: Repo, run: { exitCode: number; stdout: string }) {
+function expectStopped(repo: Repo, run: { exitCode: number | null; stdout: string }) {
   expect(run.exitCode, run.stdout).toBe(12);
   expect(run.stdout).toContain("Stopped early: ");
   expect(repo.failures()).toEqual([]);
