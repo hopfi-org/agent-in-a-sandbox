@@ -87,6 +87,12 @@ In each target repo, create the label that Autopilot puts on a ticket when it ha
 gh label create blocked-needs-human --description "Autopilot stopped and needs a human to continue" --color D93F0B
 ```
 
+Also create the label for the ticket "Review notes", in which Autopilot collects the notes from the reviews of merged pull requests. Skip this if the repo has it already:
+
+```
+gh label create needs-triage --description "Maintainer needs to evaluate this issue" --color FBCA04
+```
+
 Once Autopilot is [installed](releases.md), you can check the whole setup with a real ticket in a throwaway repo: run the [live check](live-check.md).
 
 Don't store a GitHub secret in `sbx`: sandboxes could use it, so Autopilot refuses to run. Remove one with `sbx secret rm github`.

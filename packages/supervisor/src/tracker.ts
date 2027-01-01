@@ -16,6 +16,14 @@ export interface Tracker {
   openPullRequest(pullRequest: NewPullRequest): Promise<string>;
   /** Comments on a ticket and returns the comment's URL. */
   comment(ticket: number, body: string): Promise<string>;
+  /** The tickets in this state, in no particular order. */
+  listTickets(state: "open" | "all"): Promise<ListedTicket[]>;
+  /** A ticket's text as it is now, with everyone who ever edited it, however many edits there are. */
+  readText(ticket: number): Promise<TrackedText & { open: boolean }>;
+  /** Opens a ticket and returns its number. */
+  openTicket(ticket: NewTicket): Promise<number>;
+  /** Replaces a ticket's text. */
+  editTicket(ticket: number, body: string): Promise<void>;
   addLabel(ticket: number, label: string): Promise<void>;
   /** Removing a label that the ticket doesn't have is fine. */
   removeLabel(ticket: number, label: string): Promise<void>;
@@ -41,6 +49,21 @@ export interface NewPullRequest {
   body: string;
   /** Not yet ready for review. */
   draft: boolean;
+}
+
+export interface ListedTicket {
+  number: number;
+  url: string;
+  title: string;
+  body: string;
+  open: boolean;
+  author: Login | null;
+}
+
+export interface NewTicket {
+  title: string;
+  body: string;
+  label: string;
 }
 
 /** A person's login. Where null stands instead, it was a bot or an account that is gone. */

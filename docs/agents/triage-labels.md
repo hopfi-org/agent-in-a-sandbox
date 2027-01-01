@@ -24,6 +24,8 @@ It differs from `needs-info`, which waits for the reporter, and from `ready-for-
 
 To continue, a collaborator answers or changes the ticket, or says on the ticket or the closed pull request what was wrong, and then applies `ready-for-agent` again. This also resets the count of failed attempts. If the ticket still has `ready-for-agent`, remove it first: GitHub doesn't record that a label is applied when it is already there. You may leave `blocked-needs-human` in place: Autopilot removes it before it opens a pull request.
 
+Autopilot itself opens tickets called "Review notes" with `needs-triage`. They collect the notes from the reviews of merged pull requests, for a human to go through. Close such a ticket when you are done with it: Autopilot opens a new one for the next note.
+
 When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the corresponding label string from this table.
 
 Edit the "Label in our tracker" column to match whatever vocabulary you actually use.

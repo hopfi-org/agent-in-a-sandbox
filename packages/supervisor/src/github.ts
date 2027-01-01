@@ -1,12 +1,15 @@
 import type { EventLog } from "./event-log.ts";
 import { execute, type Finished } from "./process.ts";
 import type {
+  ListedTicket,
   Login,
   NewPullRequest,
+  NewTicket,
   OpenPullRequest,
   PullRequestComment,
   TrackedComment,
   TrackedPullRequest,
+  TrackedText,
   TrackedTicket,
   Tracker,
 } from "./tracker.ts";
@@ -40,6 +43,18 @@ const query = `query($owner: String!, $name: String!, $number: Int!, $cursor: St
           userContentEdits(first: 100) { pageInfo { hasNextPage } nodes { editor { __typename login } } }
         }
       }
+    }
+  }
+}`;
+
+/** Only the text of a ticket, but every edit of it: each box that is ticked is one. */
+const textQuery = `query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      state
+      body
+      author { __typename login }
+      userContentEdits(first: 100, after: $cursor) { pageInfo { hasNextPage endCursor } nodes { editor { __typename login } } }
     }
   }
 }`;
@@ -117,6 +132,17 @@ interface PullRequest {
   closed_at: string | null;
   /** The repo is null if it was a fork that is gone. */
   head: { ref: string; repo: { full_name: string } | null };
+}
+
+/** A ticket in a list. To GitHub, a pull request is one too. */
+interface ListedIssue {
+  number: number;
+  html_url: string;
+  title: string;
+  body: string | null;
+  state: string;
+  user: { login: string; type: string } | null;
+  pull_request?: object;
 }
 
 const loginOf = (actor: Actor): Login | null => (actor?.__typename === "User" ? actor.login : null);
@@ -296,7 +322,51 @@ export async function githubTracker(url: string, log: EventLog): Promise<Tracker
   const comment = (ticket: number, body: string) =>
     write(["issue", "comment", String(ticket), ...inRepo, "--body-file", "-"], body);
 
-  const labelsOf = (ticket: number) => `repos/${owner}/${name}/issues/${String(ticket)}/labels`;
+  const issues = `repos/${owner}/${name}/issues`;
+
+  async function listTickets(state: "open" | "all"): Promise<ListedTicket[]> {
+    // Not GitHub's search: what was just written isn't in its index yet.
+    const pages = (await gh([...api, "--paginate", "--slurp", `${issues}?state=${state}&per_page=100`])) as ListedIssue[][];
+    return pages
+      .flat()
+      .filter((issue) => issue.pull_request === undefined)
+      .map(({ number, html_url, title, body, state, user }) => ({
+        ...{ number, url: html_url, title, body: body ?? "", open: state === "open" },
+        author: user?.type === "User" ? user.login : null,
+      }));
+  }
+
+  async function readText(ticket: number): Promise<TrackedText & { open: boolean }> {
+    const read = async (cursor?: string) => {
+      const fields = ["-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${String(ticket)}`];
+      if (cursor !== undefined) fields.push("-f", `cursor=${cursor}`);
+      const answer = (await gh([...api, "graphql", "-f", `query=${textQuery}`, ...fields])) as {
+        data: { repository: { issue: Pick<Issue, "state" | "body" | "author" | "userContentEdits"> } };
+      };
+      return answer.data.repository.issue;
+    };
+    const { state, body, author, userContentEdits } = await read();
+    const edits = [...userContentEdits.nodes];
+    let { pageInfo } = userContentEdits;
+    while (pageInfo.hasNextPage) {
+      const next = (await read(pageInfo.endCursor)).userContentEdits;
+      edits.push(...next.nodes);
+      pageInfo = next.pageInfo;
+    }
+    return { open: state === "OPEN", body, writers: [author, ...edits.map(({ editor }) => editor)].map(loginOf) };
+  }
+
+  // The text goes in on standard input: it can be too long for an argument, and doesn't belong in the log.
+  async function openTicket({ title, body, label }: NewTicket): Promise<number> {
+    const answer = await write([...api, "--method", "POST", issues, "--input", "-"], JSON.stringify({ title, body, labels: [label] }));
+    return (JSON.parse(answer) as { number: number }).number;
+  }
+
+  async function editTicket(ticket: number, body: string): Promise<void> {
+    await write([...api, "--method", "PATCH", `${issues}/${String(ticket)}`, "--input", "-"], JSON.stringify({ body }));
+  }
+
+  const labelsOf = (ticket: number) => `${issues}/${String(ticket)}/labels`;
 
   async function addLabel(ticket: number, label: string): Promise<void> {
     await write([...api, "--method", "POST", labelsOf(ticket), "-f", `labels[]=${label}`]);
@@ -319,6 +389,10 @@ export async function githubTracker(url: string, log: EventLog): Promise<Tracker
     readPullRequestComments,
     openPullRequest,
     comment,
+    listTickets,
+    readText,
+    openTicket,
+    editTicket,
     addLabel,
     removeLabel,
   };

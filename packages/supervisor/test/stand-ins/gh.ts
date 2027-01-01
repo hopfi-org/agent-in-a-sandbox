@@ -2,8 +2,8 @@
  * Stands in for GitHub's `gh`. It answers only the reads the supervisor and the
  * live check need, in the shapes that `gh` 2.83 and GitHub's APIs returned when
  * tried. The only writes it knows are opening a pull request, commenting on a
- * ticket and changing its labels, and for the live check, opening a ticket and
- * closing it or a pull request. Anything else fails.
+ * ticket, changing its labels, and opening and editing one, and for the live
+ * check, closing a ticket or a pull request. Anything else fails.
  */
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -61,11 +61,11 @@ export interface GitHub {
   /** Oldest first; they are numbered from 101. */
   pullRequests?: PullRequest[];
   /**
-   * What goes wrong when a pull request or a comment is made: GitHub refuses it,
-   * or it is there but the answer gets lost, or the event log can't be written
-   * any more.
+   * What goes wrong when a pull request or a comment is made, or a ticket is
+   * opened or edited: GitHub refuses it, or it is there but the answer gets
+   * lost, or the supervisor is killed, or the event log can't be written any more.
    */
-  trouble?: "refused" | "answer lost" | "log broken" | undefined;
+  trouble?: "refused" | "answer lost" | "killed" | "log broken" | undefined;
   /** Every call takes a second. */
   slow?: boolean;
   /** Label changes that fail. */
@@ -81,6 +81,8 @@ export interface GitHub {
 
 /** Small, so that reading more than one page is exercised. */
 const commentsPerPage = 2;
+/** As many as GitHub returns at most. */
+const editsPerPage = 100;
 
 /** For what a test gives no time: the label was applied before the pull request was closed. */
 const labeledAt = "2026-01-01T00:00:00Z";
@@ -115,6 +117,8 @@ const save = (changes: Partial<GitHub>) => {
 /** The trouble that comes once something was made. */
 function afterwards() {
   if (github.trouble === "answer lost") fail("stand-in: connection reset");
+  // The script around this program is replaced by it, so its parent is the supervisor.
+  if (github.trouble === "killed") process.kill(process.ppid, "SIGKILL");
   if (github.trouble !== "log broken") return;
   const logs = join(process.env["AUTOPILOT_HOME"] ?? "", "logs");
   for (const log of readdirSync(logs)) {
@@ -133,6 +137,8 @@ const isCall = (group: string, action: string, fields?: string) =>
   args[0] === group && args[1] === action && inRepo && (fields === undefined || option("--json") === fields);
 const pullRequestList = /^repos\/owner\/repo\/pulls\?state=(open|all)&per_page=100$/.exec(args.at(-1) ?? "");
 const permission = /^repos\/owner\/repo\/collaborators\/([^/]+)\/permission$/.exec(args.at(-1) ?? "");
+const issueList = /^repos\/owner\/repo\/issues\?state=(open|all)&per_page=100$/.exec(args.at(-1) ?? "");
+const issuePath = /^repos\/owner\/repo\/issues(?:\/(\d+))?$/.exec(args.find((a) => a.startsWith("repos/")) ?? "");
 const labels = /^repos\/owner\/repo\/issues\/(\d+)\/labels(?:\/(.+))?$/.exec(args.find((a) => a.startsWith("repos/")) ?? "");
 // `gh api` asks github.com unless told otherwise, wherever the repo is.
 if (args[0] === "api" && args[args.indexOf("--hostname") + 1] !== host) fail(`stand-in: wrong host for ${args.join(" ")}`);
@@ -173,6 +179,16 @@ if (args[0] === "repo" && args[1] === "view") {
   const to = from + commentsPerPage;
   const page = { pageInfo: { hasNextPage: to < nodes.length, endCursor: String(to) }, nodes: nodes.slice(from, to) };
   print({ data: { repository: { pullRequest: { [asked]: page } } } });
+} else if (args[0] === "api" && args.includes("graphql") && field("query")?.includes("userContentEdits(first: 100, after: $cursor)")) {
+  const { state, body, author, editors } =
+    github.issues[Number(field("number"))] ?? fail("gh: Could not resolve to an Issue with that number.");
+  const from = Number(field("cursor") ?? 0);
+  const to = from + editsPerPage;
+  const userContentEdits = {
+    pageInfo: { hasNextPage: to < editors.length, endCursor: String(to) },
+    nodes: editors.slice(from, to).map((editor) => ({ editor })),
+  };
+  print({ data: { repository: { issue: { state, body, author, userContentEdits } } } });
 } else if (args[0] === "api" && args.includes("graphql") && field("query")?.startsWith("query")) {
   const number = Number(field("number"));
   const issue = github.issues[number];
@@ -247,6 +263,46 @@ if (args[0] === "repo" && args[1] === "view") {
   }
   // One pull request per page, so that reading more than one page is exercised.
   print(listed.length === 0 ? [[]] : listed.map((pull) => [pull]));
+} else if (args[0] === "api" && args.includes("--slurp") && issueList) {
+  const issues = Object.entries(github.issues).map(([number, { state, title, body, author }]) => ({
+    number: Number(number),
+    html_url: `https://${host}/owner/repo/issues/${number}`,
+    state: state.toLowerCase(),
+    title,
+    body: body === "" ? null : body,
+    user: author && { login: author.login, type: author.__typename },
+  }));
+  // To GitHub, every pull request is an issue too.
+  const pulls = pullRequests.map(({ open, title, body }, index) => ({
+    number: 101 + index,
+    html_url: pullRequestUrl(index),
+    state: open ? "open" : "closed",
+    title,
+    body,
+    user: { login: me.login, type: me.__typename },
+    pull_request: { html_url: pullRequestUrl(index) },
+  }));
+  const listed = [...issues, ...pulls].filter(({ state }) => issueList[1] === "all" || state === "open").reverse();
+  print(listed.length === 0 ? [[]] : listed.map((issue) => [issue]));
+} else if (args[0] === "api" && issuePath && option("--input") === "-") {
+  if (github.trouble === "refused") fail("gh: stand-in refuses (HTTP 403)");
+  const given = JSON.parse(readFileSync(0, "utf8")) as { title?: string; body?: string; labels?: string[] };
+  const { title, body = "", labels = [] } = given;
+  if (body.length > 65_536) fail("gh: Validation Failed: body is too long (HTTP 422)");
+  if (option("--method") === "POST" && issuePath[1] === undefined && title !== undefined) {
+    const number = Math.max(0, ...Object.keys(github.issues).map(Number)) + 1;
+    const labeled = labels.map((label) => ({ label, actor: me }));
+    const opened: Issue = { state: "OPEN", title, body, author: me, editors: [], labels, labeled, blockedBy: [], comments: [] };
+    save({ issues: { ...github.issues, [number]: opened } });
+    afterwards();
+    print({ number });
+  } else if (option("--method") === "PATCH" && issuePath[1] !== undefined && Object.keys(given).join() === "body") {
+    const number = Number(issuePath[1]);
+    const issue = github.issues[number] ?? fail("gh: Not Found (HTTP 404)");
+    save({ issues: { ...github.issues, [number]: { ...issue, body, editors: [...issue.editors, me] } } });
+    afterwards();
+    print({ number });
+  } else fail(`stand-in: unknown command ${args.join(" ")}`);
 } else if (args[0] === "pr" && args[1] === "create" && option("--repo") === `${host}/owner/repo` && option("--body-file") === "-") {
   if (github.trouble === "refused") fail("pull request create failed: GraphQL: stand-in refuses (createPullRequest)");
   const head = option("--head");

@@ -95,7 +95,7 @@ A finding that names a breached standard, an unmet requirement or a weakened che
 _Avoid_: Blocker, critical issue
 
 **Note**:
-A finding that isn't worth holding up the work. Notes are collected for a human to go through later.
+A finding that isn't worth holding up the work. Once the pull request is merged, its notes are collected in the ticket "Review notes" for a human to go through later.
 _Avoid_: Nitpick, warning, minor issue
 
 **Fix round**:
