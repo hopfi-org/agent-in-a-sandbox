@@ -1,11 +1,11 @@
 import { runAgent, type AgentResult } from "./agent.ts";
-import { claudeRunner } from "./claude.ts";
 import type { Config } from "./config.ts";
 import type { EventLog } from "./event-log.ts";
 import type { Failure } from "./failures.ts";
 import { git } from "./git.ts";
 import { interruptedText } from "./interruption.ts";
 import type { Outcome } from "./outcome.ts";
+import type { Parts } from "./runner.ts";
 import { allowHosts, createSandbox, removeSandbox, sandboxName } from "./sandbox.ts";
 import type { Sbx } from "./sbx.ts";
 import { attemptNumber, branchPrefix, type Ticket } from "./ticket.ts";
@@ -23,6 +23,7 @@ export interface AttemptInput {
 interface AttemptOptions extends AttemptInput {
   /** The ticket's last failed attempt, if there is any. */
   lastFailure: Failure | undefined;
+  parts: Parts;
 }
 
 interface EndedAttempt {
@@ -94,6 +95,7 @@ export async function runAttempt({
   sbx,
   log,
   lastFailure,
+  parts,
 }: AttemptOptions): Promise<PassedAttempt | AskingAttempt | FailedAttempt | Outcome> {
   const base = await git(clone, "rev-parse", "HEAD");
   const { number, branch } = await nextBranch(clone, ticket.number);
@@ -103,7 +105,6 @@ export async function runAttempt({
   await createSandbox(sbx, log, { name: sandbox, agent: "claude", clone });
   log.record("attempt.started", { branch, ticket, earlierBranch: earlier?.name });
 
-  const runner = claudeRunner(sbx, log);
   let mayHoldWork = false;
   let result: AgentResult | undefined;
   const outOfTime = {
@@ -112,7 +113,7 @@ export async function runAttempt({
   };
   try {
     sbx.interrupted.throwIfAborted();
-    await allowHosts(sbx, log, sandbox, [...runner.hosts, ...config.allowedHosts]);
+    await allowHosts(sbx, log, sandbox, [...parts.runner.hosts, ...config.allowedHosts]);
     await sbx.callOrThrow(["exec", sandbox, "git", "checkout", "--quiet", "-b", branch]);
 
     // As a remote's branch, it doesn't count as this attempt's work.
@@ -123,7 +124,7 @@ export async function runAttempt({
     await setIdentity(sbx, sandbox);
 
     mayHoldWork = true;
-    result = await runAgent(runner, sandbox, { ticket, earlierBranch: earlier?.name, lastFailure }, config);
+    result = await runAgent(parts, { sandbox, sbx, log }, { ticket, earlierBranch: earlier?.name, lastFailure }, config);
     await fetchWork({ sbx, log, clone, sandbox, branch });
   } catch (error) {
     const interrupted = sbx.interrupted.aborted ? `${interruptedText} ` : "";

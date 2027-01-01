@@ -1,3 +1,8 @@
+import type { Clock } from "./clock.ts";
+import type { EventLog } from "./event-log.ts";
+import type { Quota } from "./quota.ts";
+import type { Sbx } from "./sbx.ts";
+
 /** One thing an agent program is asked to do in a sandbox. */
 export interface Step {
   name: "planning" | "implementation" | "review" | "fix";
@@ -12,11 +17,25 @@ export interface Step {
 
 export type StepResult =
   | { ok: true; text: string; structured: unknown }
-  | { ok: false; reason: string; timedOut: boolean; outOfQuota: boolean };
+  | {
+      ok: false;
+      reason: string;
+      timedOut: boolean;
+      /** It failed because the quota was used up. */
+      outOfQuota: boolean;
+    };
 
 /** The means by which the supervisor drives a particular agent program. */
 export interface Runner {
   /** The hosts the program needs to reach its model. */
   hosts: string[];
-  run(step: Step): Promise<StepResult>;
+  run(step: Step, run: { sbx: Sbx; log: EventLog }): Promise<StepResult>;
+}
+
+/** What the outermost level of the command creates and hands to the supervisor. */
+export interface Parts {
+  runner: Runner;
+  /** The quota of the runner's agent program. */
+  quota: Quota;
+  clock: Clock;
 }

@@ -1,8 +1,11 @@
 import type { Config } from "./config.ts";
+import type { EventLog } from "./event-log.ts";
 import type { Failure } from "./failures.ts";
 import { agentFiles } from "./kit.ts";
 import { codeBlock } from "./markdown.ts";
-import type { Runner } from "./runner.ts";
+import { failureReason } from "./quota.ts";
+import type { Parts } from "./runner.ts";
+import type { Sbx } from "./sbx.ts";
 import type { Ticket } from "./ticket.ts";
 
 const resultSchema = {
@@ -36,7 +39,13 @@ export type AgentResult =
   | { kind: "broke off"; reason: string };
 
 /** Has an agent plan the ticket and then carry the plan out, both in one sandbox. */
-export async function runAgent(runner: Runner, sandbox: string, assignment: Assignment, config: Config): Promise<AgentResult> {
+export async function runAgent(
+  parts: Parts,
+  { sandbox, ...run }: { sandbox: string; sbx: Sbx; log: EventLog },
+  assignment: Assignment,
+  config: Config,
+): Promise<AgentResult> {
+  const { runner } = parts;
   const deadline = performance.now() + config.timeLimitMinutes * 60_000;
   const secondsLeft = () => (deadline - performance.now()) / 1000;
 
@@ -46,9 +55,9 @@ export async function runAgent(runner: Runner, sandbox: string, assignment: Assi
     seconds: secondsLeft(),
     model: config.planningModel,
     prompt: planningPrompt(assignment),
-  });
+  }, run);
   if (!planning.ok && planning.timedOut) return { kind: "timed out" };
-  if (!planning.ok) return { kind: "broke off", reason: `The planning step failed. ${planning.reason}` };
+  if (!planning.ok) return { kind: "broke off", reason: `The planning step failed. ${failureReason(planning, parts)}` };
   if (planning.text.trim() === "") return { kind: "broke off", reason: "The planning step returned no plan." };
 
   const implementation = await runner.run({
@@ -58,9 +67,11 @@ export async function runAgent(runner: Runner, sandbox: string, assignment: Assi
     model: config.implementationModel,
     prompt: implementationPrompt(assignment, planning.text),
     resultSchema,
-  });
+  }, run);
   if (!implementation.ok && implementation.timedOut) return { kind: "timed out" };
-  if (!implementation.ok) return { kind: "broke off", reason: `The implementation step failed. ${implementation.reason}` };
+  if (!implementation.ok) {
+    return { kind: "broke off", reason: `The implementation step failed. ${failureReason(implementation, parts)}` };
+  }
   return readResult(implementation.structured);
 }
 

@@ -30,6 +30,8 @@ export interface Agent {
   quota?: "planning" | "implementation";
   /** The quota is nearly used up. */
   quotaWarning?: boolean;
+  /** What both steps report about the quota, in place of the usual. */
+  quotaInfo?: unknown;
   /** How each review behaves: the same on every try, or one behaviour per try. */
   reviews?: Partial<Record<ReviewName, Reviewer | Reviewer[]>>;
   /** How the fix round behaves. */
@@ -134,7 +136,10 @@ if (agent.hang === step) {
 
 const outOfQuota = agent.quota === step;
 const quota = outOfQuota ? "rejected" : agent.quotaWarning ? "allowed_warning" : "allowed";
-emit({ type: "rate_limit_event", rate_limit_info: { status: quota, resetsAt: 1798671000 } });
+emit({
+  type: "rate_limit_event",
+  rate_limit_info: "quotaInfo" in agent ? agent.quotaInfo : { status: quota, resetsAt: 1798671000 },
+});
 const failed = agent.error === step || outOfQuota;
 emit({
   type: "result",

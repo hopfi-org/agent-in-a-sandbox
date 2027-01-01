@@ -1,6 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
+import { claudeRunner } from "../src/claude.ts";
+import { fakeClock } from "./fakes.ts";
 import { git, targetRepo } from "./target-repo.ts";
 import { gitHubWith } from "./tickets.ts";
 
@@ -25,10 +27,10 @@ function expectRunsAgain(repo: Repo) {
 
 test.each(["planning", "implementation"] as const)(
   "ends with the reset time when the quota is used up while %s",
-  (step) => {
+  async (step) => {
     const repo = targetRepo({ scenario: { agent: { ...good, quota: step } } });
 
-    const run = repo.run(["run", "3"], { TZ: "UTC" });
+    const run = await repo.runHere({ ...claudeRunner(), clock: fakeClock("2026-12-30T20:00:00Z") });
 
     expect(run.exitCode, run.stdout).toBe(12);
     expect(run.stdout).toContain("The Claude quota is used up. It resets on 30 Dec 2026, 22:50");

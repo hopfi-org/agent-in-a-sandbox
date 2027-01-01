@@ -17,12 +17,13 @@ import { findOrigin, updateOwnClone } from "./own-clone.ts";
 import { killAll } from "./process.ts";
 import { openPullRequest } from "./pull-request.ts";
 import { postQuestion } from "./question.ts";
+import type { Parts } from "./runner.ts";
 import { Sbx } from "./sbx.ts";
 import { findSetupProblem } from "./setup.ts";
 import { acceptTicket } from "./ticket.ts";
 
 /** Takes one ticket through a run, reports its outcome and returns the exit code. */
-export async function run(ticket: number, checkout: string, overrides: Overrides): Promise<number> {
+export async function run(ticket: number, checkout: string, overrides: Overrides, parts: Parts): Promise<number> {
   const home = autopilotHome();
   let log: EventLog | undefined;
   let outcome: Outcome;
@@ -35,7 +36,7 @@ export async function run(ticket: number, checkout: string, overrides: Overrides
     log.record("run.started", { ticket, checkout, overrides });
     const sbx = new Sbx(log, interruption.signal);
     outcome = await Promise.race([
-      perform({ number: ticket, checkout, overrides, home, log, sbx, finished }),
+      perform({ number: ticket, checkout, overrides, home, log, sbx, parts, finished }),
       once(interruption.insisted, "abort").then(() => abandon(sbx, finished)),
     ]);
   } catch (error) {
@@ -72,11 +73,12 @@ interface RunInput {
   home: string;
   log: EventLog;
   sbx: Sbx;
+  parts: Parts;
   /** Filled in with what is finished but not yet on GitHub, in case nobody waits for that. */
   finished: string[];
 }
 
-async function perform({ number, checkout, overrides, home, log, sbx, finished }: RunInput): Promise<Outcome> {
+async function perform({ number, checkout, overrides, home, log, sbx, parts, finished }: RunInput): Promise<Outcome> {
   const release = acquireLock(join(home, "run.lock"));
   if (!release) return { kind: "stopped early", message: "Another run is active." };
   try {
@@ -108,7 +110,7 @@ async function perform({ number, checkout, overrides, home, log, sbx, finished }
       // An earlier run may have used them up without being able to hand the ticket over.
       if (counted.length >= limit) return await giveUp({ tracker, ticket: number, approvalId, failures: counted, report });
 
-      const attempt = await runAttempt({ ticket, clone, config, sbx, log, lastFailure: failures.latest() });
+      const attempt = await runAttempt({ ticket, clone, config, sbx, log, lastFailure: failures.latest(), parts });
       // Too late to stop the attempt, but in time to leave GitHub alone.
       if (sbx.interrupted.aborted && (attempt.kind === "asking" || attempt.kind === "passed")) {
         const result = attempt.kind === "passed" ? "Verdict: pass." : `The agent has a question: ${attempt.question}`;
@@ -122,7 +124,7 @@ async function perform({ number, checkout, overrides, home, log, sbx, finished }
         const onProgress = (report: string) => {
           finished.splice(0, Infinity, `Verdict: pass. The reviews haven't finished.\n${report}`);
         };
-        const reviewed = await reviewAndFix({ attempt, ticket, spec, clone, config, sbx, log, onProgress });
+        const reviewed = await reviewAndFix({ attempt, ticket, spec, clone, config, sbx, log, parts, onProgress });
         if (reviewed.kind !== "reviewed") return reviewed;
         const { attempt: passed, reviews } = reviewed;
         finished.length = 0;

@@ -4,6 +4,8 @@ import { once } from "node:events";
 import { dirname, join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { vi } from "vitest";
+import { main } from "../src/command.ts";
+import type { Parts } from "../src/runner.ts";
 import type { Call } from "./stand-ins/claude.ts";
 import type { GitHub, Issue, PullRequest } from "./stand-ins/gh.ts";
 import type { Scenario } from "./stand-ins/sbx.ts";
@@ -140,6 +142,23 @@ export function targetRepo(
         throw new Error(`The run didn't end: ${run.stdout}${run.stderr}`);
       }
       return { exitCode: run.status, stdout: run.stdout, stderr: run.stderr };
+    },
+    /** Like `run`, but in the test's own process and in UTC, so that the test can hand in fakes. */
+    async runHere(parts: Parts, args: string[] = ["run", "3"]) {
+      const before = process.cwd();
+      const output = { stdout: "", stderr: "" };
+      const log = vi.spyOn(console, "log").mockImplementation((text: string) => void (output.stdout += `${text}\n`));
+      const error = vi.spyOn(console, "error").mockImplementation((text: string) => void (output.stderr += `${text}\n`));
+      try {
+        for (const [name, value] of Object.entries({ ...env, TZ: "UTC" })) vi.stubEnv(name, value);
+        process.chdir(checkout);
+        return { exitCode: await main(args, parts), ...output };
+      } finally {
+        process.chdir(before);
+        vi.unstubAllEnvs();
+        log.mockRestore();
+        error.mockRestore();
+      }
     },
     start(args: string[] = ["run", "3"]) {
       return spawn(process.execPath, [cli, ...args], { cwd: checkout, env, stdio: "ignore" });
