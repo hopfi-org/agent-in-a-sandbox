@@ -49,7 +49,7 @@ export type ReviewResults = Partial<Record<ReviewName, Finding[] | "missing">>;
 export type ReviewsResult =
   | ({ kind: "reviewed" } & Reviews)
   /** Nothing more can be reviewed in this run. */
-  | { kind: "stopped"; reason: string; keptSandboxes: string[] };
+  | { kind: "stopped"; reason: string; /** Waiting doesn't help. */ lasting?: true; keptSandboxes: string[] };
 
 /** How long one try of a review may take. */
 const seconds = 15 * 60;
@@ -142,7 +142,7 @@ export async function runReviews(input: ReviewInput): Promise<ReviewsResult> {
         if (interrupted()) return stopped(interruptedText);
         log.record("review.failed", { review, try: number, reason: result.reason });
         if ("pause" in result) {
-          if (result.pause.kind === "end") return stopped(result.pause.reason);
+          if (result.pause.kind === "end") return { kind: "stopped", reason: result.pause.reason, lasting: true, keptSandboxes };
           await waitForReset(result.pause, parts.clock, { log, interrupted: sbx.interrupted });
           continue;
         }

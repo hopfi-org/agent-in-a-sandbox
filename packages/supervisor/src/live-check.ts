@@ -124,7 +124,7 @@ async function checkAll({ repo, checkout, home, interruption }: CheckInput): Pro
     main = await mainOnGitHub();
     await report.check(setUp, async () => {
       const problem = await findSetupProblem(sbx);
-      if (problem !== null) throw new Error(problem);
+      if (problem !== null) throw new Error(problem.message);
       return "";
     });
     if (report.allPassed()) {

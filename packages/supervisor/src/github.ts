@@ -1,4 +1,5 @@
 import type { EventLog } from "./event-log.ts";
+import { LastingProblem } from "./outcome.ts";
 import { execute, type Finished } from "./process.ts";
 import type {
   ListedTicket,
@@ -180,12 +181,18 @@ const toComment = (written: Written): TrackedComment => ({
 
 const isPublished = ({ state }: Submitted) => state !== "PENDING";
 
+/** What to throw when `gh` failed. If nobody is signed in, it exits with 4 or says how to sign in. */
+function failure(what: string, { exitCode, stderr }: Finished): Error {
+  const signedOut = exitCode === 4 || stderr.includes("gh auth login");
+  return new (signedOut ? LastingProblem : Error)(`${what}: ${stderr.trim()}`);
+}
+
 /** GitHub, driven through the `gh` command-line tool, for the repo at `url`. */
 export async function githubTracker(url: string, log: EventLog): Promise<Tracker> {
   async function call(args: string[]): Promise<Finished> {
     const run = await execute("gh", args);
     log.record("gh", { command: args.filter((a) => !a.startsWith("query=")), exitCode: run.exitCode });
-    if (run.exitCode === null) throw new Error("gh is not installed.");
+    if (run.exitCode === null) throw new LastingProblem("gh is not installed.");
     return run;
   }
 
@@ -197,7 +204,7 @@ export async function githubTracker(url: string, log: EventLog): Promise<Tracker
     } catch {
       // It is done: a log that can't be written mustn't hide that or stop what belongs to it.
     }
-    if (run.exitCode !== 0) throw new Error(`GitHub could not be changed: ${run.stderr.trim()}`);
+    if (run.exitCode !== 0) throw failure("GitHub could not be changed", run);
     return run.stdout.trim();
   }
 
@@ -206,7 +213,7 @@ export async function githubTracker(url: string, log: EventLog): Promise<Tracker
     const run = await call(args);
     if (run.exitCode === 0) return JSON.parse(run.stdout);
     if (missing !== undefined && run.stderr.includes(missing)) return null;
-    throw new Error(`GitHub could not be read: ${run.stderr.trim()}`);
+    throw failure("GitHub could not be read", run);
   }
 
   const repo = (await gh(["repo", "view", url, "--json", "nameWithOwner,url"])) as {

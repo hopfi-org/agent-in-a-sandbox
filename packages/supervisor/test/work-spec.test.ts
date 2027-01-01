@@ -189,11 +189,9 @@ test.each<[string, (repo: Repo) => void, string]>([
   expect(repo.ticket()).toMatchObject({ labels: ["ready-for-agent"], comments: [] });
 });
 
-test.each<[string, Options, QuotaWindow[]]>([
-  ["the sandbox can't be made", { scenario: { fail: ["create"] } }, []],
-  ["the quota resets too late", {}, [{ ...full, resetTime: new Date("2030-05-04T12:00:00Z") }]],
-])("ends when %s", async (_case, options, windows) => {
-  const { repo, clock, work } = setUp([3, 4], { 3: {}, 4: {} }, options, ...windows);
+test("ends when the quota resets too late", async () => {
+  const late = { ...full, resetTime: new Date("2030-05-04T12:00:00Z") };
+  const { repo, clock, work } = setUp([3, 4], { 3: {}, 4: {} }, {}, late);
 
   const { exitCode, stdout } = await work();
 

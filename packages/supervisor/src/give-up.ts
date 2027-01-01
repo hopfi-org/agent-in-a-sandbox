@@ -2,17 +2,26 @@ import type { Failure } from "./failures.ts";
 import { handOver, type HandOverInput } from "./hand-over.ts";
 import { code, codeBlock, withoutMentions } from "./markdown.ts";
 import type { Outcome } from "./outcome.ts";
-import { readyLabel } from "./ticket.ts";
+import { readyLabel, Refusal } from "./ticket.ts";
+
+/** What to tell the user about the ticket, and whether the summary is still to be posted. */
+type HandedOver = Pick<Outcome, "unsettled"> & { posted: string };
 
 /** Explains on the ticket why its attempts failed and hands it to a human. */
 export async function giveUp(input: HandOverInput & { failures: Failure[]; report: string }): Promise<Outcome> {
   const { failures, report } = input;
   const reason = failures.at(-1)?.reason ?? "";
-  const posted = await handOver(input, summaryOf(failures)).catch(
-    (error: unknown) => `The summary could not be posted on the ticket: ${(error as Error).message}`,
+  const { posted, ...state } = await handOver(input, summaryOf(failures)).then(
+    (posted): HandedOver => ({ posted }),
+    (error: unknown): HandedOver => {
+      const posted = `The summary could not be posted on the ticket: ${(error as Error).message}`;
+      // A refusal stays one, however often it is tried.
+      return error instanceof Refusal ? { posted } : { posted, unsettled: true };
+    },
   );
   const allowance = `No attempts are left until ${readyLabel} is applied again.`;
-  return { kind: "failure", message: [reason, report, allowance, posted].filter((line) => line !== "").join("\n") };
+  const message = [reason, report, allowance, posted].filter((line) => line !== "").join("\n");
+  return { kind: "failure", message, ...state };
 }
 
 /** The same failures always give the same text, which is how a posted summary is recognised. */

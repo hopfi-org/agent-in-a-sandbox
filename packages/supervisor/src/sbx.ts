@@ -8,6 +8,8 @@ export class Sbx {
   readonly interrupted: AbortSignal;
   /** The sandboxes that may exist: from just before they are made until they are deleted. */
   readonly sandboxes = new Set<string>();
+  /** Those of them that are kept because their work couldn't be fetched. */
+  readonly keptWithWork = new Set<string>();
 
   constructor(log: EventLog, interrupted: AbortSignal) {
     this.log = log;

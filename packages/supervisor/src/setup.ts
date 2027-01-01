@@ -11,15 +11,21 @@ interface Rule {
   resources: string[];
 }
 
+export interface SetupProblem {
+  message: string;
+  /** Something is missing or set up wrongly. Otherwise, `sbx` just couldn't be asked. */
+  lasting: boolean;
+}
+
 /** What is missing on this machine, with the fix, or null if a run can start. */
-export async function findSetupProblem(sbx: Sbx): Promise<string | null> {
-  let problem: string | null;
+export async function findSetupProblem(sbx: Sbx): Promise<SetupProblem | null> {
+  const see = `See ${guide}.`;
   try {
-    problem = await check(sbx);
+    const problem = await check(sbx);
+    return problem === null ? null : { message: `${problem} ${see}`, lasting: true };
   } catch (error) {
-    problem = `sbx could not be checked: ${(error as Error).message}.`;
+    return { message: `sbx could not be checked: ${(error as Error).message}. ${see}`, lasting: false };
   }
-  return problem === null ? null : `${problem} See ${guide}.`;
 }
 
 async function check(sbx: Sbx): Promise<string | null> {
