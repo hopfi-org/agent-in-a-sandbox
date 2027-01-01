@@ -1,8 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { join } from "node:path";
+import { ticketText } from "./agent.ts";
 import { runAttempt } from "./attempt.ts";
-import { configFileName, parseConfig, type Overrides } from "./config.ts";
+import { configFileName, parseConfig, type Config, type Overrides } from "./config.ts";
 import { EventLog } from "./event-log.ts";
 import { Failures } from "./failures.ts";
 import { reviewAndFix } from "./fix-round.ts";
@@ -14,6 +15,7 @@ import { interruptedText, listenForInterruption } from "./interruption.ts";
 import { acquireLock } from "./lock.ts";
 import { exitCodes, type Outcome } from "./outcome.ts";
 import { findOrigin, updateOwnClone } from "./own-clone.ts";
+import { currentTip, PassedWorkFile, type PassedWork } from "./passed-work.ts";
 import { killAll } from "./process.ts";
 import { openPullRequest } from "./pull-request.ts";
 import { postQuestion } from "./question.ts";
@@ -21,7 +23,8 @@ import { pauseBeforeAttempt, waitForReset } from "./quota.ts";
 import type { Parts } from "./runner.ts";
 import { Sbx } from "./sbx.ts";
 import { findSetupProblem } from "./setup.ts";
-import { acceptTicket } from "./ticket.ts";
+import { acceptTicket, type Spec, type Ticket } from "./ticket.ts";
+import type { Tracker } from "./tracker.ts";
 
 /** Takes one ticket through a run, reports its outcome and returns the exit code. */
 export async function run(ticket: number, checkout: string, overrides: Overrides, parts: Parts): Promise<number> {
@@ -89,22 +92,46 @@ async function perform({ number, checkout, overrides, home, log, sbx, parts, fin
 
     const origin = await findOrigin(checkout);
     const tracker = await githubTracker(origin, log);
+    // The repo's name on GitHub, because its URL can be written in several ways.
+    const fileIn = (directory: string) => join(home, directory, tracker.repo, `ticket-${String(number)}.json`);
+    const passedWork = new PassedWorkFile(fileIn("passed"));
     let report = "";
     for (;;) {
       sbx.interrupted.throwIfAborted();
       // Read anew each time: an attempt takes long enough for people to change the ticket or `main`.
       const acceptance = await acceptTicket(tracker, number, log);
-      if (!acceptance.accepted) return { kind: "stopped early", message: acceptance.reason };
+      if (!acceptance.accepted) {
+        // Otherwise it is kept, as the ticket may be accepted again.
+        if (await hasPullRequest(tracker, passedWork.read())) passedWork.delete();
+        return { kind: "stopped early", message: acceptance.reason };
+      }
       const { ticket, spec, title, approvalId } = acceptance;
       log.record("ticket.accepted", { approvalId });
 
       const { path: clone, base } = await updateOwnClone(home, origin);
       log.record("clone.updated", { clone, base });
-      const config = parseConfig(await git(clone, "show", `${base}:${configFileName}`), overrides);
-      const limit = config.failedAttemptLimit;
+      const configAt = async (commit: string) => parseConfig(await git(clone, "show", `${commit}:${configFileName}`), overrides);
+      const finish = async (work: PassedWork, config: Config) =>
+        finishPassed({ work, file: passedWork, tracker, ticket, spec, title, clone, config, sbx, log, parts, finished });
 
-      // The repo's name on GitHub, because its URL can be written in several ways.
-      const failures = new Failures(join(home, "failures", tracker.repo, `ticket-${String(number)}.json`));
+      // Before anything that holds up or counts attempts: this work needs no new one.
+      const earlier = passedWork.read();
+      if (earlier) {
+        const restored = await restoreBranch(clone, earlier);
+        sbx.interrupted.throwIfAborted();
+        if (restored && earlier.approvalId === approvalId && earlier.text === ticketText(ticket)) {
+          const { attempt } = earlier;
+          console.log(`Continuing earlier work: ${attempt.branch} has already passed.`);
+          log.record("work.continued", { branch: attempt.branch, commit: currentTip(earlier) });
+          // As if the run had never stopped, whatever has become of `main`.
+          return await finish(earlier, await configAt(attempt.base));
+        }
+        passedWork.delete();
+      }
+
+      const config = await configAt(base);
+      const limit = config.failedAttemptLimit;
+      const failures = new Failures(fileIn("failures"));
       const counted = failures.under(approvalId);
       // From here on, something is done that the user may want to prevent.
       sbx.interrupted.throwIfAborted();
@@ -120,25 +147,19 @@ async function perform({ number, checkout, overrides, home, log, sbx, parts, fin
       }
 
       const attempt = await runAttempt({ ticket, clone, config, sbx, log, lastFailure: failures.latest(), parts });
+      if (attempt.kind === "passed") {
+        const work: PassedWork = { approvalId, text: ticketText(ticket), attempt, first: {}, second: {} };
+        // First of all: from here on, the work isn't done again.
+        passedWork.save(work);
+        return await finish(work, config);
+      }
       // Too late to stop the attempt, but in time to leave GitHub alone.
-      if (sbx.interrupted.aborted && (attempt.kind === "asking" || attempt.kind === "passed")) {
-        const result = attempt.kind === "passed" ? "Verdict: pass." : `The agent has a question: ${attempt.question}`;
-        return { kind: "stopped early", message: `${interruptedText} ${result}\n${attempt.report}` };
+      if (sbx.interrupted.aborted && attempt.kind === "asking") {
+        return { kind: "stopped early", message: `${interruptedText} The agent has a question: ${attempt.question}\n${attempt.report}` };
       }
       if (attempt.kind === "asking") {
         finished.push(`The agent has a question: ${attempt.question}\nIt may be on the ticket already.\n${attempt.report}`);
         return await postQuestion({ tracker, ticket: number, approvalId, attempt });
-      }
-      if (attempt.kind === "passed") {
-        const onProgress = (report: string) => {
-          finished.splice(0, Infinity, `Verdict: pass. The reviews haven't finished.\n${report}`);
-        };
-        const reviewed = await reviewAndFix({ attempt, ticket, spec, clone, config, sbx, log, parts, onProgress });
-        if (reviewed.kind !== "reviewed") return reviewed;
-        const { attempt: passed, reviews } = reviewed;
-        finished.length = 0;
-        finished.push(`Verdict: pass. Look on GitHub: a pull request may have been opened.\n${passed.report}`);
-        return await openPullRequest({ tracker, ticket: { number, title }, clone, attempt: passed, reviews, log });
       }
       if (attempt.kind === "out of quota") {
         // Said at once: the run may be interrupted during the wait, which comes before the next attempt.
@@ -158,4 +179,65 @@ async function perform({ number, checkout, overrides, home, log, sbx, parts, fin
   } finally {
     release();
   }
+}
+
+interface PassedInput {
+  work: PassedWork;
+  /** Where the work is kept until its pull request is open. */
+  file: PassedWorkFile;
+  tracker: Tracker;
+  ticket: Ticket;
+  spec: Spec | undefined;
+  title: string;
+  clone: string;
+  config: Config;
+  sbx: Sbx;
+  log: EventLog;
+  parts: Parts;
+  finished: string[];
+}
+
+/** Does what is still to be done with passed work: reviews, a fix round, and the pull request. */
+async function finishPassed({ work, file, tracker, title, finished, ...input }: PassedInput): Promise<Outcome> {
+  const { ticket, clone, sbx, log } = input;
+  const onProgress = (report: string) => {
+    finished.splice(0, Infinity, `Verdict: pass. The reviews haven't finished.\n${report}`);
+  };
+  const save = () => {
+    file.save(work);
+  };
+  const reviewed = await reviewAndFix({ ...input, work, save, onProgress });
+  if (reviewed.kind !== "reviewed") return reviewed;
+  const { attempt, reviews } = reviewed;
+  if (sbx.interrupted.aborted) {
+    const message = `${interruptedText}\nThe work passed and was reviewed, but no pull request was opened. Nothing was pushed.`;
+    return { kind: "stopped early", message: `${message}\n${attempt.report}` };
+  }
+  finished.splice(0, Infinity, `Verdict: pass. Look on GitHub: a pull request may have been opened.\n${attempt.report}`);
+  const outcome = await openPullRequest({ tracker, ticket: { number: ticket.number, title }, clone, attempt, reviews, log });
+  if (outcome.kind === "pull request") file.delete();
+  return outcome;
+}
+
+/**
+ * Puts the branch of passed work on the commit to use, and says whether the
+ * clone still has that. A run that was killed may not have got to moving it.
+ */
+async function restoreBranch(clone: string, work: PassedWork): Promise<boolean> {
+  const tip = currentTip(work);
+  try {
+    await git(clone, "cat-file", "-e", `${tip}^{commit}`);
+  } catch {
+    return false;
+  }
+  await git(clone, "branch", "--force", work.attempt.branch, tip);
+  return true;
+}
+
+/** Whether the pull request for this work is open after all. The run that opened it may have been killed right after. */
+async function hasPullRequest(tracker: Tracker, work: PassedWork | undefined): Promise<boolean> {
+  if (!work) return false;
+  // Only a tidy-up: if GitHub can't be asked, a later run does it.
+  const open = await tracker.listOpenPullRequests().catch(() => []);
+  return open.some(({ branch }) => branch === work.attempt.branch);
 }

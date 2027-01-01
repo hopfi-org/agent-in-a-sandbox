@@ -59,8 +59,6 @@ interface FixInput extends AttemptInput {
   attempt: PassedAttempt;
   /** What must be fixed. */
   findings: Finding[];
-  /** Which start of the fix round this is, counted from 1. It starts again each time the quota runs out. */
-  start: number;
   parts: Parts;
 }
 
@@ -69,12 +67,11 @@ interface FixInput extends AttemptInput {
  * the commits that passed. The sandbox is deleted only once there is nothing in
  * it that the host doesn't have.
  */
-export async function runFix({ ticket, clone, config, sbx, log, attempt, findings, start, parts }: FixInput): Promise<FixResult> {
+export async function runFix({ ticket, clone, config, sbx, log, attempt, findings, parts }: FixInput): Promise<FixResult> {
   const interrupted = () => sbx.interrupted.aborted;
   if (interrupted()) return { kind: "stopped", reason: interruptedText, kept: "" };
 
-  // Each start needs a branch of its own, as each begins from the commits that passed.
-  const branch = `${attempt.branch}-fix${start === 1 ? "" : `-${String(start)}`}`;
+  const branch = await freeBranch(clone, `${attempt.branch}-fix`);
   const sandbox = sandboxName(`ticket-${String(ticket.number)}-fix`);
   const { runner } = parts;
   let created = false;
@@ -135,6 +132,17 @@ export async function runFix({ ticket, clone, config, sbx, log, attempt, finding
   }
   log.record("fix.finished", { branch, answers });
   return { kind: "finished", branch, answers, kept };
+}
+
+/**
+ * The first of `name`, `name-2` and so on that isn't taken. Each start of the fix round, in this run or after
+ * a restart, needs a branch of its own, as each begins from the commits that passed.
+ */
+async function freeBranch(clone: string, name: string): Promise<string> {
+  const taken = (await git(clone, "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads")).split("\n");
+  let branch = name;
+  for (let number = 2; taken.includes(branch); number++) branch = `${name}-${String(number)}`;
+  return branch;
 }
 
 /** The usable answers of a result, or null if it has no list of them. */
