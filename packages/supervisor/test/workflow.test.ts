@@ -42,24 +42,11 @@ test("installs as the gate does and runs all its checks", () => {
   expect(runLines("checks")).toEqual([install, ...checks]);
 });
 
-test("runs the gate's test command, split into parts", () => {
+test("runs the gate's test command, with all tests in one job", () => {
   expect(testCommands).toHaveLength(1);
-  const shard = " --shard=${{ matrix.shard }}/${{ strategy.job-total }}";
-  expect(runLines("test")).toEqual([install, (testCommands[0] ?? "") + shard]);
-});
-
-test("numbers the parts from 1 without gaps, so that no test file is left out", () => {
-  // A second key in the matrix would multiply the total number of jobs.
-  const matrix = /^ {6}matrix:\n((?: {8}.*\n)+)/m.exec(job("test"))?.[1] ?? "";
-  const list = /^ {8}shard: \[([\d, ]+)\]\n$/.exec(matrix)?.[1];
-  expect(list, matrix).toBeDefined();
-  const shards = (list ?? "").split(",").map(Number);
-
-  expect(shards).toEqual(shards.map((_shard, index) => index + 1));
-});
-
-test("lets every part finish when one fails", () => {
-  expect(job("test")).toMatch(/^ {6}fail-fast: false$/m);
+  expect(runLines("test")).toEqual([install, ...testCommands]);
+  expect(workflow).not.toContain("strategy:");
+  expect(workflow).not.toContain("--shard");
 });
 
 test("skips no step and ignores no failure", () => {

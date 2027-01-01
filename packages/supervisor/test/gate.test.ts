@@ -1,38 +1,42 @@
-import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { afterAll, beforeAll, expect, test } from "vitest";
 
 const repo = join(import.meta.dirname, "../../..");
+let root: string;
 let copy: string;
 
-// The only test files the copy gets. Its gate needs some tests, to show that it passes
-// when they pass, and it runs once for every case here, so only quick ones are named.
-// The others stay out because they are slow: most do whole runs of Autopilot. This
-// test stays out too, or the gate would run itself for ever. A new test file stays out
-// unless it is named here. The repo's own gate still runs every test file.
-const quickTests = new Set(
-  ["cli", "config", "install", "live-check"].map((name) => `packages/supervisor/test/${name}.test.ts`),
-);
+// All that the copy gets. Its gate runs once for every case here, so it has only what that needs: how the checks are
+// set up, a source file, a quick test that passes and the one that finds timers. The repo's own gate runs every test.
+const files = [
+  ...["package.json", "package-lock.json", "packages/supervisor/package.json"],
+  ...["tsconfig.json", "eslint.config.js", "vitest.config.ts", "scripts/gate.sh"],
+  ...["src/clock.ts", "test/clock.test.ts", "test/limits.ts", "test/timers.test.ts"].map((file) => `packages/supervisor/${file}`),
+];
 
-/** Stands in for a fresh clone: every file Git would keep, and nothing installed. */
+/** Stands in for `npm`: it keeps its arguments and links what is installed here. The repo's own gate installs for real. */
+const npm = `#!/bin/sh
+echo "$*" > "$STANDIN_NPM/npm-call"
+ln -sfn "$STANDIN_NPM/installed" node_modules
+`;
+
+/** Stands in for a fresh clone, with nothing installed. */
 beforeAll(() => {
-  copy = mkdtempSync(join(tmpdir(), "autopilot-gate-"));
-  const files = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
-    cwd: repo,
-    encoding: "utf8",
-  });
-  for (const file of files.split("\0")) {
-    const leftOut = /\.test\.(ts|mts|cts|tsx)$/.test(file) && !quickTests.has(file);
-    if (file === "" || leftOut || !existsSync(join(repo, file))) continue;
+  root = mkdtempSync(join(tmpdir(), "autopilot-gate-"));
+  copy = join(root, "copy");
+  for (const file of files) {
     mkdirSync(dirname(join(copy, file)), { recursive: true });
     cpSync(join(repo, file), join(copy, file));
   }
+  mkdirSync(join(root, "bin"));
+  writeFileSync(join(root, "bin/npm"), npm, { mode: 0o755 });
+  symlinkSync(join(repo, "node_modules"), join(root, "installed"));
 });
 
 afterAll(() => {
-  rmSync(copy, { recursive: true, force: true });
+  rmSync(root, { recursive: true, force: true });
 });
 
 function gate() {
@@ -40,7 +44,7 @@ function gate() {
   const run = spawnSync(join(copy, "scripts/gate.sh"), {
     cwd: tmpdir(),
     encoding: "utf8",
-    env: { ...process.env, CI: "" },
+    env: { ...process.env, CI: "", PATH: `${join(root, "bin")}${delimiter}${process.env["PATH"] ?? ""}`, STANDIN_NPM: root },
   });
   return { exitCode: run.status, output: `${run.stdout}${run.stderr}` };
 }
@@ -49,6 +53,7 @@ test("passes on a fresh clone", () => {
   const run = gate();
 
   expect(run.exitCode, run.output).toBe(0);
+  expect(readFileSync(join(root, "npm-call"), "utf8")).toBe("ci --ignore-scripts --no-audit --no-fund\n");
 });
 
 test.each([
@@ -79,6 +84,12 @@ test.each([
     "test/broken.test.mts",
     `import { expect, test } from "vitest";\n\ntest("is broken", () => {\n  expect(1).toBe(2);\n});\n`,
     "is broken",
+  ],
+  [
+    "a fixed pause in a test",
+    "test/pause.test.ts",
+    `import { setTimeout } from "node:timers/promises";\nimport { expect, test } from "vitest";\n\ntest("is fine", async () => {\n  await setTimeout(1);\n  expect(1).toBe(1);\n});\n`,
+    "supervisor/test/pause.test.ts:5",
   ],
 ])("fails when there is %s", (_case, file, source, reported) => {
   const path = join(copy, "packages/supervisor", file);
