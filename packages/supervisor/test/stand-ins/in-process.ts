@@ -8,6 +8,7 @@ import { claude } from "./claude.ts";
 import { gh } from "./gh.ts";
 import { sbx, type Inside } from "./sbx.ts";
 
+const notInstalled = (program: string): Finished => ({ exitCode: null, stdout: "", stderr: `spawn ${program} ENOENT` });
 const never = <T>() => new Promise<T>(() => undefined);
 
 export interface StandInPrograms extends Programs {
@@ -21,12 +22,26 @@ const osascript = (hangs: boolean): StandIn => ({ args, env }) => {
   return hangs ? never() : Promise.resolve(0);
 };
 
+/** One start of `caffeinate`. */
+export interface Caffeinate {
+  args: string[];
+  /** What ended it, or undefined while it keeps the Mac awake. */
+  endedBy?: "a kill" | "the end of Autopilot";
+}
+
+/** `caffeinate` isn't installed, fails at once, or runs and is kept in this list. */
+type InstalledCaffeinate = false | "fails" | Caffeinate[];
+
 /**
  * The programs of one command that runs in the test's own process. Git is real,
- * `sbx`, `gh` and `osascript` answer without a process,
+ * `sbx`, `gh`, `osascript` and `caffeinate` answer without a process,
  * and there are no others.
  */
-export function standInPrograms(command: InProcess, env: Record<string, string>, installed: { sbx: boolean; gh: boolean; osascript: boolean | "hangs" }): StandInPrograms {
+export function standInPrograms(
+  command: InProcess,
+  env: Record<string, string>,
+  installed: { sbx: boolean; gh: boolean; osascript: boolean | "hangs"; caffeinate: InstalledCaffeinate },
+): StandInPrograms {
   const real = systemPrograms();
   /** Ends each call that is going on. */
   const calls = new Set<() => void>();
@@ -35,11 +50,42 @@ export function standInPrograms(command: InProcess, env: Record<string, string>,
   /** The markers of what was stopped. Like the real thing, it doesn't start any more if that came first. */
   const stoppedMarkers = new Set<string>();
 
-  function killAll(): void {
+  /** Ends each `caffeinate` that is running. */
+  const caffeinates = new Map<Caffeinate, () => void>();
+
+  function endCalls(): void {
     real.killAll();
     for (const kill of calls) kill();
   }
-  command.onEnd.push(killAll);
+  function killAll(): void {
+    endCalls();
+    for (const kill of caffeinates.values()) kill();
+  }
+  command.onEnd.push(endCalls, () => {
+    // Nobody kills it, so it only goes away if it was told to watch this process.
+    for (const caffeinate of caffeinates.keys()) {
+      const watched = caffeinate.args.indexOf("-w");
+      if (watched >= 0 && caffeinate.args[watched + 1] === String(process.pid)) caffeinate.endedBy = "the end of Autopilot";
+    }
+  });
+
+  /** Plays `caffeinate`, which runs until it is killed or Autopilot ends. */
+  function caffeinate(args: string[], stop?: AbortSignal): Promise<Finished> {
+    if (installed.caffeinate === false) return Promise.resolve(notInstalled("caffeinate"));
+    if (installed.caffeinate === "fails") return Promise.resolve({ exitCode: 1, stdout: "", stderr: "stand-in: caffeinate failed" });
+    const started: Caffeinate = { args };
+    installed.caffeinate.push(started);
+    return new Promise((resolve) => {
+      const kill = () => {
+        caffeinates.delete(started);
+        started.endedBy ??= "a kill";
+        resolve({ exitCode: null, stdout: "", stderr: "" });
+      };
+      caffeinates.set(started, kill);
+      stop?.addEventListener("abort", kill, { once: true });
+      if (stop?.aborted) kill();
+    });
+  }
 
   /** A call of a stand-in. Once it is over, nothing it waits for comes back. */
   function callOf(given: Pick<Call, "args" | "cwd" | "env" | "input" | "write" | "writeError">, over: AbortSignal, hang: Call["hang"]): Call {
@@ -184,8 +230,9 @@ unlessOver(untilExists(path, over)),
     return command.unlessOver(
       (async () => {
         if (program === "git") return real.execute(program, args, { ...options, env: { ...options.env, ...env } });
+        if (program === "caffeinate") return caffeinate(args, options.stop);
         const perform = standIns[program];
-        if (!perform) return { exitCode: null, stdout: "", stderr: `spawn ${program} ENOENT` };
+        if (!perform) return notInstalled(program);
         return answer(program, perform, args, options);
       })(),
     );

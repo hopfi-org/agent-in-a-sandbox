@@ -58,7 +58,7 @@ export class Trouble {
     this.waited += minutes;
     this.next = Math.min(minutes * 2, longestPause);
 
-    const { log, sbx, parts } = this.session;
+    const { log, sbx, parts, awake } = this.session;
     const where = ticket === undefined ? "" : ` (ticket #${String(ticket)})`;
     const reason = oneLine(message).replace(/[^.!?]$/, "$&.");
     say(`Trouble${where}: ${reason} Trying again in ${String(minutes)} ${minutes === 1 ? "minute" : "minutes"}.`);
@@ -68,6 +68,8 @@ export class Trouble {
     } catch {
       // A full disk is trouble too, and it was printed.
     }
+    // It may come right after a wait for the user.
+    awake.keep();
     await parts.clock.waitUntil(until, sbx.interrupted);
     sbx.interrupted.throwIfAborted();
     return undefined;

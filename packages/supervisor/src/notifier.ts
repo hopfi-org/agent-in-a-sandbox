@@ -1,5 +1,5 @@
 import type { Clock } from "./clock.ts";
-import type { Programs } from "./process.ts";
+import { expectSuccess, type Programs } from "./process.ts";
 
 /** Tells a user who isn't looking at the terminal that the command waits for them. */
 export interface Notifier {
@@ -21,9 +21,6 @@ export const macNotifier = (programs: Programs, clock: Clock): Notifier => ({
     await clock.waitUntil(new Date(clock.now().getTime() + patience), shown.signal);
     // Once it has ended, this does nothing.
     stop.abort();
-    const { exitCode, stderr } = await showing;
-    if (exitCode === 0) return;
-    const how = exitCode === null ? "couldn't be started or was stopped" : `ended with exit code ${String(exitCode)}`;
-    throw new Error(`osascript ${how}. ${stderr.trim()}`.trim());
+    expectSuccess("osascript", await showing);
   },
 });

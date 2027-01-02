@@ -105,6 +105,12 @@ osascript -e 'display notification "Test" with title "Autopilot"'
 
 If nothing appears, allow it in System Settings under **Notifications**, where macOS may list it as **Script Editor**. Autopilot also works without notifications.
 
+## 6. Leave the lid open
+
+Nothing to set up here. Autopilot keeps the Mac awake while it works and while it waits for the quota or for trouble to pass. The display may turn off. While it waits for you, the Mac may go to sleep, and Autopilot continues by itself after it wakes up.
+
+**A closed lid still puts the Mac to sleep.** Leave it open when you want Autopilot to work.
+
 ## Next
 
 Once Autopilot is [installed](releases.md), you can check the whole setup with a real ticket in a throwaway repo: run the [live check](live-check.md). To have Autopilot work through a whole spec, see [Working through a spec](work.md).

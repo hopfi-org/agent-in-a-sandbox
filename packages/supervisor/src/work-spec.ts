@@ -161,6 +161,7 @@ async function workOnNext({ spec, origin, session, trouble, progress }: NextInpu
     progress.saidWhy = true;
     if (!progress.notified) await notify(session, summary);
     progress.notified = true;
+    session.awake.allowSleep();
     await waitForNextLook(session, waiting);
     return undefined;
   }

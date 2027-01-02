@@ -2,7 +2,7 @@
 
 Autopilot takes tickets that a human has approved and turns them into pull requests without supervision. This page lists the steps to get there, in order. Terms are defined in [GLOSSARY.md](../GLOSSARY.md); the reasons behind the main decisions are in [adr/](adr/).
 
-**Status (2027-01-01):** Stage 0 is done. Stage 1 is [under way](https://github.com/hopfi-org/agent-in-a-sandbox/issues/30): v0.3.0 reviews its own work, and working through a whole spec is built but not released. Next are fast tests, keeping the Mac awake and merging without a human, then v0.4.0 and a night that proves it.
+**Status (2027-01-01):** Stage 0 is done. Stage 1 is [under way](https://github.com/hopfi-org/agent-in-a-sandbox/issues/30): v0.3.0 reviews its own work, and working through a whole spec is built but not released. Next are fast tests and merging without a human, then v0.4.0 and a night that proves it.
 
 ## How it works
 
@@ -104,6 +104,7 @@ Each stage starts with its own design session, spec and tickets. The open questi
 - Leave rejected pull requests until a human makes the ticket ready again.
 - Run the whole test suite in at most a minute, without waiting for fixed times.
 - Say what a human has to do whenever work can only go on with their help: a summary in the terminal and in a file, and one notification for each wait.
+- Keep the Mac awake while there is something to do. It may sleep while Autopilot waits for the user.
 
 The details are in the [spec](https://github.com/hopfi-org/agent-in-a-sandbox/issues/30). Reviews are built and released first, so that Autopilot already reviews the rest of its work on this stage.
 

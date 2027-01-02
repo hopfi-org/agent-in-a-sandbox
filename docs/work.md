@@ -22,6 +22,8 @@ If tickets are open but none can be worked on, Autopilot prints a [summary](#wha
 
 It also waits for the quota, as `autopilot run` does. Only one of the two commands can run at a time, also during a wait.
 
+While Autopilot waits for you, the Mac may go to sleep. After it wakes up, Autopilot continues by itself. At all other times, Autopilot [keeps the Mac awake](setup.md#6-leave-the-lid-open).
+
 ## What you have to do
 
 Autopilot prints a summary each time it starts waiting for you, and when it ends for whatever reason. It lists, with links and only where there is something to list:

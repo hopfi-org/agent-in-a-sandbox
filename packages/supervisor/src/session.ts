@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { join } from "node:path";
+import { Awake } from "./awake.ts";
 import { EventLog } from "./event-log.ts";
 import { autopilotHome } from "./home.ts";
 import { listenForInterruption } from "./interruption.ts";
@@ -17,6 +18,8 @@ export interface Session {
   log: EventLog;
   sbx: Sbx;
   parts: Parts;
+  /** Whether the Mac is kept awake. It may go to sleep until someone asks for that, and after the command. */
+  awake: Awake;
   /** Filled in with what is finished but not yet on GitHub, in case nobody waits for that. */
   finished: string[];
 }
@@ -38,6 +41,7 @@ interface SessionInput {
 export async function inSession({ about, started, parts, closing }: SessionInput, perform: (session: Session) => Promise<Outcome>): Promise<number> {
   const home = autopilotHome();
   let log: EventLog | undefined;
+  let awake: Awake | undefined;
   let outcome: Outcome;
   const interruption = listenForInterruption();
   const finished: string[] = [];
@@ -46,13 +50,20 @@ export async function inSession({ about, started, parts, closing }: SessionInput
     log = new EventLog(join(home, "logs", `${time}-${about}-${randomBytes(2).toString("hex")}.jsonl`));
     log.record("run.started", started);
     const sbx = new Sbx(parts.programs, log, interruption.signal);
+    const keptAwake = (awake = new Awake(parts.programs, log));
     outcome = await Promise.race([
-      locked(home, () => perform({ home, log: log as EventLog, sbx, parts, finished })),
-      once(interruption.insisted, "abort").then(() => abandon(sbx, finished)),
+      locked(home, () => perform({ home, log: log as EventLog, sbx, parts, awake: keptAwake, finished })),
+      once(interruption.insisted, "abort").then(() => {
+        // First, or it would seem to have failed.
+        keptAwake.allowSleep();
+        return abandon(sbx, finished);
+      }),
     ]);
   } catch (error) {
     outcome = { kind: "stopped early", message: (error as Error).message };
   }
+  // Otherwise this process would wait for a program that waits for this process.
+  awake?.allowSleep();
 
   say(`${reportOf(outcome)}${log ? `\nEvent log: ${log.path}` : ""}`);
   // Recorded after it is reported, so that a failing disk can't swallow the outcome.

@@ -62,7 +62,7 @@ interface WorkInput {
 /** Works on a ticket until there is an outcome, with as many attempts as that takes. */
 export async function workOn(input: WorkInput): Promise<Outcome> {
   const { session, number, overrides, origin, tracker, keptNotes, specUrl, onAccepted, onAttemptFinished } = input;
-  const { home, log, sbx, parts, finished } = session;
+  const { home, log, sbx, parts, awake, finished } = session;
   const passedWork = new PassedWorkFile(fileFor(home, "passed", tracker, number));
   let report = "";
   for (;;) {
@@ -76,6 +76,8 @@ export async function workOn(input: WorkInput): Promise<Outcome> {
     const { ticket, spec, title, approvalId } = acceptance;
     log.record("ticket.accepted", { approvalId });
     onAccepted?.(approvalId);
+    // Until the command waits for the user or ends, so that the Mac can't fall asleep between two steps or tickets.
+    awake.keep();
 
     const { path: clone, base } = await updateOwnClone(parts.programs, home, origin);
     log.record("clone.updated", { clone, base });
