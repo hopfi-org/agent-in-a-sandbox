@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import { expect, onTestFinished, test, vi } from "vitest";
-import { systemClock, type Clock } from "../src/clock.ts";
+import type { Clock } from "../src/clock.ts";
 import { listenForInterruption } from "../src/interruption.ts";
 import { createSandbox, execWithin } from "../src/sandbox.ts";
 import { reachVerdict } from "../src/verdict.ts";
@@ -97,6 +97,14 @@ function judgeFailing(host: string, clock: Clock) {
   });
 }
 
+/** A clock whose time is never up: a wait on it ends only once it is aborted, as when all have answered. */
+const patient: Clock = {
+  now: () => new Date("2030-05-01T12:00:00Z"),
+  waitUntil: async (_time, aborted) => {
+    if (!aborted.aborted) await once(aborted, "abort");
+  },
+};
+
 /** A host that accepts connections. */
 async function aHost() {
   const server = createServer((socket) => socket.destroy());
@@ -106,11 +114,11 @@ async function aHost() {
 }
 
 test("reaches no verdict on a failed gate while nothing listens where a host should be", async () => {
-  await expect(judgeFailing("127.0.0.1:1", systemClock)).rejects.toThrow("127.0.0.1:1 can't be reached");
+  await expect(judgeFailing("127.0.0.1:1", patient)).rejects.toThrow("127.0.0.1:1 can't be reached");
 });
 
 test("fails work that doesn't get through the gate while the network is up", async () => {
-  expect(await judgeFailing(await aHost(), systemClock)).toMatchObject({ passed: false });
+  expect(await judgeFailing(await aHost(), patient)).toMatchObject({ passed: false });
 });
 
 test("reaches no verdict when a host doesn't answer in time", async () => {
