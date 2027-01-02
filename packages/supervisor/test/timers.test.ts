@@ -4,12 +4,16 @@ import ts from "typescript";
 import { expect, test } from "vitest";
 
 // Waiting for a fixed time makes tests slow, and they fail once the computer is slower than that. So tests and
-// stand-ins wait for what they need, and only the upper limits in one file are timers.
+// stand-ins wait for what they need, and only the upper limits in one file are timers. Where time matters, they use the
+// fake clock: only the files named here use the real one.
 
 const packages = join(import.meta.dirname, "../..");
 /** The one place that may use a timer. */
 const limits = "supervisor/test/limits.ts";
+/** The only files that may use the real clock: its own test, and the target repo, whose commands run as they really do. */
+const realClockUsers = ["supervisor/test/clock.test.ts", "supervisor/test/target-repo.ts"];
 
+const realClock = /^systemClock$/;
 const code = /^\.[mc]?[jt]sx?$/;
 const timerFunction = /^set(Timeout|Interval)$/;
 const timerModule = /^(node:)?timers(\/promises)?$/;
@@ -44,22 +48,26 @@ function waits(node: ts.Node, source: ts.SourceFile): boolean {
   return false;
 }
 
-/** The lines of a file, from 1, on which something waits for a time. What isn't a program in TypeScript or JavaScript is a shell script. */
+/** Whether this names the real clock. Any use counts, because a clock that is renamed or handed over can wait as well. */
+const namesRealClock = (node: ts.Node) => (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && realClock.test(node.text);
+
+/** The lines of a file, from 1, on which something waits for a time or uses the real clock without being allowed to. What isn't a program in TypeScript or JavaScript is a shell script. */
 function linesThatWait(file: string, text: string): number[] {
   if (!code.test(extname(file))) {
     return text.split("\n").flatMap((line, i) => (!/^\s*#/.test(line) && sleeping.test(line) ? [i + 1] : []));
   }
   const source = ts.createSourceFile(basename(file), text, ts.ScriptTarget.Latest, true);
+  const mayUseRealClock = realClockUsers.includes(file);
   const found = new Set<number>();
   const visit = (node: ts.Node) => {
-    if (waits(node, source)) found.add(source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1);
+    if (waits(node, source) || (!mayUseRealClock && namesRealClock(node))) found.add(source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1);
     ts.forEachChild(node, visit);
   };
   visit(source);
   return [...found].sort((a, b) => a - b);
 }
 
-test("no test and no stand-in uses a timer, except for the upper limits", () => {
+test("no test and no stand-in uses a timer or the real clock, except where that is needed", () => {
   const tested = readdirSync(packages).filter((name) => existsSync(join(packages, name, "test")));
   const files = tested.flatMap((name) =>
     readdirSync(join(packages, name, "test"), { recursive: true, withFileTypes: true })
@@ -94,6 +102,10 @@ test.each([
   ["a shell command", `await sh("echo one; ${nap}");`],
   ["a shell command with a value", "await sh(`" + nap.replace("1", "${seconds}") + "`);"],
   ["a program", `spawnSync("${nap.slice(0, 5)}", ["1"]);`],
+  ["the real clock", "await systemClock.waitUntil(time, signal);"],
+  ["the real clock under another name", `import { systemClock as clock } from "../src/clock.ts";`],
+  ["the real clock by its name as text", `await clocks["systemClock"].waitUntil(time, signal);`],
+  ["the real clock handed over", "const parts = { clock: systemClock };"],
 ])("finds %s", (_case, source) => {
   expect(linesThatWait("a.test.ts", `// A comment.\n${source}\n`)).toEqual([2]);
 });
@@ -105,9 +117,14 @@ test("finds a pause in a shell script", () => {
 test.each([
   ["a comment", "// setTimeout(resolve, 50);"],
   ["the clock", "await clock.waitUntil(time, signal);"],
+  ["the fake clock", `const clock = fakeClock("2030-05-01T12:00:00Z"); await clock.waitUntil(time, signal);`],
   ["a type", "let timer: NodeJS.Timeout | undefined;"],
   ["a text about limits", `args.indexOf("timeout");`],
   ["a test without a limit of its own", `test("is quick", () => { run(); });`],
 ])("allows %s", (_case, source) => {
   expect(linesThatWait("a.test.ts", source)).toEqual([]);
+});
+
+test.each(realClockUsers)("allows the real clock in %s, but no timer", (file) => {
+  expect(linesThatWait(file, "await systemClock.waitUntil(time, signal);\nsetTimeout(resolve, 50);\n")).toEqual([2]);
 });
