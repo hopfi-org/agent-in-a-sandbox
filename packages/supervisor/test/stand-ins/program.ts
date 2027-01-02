@@ -43,6 +43,8 @@ const call: Call = {
 };
 
 const standIns = {
+  // It doesn't watch Autopilot, which has to end it.
+  caffeinate: waitForTheEnd,
   claude,
   gh,
   // What runs in a sandbox gets this program's input and output.

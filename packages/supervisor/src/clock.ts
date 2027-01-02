@@ -7,19 +7,28 @@ export interface Clock {
   waitUntil(time: Date, interrupted: AbortSignal): Promise<void>;
 }
 
-/** The longest sleep at a stretch, in milliseconds. */
-const longestSleep = 60_000;
+/**
+ * The longest pause at a stretch, in milliseconds. A wait whose end passes while
+ * the computer sleeps goes on for at most this long after it wakes up.
+ */
+const longestPause = 1000;
 
-/** The computer's own clock. */
-export const systemClock: Clock = {
-  now: () => new Date(),
+/** A clock that goes by this time of day. The pause may end early only once the signal is aborted, and doesn't throw. */
+export const clockOf = (now: () => Date, pause: (milliseconds: number, interrupted: AbortSignal) => Promise<void>): Clock => ({
+  now,
   async waitUntil(time, interrupted) {
-    // In short stretches: a timer doesn't go on while the computer sleeps, and can't be set for more than 24 days.
+    // In short stretches: a timer doesn't go on while the computer sleeps, and nothing tells us when it wakes up.
     while (!interrupted.aborted) {
-      const left = time.getTime() - Date.now();
+      const left = time.getTime() - now().getTime();
       if (left <= 0) return;
-      // It only fails when it is aborted, which ends the loop.
-      await setTimeout(Math.min(left, longestSleep), undefined, { signal: interrupted }).catch(() => undefined);
+      await pause(Math.min(left, longestPause), interrupted);
     }
   },
-};
+});
+
+/** The computer's own clock. */
+export const systemClock = clockOf(
+  () => new Date(),
+  // It only fails when it is aborted.
+  (milliseconds, signal) => setTimeout(milliseconds, undefined, { signal }).catch(() => undefined),
+);

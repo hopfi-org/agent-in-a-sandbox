@@ -11,7 +11,7 @@ import { macNotifier, type Notifier } from "../src/notifier.ts";
 import type { Parts } from "../src/runner.ts";
 import type { AgentCall } from "./stand-ins/claude.ts";
 import type { GitHub, Issue, PullRequest } from "./stand-ins/gh.ts";
-import { standInPrograms, type StandInPrograms } from "./stand-ins/in-process.ts";
+import { standInPrograms, type Caffeinate, type StandInPrograms } from "./stand-ins/in-process.ts";
 import type { Scenario } from "./stand-ins/sbx.ts";
 import { emptyDirectory } from "./autopilot.ts";
 import { fakeNotifier, type TestParts } from "./fakes.ts";
@@ -111,10 +111,11 @@ export function targetRepo(
     github?: GitHub;
     sbxInstalled?: boolean;
     ghInstalled?: boolean;
+    caffeinate?: "works" | "missing" | "fails";
   } = {},
 ) {
   const root = emptyDirectory();
-  const { config, files, links, keepGate, sbxInstalled = true, ghInstalled = true } = options;
+  const { config, files, links, keepGate, sbxInstalled = true, ghInstalled = true, caffeinate = "works" } = options;
   const { remote, checkout } = provideRepo(root, {
     ...(config && { config }),
     ...(files && { files }),
@@ -183,6 +184,9 @@ export function targetRepo(
     return join(clones, String(name));
   };
 
+  const caffeinates: Caffeinate[] = [];
+  const installedCaffeinate = { works: caffeinates, missing: false, fails: "fails" } as const;
+
   let osascript: boolean | "hangs" = false;
   /** Those of the command that was started last. */
   let latestPrograms: StandInPrograms | undefined;
@@ -206,7 +210,7 @@ export function targetRepo(
   }
 
   const programsFor = (command: InProcess) =>
-    standInPrograms(command, command.env, { sbx: sbxInstalled, gh: ghInstalled, osascript });
+    standInPrograms(command, command.env, { sbx: sbxInstalled, gh: ghInstalled, osascript, caffeinate: installedCaffeinate[caffeinate] });
 
   /** What the real command uses, except for notifications. */
   const standard = (): TestParts => ({ ...claudeRunner(), clock: systemClock, notifier: fakeNotifier() });
@@ -243,7 +247,7 @@ export function targetRepo(
     startProcess(args: string[] = ["run", "3"], nodeOptions: string[] = []) {
       const program = (name: string, script = "program.ts") =>
         `#!/bin/sh\nexec "${process.execPath}" "${join(standIns, script)}" ${script === "program.ts" ? name : ""} "$@"\n`;
-      for (const name of ["sbx", "gh"]) writeFileSync(join(bin, name), program(name), { mode: 0o755 });
+      for (const name of ["sbx", "gh", "caffeinate"]) writeFileSync(join(bin, name), program(name), { mode: 0o755 });
       writeFileSync(join(sandboxBin, "claude"), program("claude"), { mode: 0o755 });
       writeFileSync(join(sandboxBin, "timeout"), program("timeout", "timeout.ts"), { mode: 0o755 });
       const child = spawn(process.execPath, [...nodeOptions, cli, ...args], { cwd: checkout, env: { ...env, NODE_COMPILE_CACHE: compiled } });
@@ -343,6 +347,10 @@ export function targetRepo(
       osascript = hangs ? "hangs" : true;
       return () => lines(osascriptCalls).map((line) => JSON.parse(line) as string[]);
     },
+    /** Every start of `caffeinate` so far, by commands in the test's own process. */
+    caffeinates,
+    /** Whether something keeps the Mac awake now. */
+    caffeinating: () => caffeinates.some(({ endedBy }) => endedBy === undefined),
     /** Notifications of macOS, by the command that was started last. The time they may take is this clock's. */
     macNotifier: (clock: Clock = systemClock): Notifier => ({
       waiting(things) {

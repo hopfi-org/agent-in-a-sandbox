@@ -26,6 +26,13 @@ export interface Programs {
   killAll(): void;
 }
 
+/** Throws if the program didn't succeed, and says how it ended. */
+export function expectSuccess(program: string, { exitCode, stderr }: Finished): void {
+  if (exitCode === 0) return;
+  const how = exitCode === null ? "couldn't be started or was stopped" : `ended with exit code ${String(exitCode)}`;
+  throw new Error(`${program} ${how}. ${stderr.trim()}`.trim());
+}
+
 /** The programs that are installed on this computer. */
 export function systemPrograms(): Programs {
   /** The programs that are running, each the leader of its own process group. */

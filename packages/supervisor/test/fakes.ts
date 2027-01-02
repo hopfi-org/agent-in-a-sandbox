@@ -12,13 +12,14 @@ export function fakeQuota(...windows: QuotaWindow[]): Quota & { set: (...windows
 /**
  * A clock that only moves when someone waits, and then at once. It keeps the
  * times that were waited for. What `onWait` does happens during the wait, which
- * lasts until that is done.
+ * lasts until that is done. It can also move the clock ahead, as when the Mac slept.
  */
-export function fakeClock(time: string, onWait: () => unknown = () => undefined): Clock & { waits: string[] } {
+export function fakeClock(time: string, onWait: () => unknown = () => undefined): Clock & { waits: string[]; jumpTo: (time: string) => void } {
   let now = new Date(time);
   const waits: string[] = [];
   return {
     waits,
+    jumpTo: (time) => void (now = new Date(time)),
     now: () => now,
     async waitUntil(until, interrupted) {
       waits.push(until.toISOString());
