@@ -21,14 +21,23 @@ import { collaborator, gitHubWith } from "./tickets.ts";
 
 const cli = join(import.meta.dirname, "../src/cli.ts");
 
+/**
+ * On a Mac, `git` may be Apple's wrapper, which looks up the real Git on each
+ * call. So the tests start the real one, where Git says that its programs are.
+ */
+const gitPrograms = execFileSync("git", ["--exec-path"], { encoding: "utf8" }).trim();
+const realGit = existsSync(join(gitPrograms, "git")) ? join(gitPrograms, "git") : "git";
+
 /** Git uses these settings in the tests, and never those of the computer they run on. */
 const gitSettings = {
+  // Git started through a link may not find its own programs.
+  GIT_EXEC_PATH: gitPrograms,
   GIT_CONFIG_GLOBAL: join(import.meta.dirname, "target-repo.gitconfig"),
   GIT_CONFIG_NOSYSTEM: "1",
 };
 
 export function git(cwd: string, ...args: string[]) {
-  return execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@localhost", ...args], {
+  return execFileSync(realGit, ["-c", "user.name=Test", "-c", "user.email=test@localhost", ...args], {
     cwd,
     encoding: "utf8",
     env: { ...process.env, ...gitSettings },
@@ -37,7 +46,7 @@ export function git(cwd: string, ...args: string[]) {
 }
 
 /** Where the real programs are that Autopilot and the stand-ins need. */
-const realPrograms = execFileSync("which", ["git", "sh", "mkdir", "mkfifo", "rm"], { encoding: "utf8" }).trim().split("\n");
+const realPrograms = execFileSync("which", [realGit, "sh", "mkdir", "mkfifo", "rm"], { encoding: "utf8" }).trim().split("\n");
 const standIns = join(import.meta.dirname, "stand-ins");
 const preloaded = (script: string) => [`--import=${pathToFileURL(join(standIns, script)).href}`];
 /** Lets a process of Autopilot's own look up every host without the network. */
