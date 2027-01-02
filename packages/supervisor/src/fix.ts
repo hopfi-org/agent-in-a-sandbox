@@ -117,14 +117,35 @@ export async function runFix({ ticket, clone, config, sbx, log, attempt, finding
   const fetched = (await git(programs, clone, "branch", "--list", branch)) !== "";
   const where = { kept, ...(fetched && { branch }) };
 
-  if (interrupted()) return { kind: "stopped", reason: interruptedText, ...where };
+  const end = endOfFix({ step, pause, problem, interrupted: interrupted(), timeLimitMinutes: config.timeLimitMinutes, branch, where });
+  if (end.kind === "finished") log.record("fix.finished", { branch, answers: end.answers });
+  return end;
+}
+
+interface FixEnded {
+  /** What the agent's step ended with, if it got that far. */
+  step: StepResult | undefined;
+  /** What to do about the quota, if that was used up. */
+  pause: Pause | undefined;
+  /** What went wrong around the step, such as while fetching. */
+  problem: string | undefined;
+  interrupted: boolean;
+  timeLimitMinutes: number;
+  branch: string;
+  /** What couldn't be cleaned up, and the branch if it could be fetched. */
+  where: Pick<FixResult, "kept" | "branch">;
+}
+
+/** How a fix round ended, once its sandbox has been dealt with. */
+export function endOfFix({ step, pause, problem, interrupted, timeLimitMinutes, branch, where }: FixEnded): FixResult {
+  if (interrupted) return { kind: "stopped", reason: interruptedText, ...where };
   // Nothing goes on while there is work that isn't on the host.
   if (pause?.kind === "wait" && problem === undefined) return { kind: "out of quota", pause, ...where };
   if (pause) return { kind: "stopped", reason: pause.reason, ...(pause.kind === "end" && { lasting: true }), ...where };
   const dropped = (reason: string): FixResult => ({ kind: "dropped", reason, ...where });
   if (problem !== undefined) return dropped(problem);
   if (step?.ok !== true) {
-    if (step?.timedOut) return dropped(`The agent was stopped at the time limit of ${String(config.timeLimitMinutes)} minutes.`);
+    if (step?.timedOut) return dropped(`The agent was stopped at the time limit of ${String(timeLimitMinutes)} minutes.`);
     return dropped(`The fix round broke off. ${step?.reason ?? ""}`);
   }
   const answers = readAnswers(step.structured);
@@ -132,8 +153,7 @@ export async function runFix({ ticket, clone, config, sbx, log, attempt, finding
     const got = step.structured === undefined ? "nothing" : JSON.stringify(step.structured);
     return dropped(`The agent returned an invalid result: ${got}.`);
   }
-  log.record("fix.finished", { branch, answers });
-  return { kind: "finished", branch, answers, kept };
+  return { kind: "finished", ...where, branch, answers };
 }
 
 /**

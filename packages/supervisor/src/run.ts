@@ -19,7 +19,7 @@ import { currentTip, PassedWorkFile, type PassedWork } from "./passed-work.ts";
 import type { Programs } from "./process.ts";
 import { openPullRequest } from "./pull-request.ts";
 import { postedLater, postQuestion, stillCounts } from "./question.ts";
-import { pauseBeforeAttempt, waitForReset } from "./quota.ts";
+import { pauseBeforeAttempt, waitForReset, type Pause } from "./quota.ts";
 import { readKnownNotes, recordNotes } from "./review-notes.ts";
 import type { Parts } from "./runner.ts";
 import { say } from "./say.ts";
@@ -138,19 +138,17 @@ export async function workOn(input: WorkInput): Promise<Outcome> {
     // From here on, something is done that the user may want to prevent.
     sbx.interrupted.throwIfAborted();
     // An earlier run may have used them up without being able to hand the ticket over.
-    if (counted.length >= limit) return await giveUp({ tracker, ticket: number, approvalId, failures: counted, report });
-
-    const pause = pauseBeforeAttempt(parts, config);
-    if (pause?.kind === "end") return { kind: "stopped early", message: pause.reason, lasting: true };
-    if (pause) {
-      await waitForReset(pause, parts.clock, { log, interrupted: sbx.interrupted });
+    const next = beforeAttempt({ failed: counted.length, limit, pause: () => pauseBeforeAttempt(parts, config) });
+    if (next.kind === "give up") return await giveUp({ tracker, ticket: number, approvalId, failures: counted, report });
+    if (next.kind === "end") return { kind: "stopped early", message: next.reason, lasting: true };
+    if (next.kind === "wait") {
+      await waitForReset(next, parts.clock, { log, interrupted: sbx.interrupted });
       // The ticket, `main` and the configuration may have changed meanwhile.
       continue;
     }
 
     const attempt = await runAttempt({ ticket, clone, config, sbx, log, lastFailure: failures.latest(), parts, onAgentStarting: onWorking });
-    const { kind } = attempt;
-    if (kind === "passed" || kind === "failed" || kind === "asking" || kind === "out of quota") onAttemptFinished?.();
+    if (attemptFinished(attempt.kind)) onAttemptFinished?.();
     if (attempt.kind === "passed") {
       const work: PassedWork = { approvalId, text: ticketText(ticket), attempt, first: {}, second: {} };
       // First of all: from here on, the work isn't done again.
@@ -190,6 +188,24 @@ export async function workOn(input: WorkInput): Promise<Outcome> {
     log.record("attempt.failed", { branch: failure.branch, reason: failure.reason, count, limit });
   }
 }
+
+interface Standing {
+  /** How many attempts count as failed. */
+  failed: number;
+  limit: number;
+  /** Why the quota allows no attempt now. It is only worked out if one is still allowed. */
+  pause: () => Pause | undefined;
+}
+
+/** What comes next for a ticket that may be worked on and has no earlier work to finish. */
+export function beforeAttempt({ failed, limit, pause }: Standing): Pause | { kind: "give up" } | { kind: "attempt" } {
+  if (failed >= limit) return { kind: "give up" };
+  return pause() ?? { kind: "attempt" };
+}
+
+/** Whether an attempt that ended like this shows that everything it needs has worked. */
+export const attemptFinished = (kind: Awaited<ReturnType<typeof runAttempt>>["kind"]): boolean =>
+  kind === "passed" || kind === "failed" || kind === "asking" || kind === "out of quota";
 
 /** Finishes the merge that an earlier run, or an earlier try, left behind. Returns undefined if there is nothing to merge. */
 async function finishMerge({ session, number, origin, tracker, onAccepted }: WorkInput, file: PassedWorkFile): Promise<Outcome | undefined> {
