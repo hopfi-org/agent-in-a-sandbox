@@ -7,6 +7,8 @@ autopilot status --json
 
 It shows the active run, if there is one: the ticket or spec, the repo, what it is doing and since when, how much of the quota is used and where the event log is. It works from any folder, needs no configuration, GitHub or `sbx`, and changes nothing.
 
+The [VS Code extension](vscode.md) shows the same in the status bar.
+
 Without `--json` it prints this for a person, with times in your time zone. Programs should use `--json`.
 
 The exit code is 0, whether a run is active or not. It is 1 if the command was typed wrong.
