@@ -6,7 +6,7 @@ import { main } from "../src/command.ts";
 import type { Parts } from "../src/runner.ts";
 import { atMost, reachLimit, runLimit } from "./limits.ts";
 
-const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+const signals = ["SIGINT", "SIGTERM", "SIGHUP", "SIGUSR2"] as const;
 
 /** What someone does to a command once it is ready for that. */
 export interface Interrupter {

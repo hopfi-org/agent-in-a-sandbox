@@ -1,6 +1,5 @@
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { utimesSync } from "node:fs";
 import { join } from "node:path";
 import { Awake } from "./awake.ts";
 import { EventLog } from "./event-log.ts";
@@ -70,13 +69,19 @@ export async function inSession({ about, subject, started, parts, closing }: Ses
     const sbx = new Sbx(parts.programs, log, interruption.signal);
     const keptAwake = (awake = new Awake(parts.programs, log));
     const session = { home, log, sbx, parts, awake: keptAwake, finished };
+    const abandoned = once(interruption.insisted, "abort").then(() => {
+      // First, or it would seem to have failed.
+      keptAwake.allowSleep();
+      return abandon(sbx, finished);
+    });
+    // Told to quit at once, the command may end by itself before that is noticed. It is abandoned all the same.
+    const unlessAbandoned = <T>(settled: T) => (interruption.insisted.aborted ? abandoned : settled);
     outcome = await Promise.race([
-      alone(log, () => perform(session)),
-      once(interruption.insisted, "abort").then(() => {
-        // First, or it would seem to have failed.
-        keptAwake.allowSleep();
-        return abandon(sbx, finished);
+      alone(log, () => perform(session)).then(unlessAbandoned, async (error: unknown) => {
+        await unlessAbandoned(undefined);
+        throw error;
       }),
+      abandoned,
     ]);
   } catch (error) {
     outcome = { kind: "stopped early", message: (error as Error).message };
@@ -106,20 +111,6 @@ export async function inSession({ about, subject, started, parts, closing }: Ses
   } finally {
     // Only now: as long as this process goes on, the run is active.
     for (const letGo of locks) letGo();
-    if (locks.length > 0) announceEnd(home);
-  }
-}
-
-/**
- * Tells `status --watch` that the run is over. Letting go of a lock may be heard of before the lock is free,
- * so the file is touched once it surely is.
- */
-function announceEnd(home: string): void {
-  try {
-    const now = new Date();
-    utimesSync(runLock(home), now, now);
-  } catch {
-    // It finds out by itself a little later.
   }
 }
 
@@ -128,7 +119,7 @@ function abandon(sbx: Sbx, finished: string[]): Outcome {
   sbx.programs.killAll();
   const names = [...sbx.sandboxes].join(", ");
   const left = names === "" ? "" : ` This may still be running, and may hold work: ${names}. Look with \`sbx ls\`.`;
-  const reason = `The run was interrupted twice, so nothing was cleaned up.${left}`;
+  const reason = `The run was told to quit at once, so nothing was cleaned up.${left}`;
   return { kind: "stopped early", message: [reason, ...finished].join("\n") };
 }
 

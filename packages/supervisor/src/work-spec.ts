@@ -47,7 +47,7 @@ interface EndInput {
 async function summarizeEnd({ insisted, ...input }: EndInput): Promise<void> {
   const { summary } = input.progress;
   const outdated = (why: string) => `This may be out of date, because ${why}`;
-  const quit = outdated("GitHub wasn't read again after you interrupted twice.");
+  const quit = outdated("GitHub wasn't read again after you told it to quit at once.");
   let warning: string | undefined = quit;
   if (!insisted.aborted) {
     warning = await Promise.race([
