@@ -3,9 +3,9 @@ import { join } from "node:path";
 import * as vscode from "vscode";
 import { systemClock } from "../../supervisor/src/clock.ts";
 import packageJson from "../package.json" with { type: "json" };
-import { autopilotCommand } from "./command.ts";
+import { autopilotCommand, windowFolder, type Opened } from "./command.ts";
 import { follow } from "./follow.ts";
-import { panelOf, type Place, type Row } from "./panel.ts";
+import { panelOf, type Row } from "./panel.ts";
 import { repoOf } from "./remotes.ts";
 import { viewOf, type Item, type Outcome } from "./view.ts";
 
@@ -45,18 +45,9 @@ function openRepos(git: GitExtension | undefined): string[] {
   }
 }
 
-/** The window's first folder, and whether the command may run in it: not one that isn't trusted (INV-9). */
-function windowFolder(): { place: Place; path: string | null } {
-  const folder = vscode.workspace.workspaceFolders?.[0];
-  const place: Place =
-    vscode.env.remoteName !== undefined || (folder && folder.uri.scheme !== "file")
-      ? "remote"
-      : !folder
-        ? "none"
-        : !vscode.workspace.isTrusted
-          ? "untrusted"
-          : "folder";
-  return { place, path: place === "folder" && folder ? folder.uri.fsPath : null };
+function opened(): Opened {
+  const uri = vscode.workspace.workspaceFolders?.[0]?.uri;
+  return { remoteName: vscode.env.remoteName, folder: uri && { scheme: uri.scheme, fsPath: uri.fsPath }, trusted: vscode.workspace.isTrusted };
 }
 
 const findRow = (rows: Row[], id: unknown): Row | undefined =>
@@ -149,12 +140,12 @@ export function activate(context: vscode.ExtensionContext): void {
     const shown = viewOf(outcome, now, { repos: openRepos(git), version: packageJson.version });
     update(mainItem, shown.main);
     update(problemItem, shown.problem);
-    sidePanel.show(panelOf(outcome, now, windowFolder().place));
+    sidePanel.show(panelOf(outcome, now, windowFolder(opened()).place));
   };
   let { focused } = vscode.window.state;
   const follower = follow({
     clock: systemClock,
-    watch: (tell, stop) => command.watch(windowFolder().path, tell, stop),
+    watch: (tell, stop) => command.watch(windowFolder(opened()).path, tell, stop),
     show,
     focused: () => focused,
   });

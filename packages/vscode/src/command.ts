@@ -2,13 +2,30 @@ import { execFile, spawn, type ChildProcessByStdio } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 import type { Readable } from "node:stream";
+import type { Place } from "./panel.ts";
 import { parseStatus } from "./status.ts";
 import type { Outcome } from "./view.ts";
 
 // This decides which program runs (INV-9). Nothing here may come from a repo: not VS Code's own `PATH` or
 // `NODE_OPTIONS`, which a window opened with `code .` can inherit from a repo's environment, and no folder that is
-// relative to the current one. The window's folder, which the caller gives only if it is trusted, is nothing but the
+// relative to the current one. The window's folder, which `windowFolder` gives only if it is trusted, is nothing but the
 // working directory: the program is found from absolute `PATH` entries and the user's setting.
+
+/** What the window has open, as far as it decides where the command runs. */
+export interface Opened {
+  remoteName: string | undefined;
+  /** The first folder. */
+  folder: { scheme: string; fsPath: string } | undefined;
+  trusted: boolean;
+}
+
+/** The window's first folder, and whether the command may run in it: not one that isn't trusted (INV-9). */
+export function windowFolder({ remoteName, folder, trusted }: Opened): { place: Place; path: string | null } {
+  if (remoteName !== undefined || (folder && folder.scheme !== "file")) return { place: "remote", path: null };
+  if (!folder) return { place: "none", path: null };
+  if (!trusted) return { place: "untrusted", path: null };
+  return { place: "folder", path: folder.fsPath };
+}
 
 /** The user's own computer. */
 export interface Machine {

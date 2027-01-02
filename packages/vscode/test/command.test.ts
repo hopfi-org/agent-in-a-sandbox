@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSy
 import { dirname, join } from "node:path";
 import { expect, test } from "vitest";
 import { emptyDirectory } from "../../supervisor/test/autopilot.ts";
-import { autopilotCommand, type Command, type Machine } from "../src/command.ts";
+import { autopilotCommand, windowFolder, type Command, type Machine, type Opened } from "../src/command.ts";
 import type { Outcome } from "../src/view.ts";
 
 const report = (version: string) => JSON.stringify({ version, active: false, run: null });
@@ -244,4 +244,18 @@ test("stopped while the shell starts, nothing is run", async () => {
 
   expect(said).toEqual([]);
   expect(existsSync(join(pc.root, "known/autopilot.args"))).toBe(false);
+});
+
+const local = { scheme: "file", fsPath: "/repo" };
+const inWindow = (changes: Partial<Opened>): Opened => ({ remoteName: undefined, folder: local, trusted: true, ...changes });
+
+// INV-9
+test.each([
+  ["a trusted folder", inWindow({}), "folder", "/repo"],
+  ["no folder", inWindow({ folder: undefined }), "none", null],
+  ["a folder that isn't trusted", inWindow({ trusted: false }), "untrusted", null],
+  ["a remote window", inWindow({ remoteName: "dev-container" }), "remote", null],
+  ["a folder that isn't a file", inWindow({ folder: { scheme: "vscode-vfs", fsPath: "/repo" } }), "remote", null],
+])("the command runs in the window's folder only if it may: %s", (_case, opened, place, path) => {
+  expect(windowFolder(opened)).toEqual({ place, path });
 });
