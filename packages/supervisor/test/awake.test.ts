@@ -16,8 +16,10 @@ const start = "2030-05-01T12:00:00Z";
 const good = (structured: unknown): StepResult => ({ ok: true, text: "Do it.", structured });
 const finished = good({ status: "finished" });
 const finding = { level: "must fix", place: "a.txt", explanation: "It is wrong.", reason: "The ticket says so." };
-/** What lets the display turn off, but not the Mac, and ends with this process. */
-const args = ["-i", "-w", String(process.pid)];
+/** What wakes the Mac fully, and is over after a moment. */
+const wake = ["-u", "-t", "5"];
+/** What lets the display turn off, but not the Mac, on mains power not even in short cycles, and ends with this process. */
+const hold = ["-i", "-s", "-w", String(process.pid)];
 
 /** A `caffeinate` that runs until it is stopped, or ends like this at once. Also what was started so far. */
 function caffeinating(ends: (start: number) => Finished | Error | undefined = () => undefined) {
@@ -46,18 +48,20 @@ function caffeinating(ends: (start: number) => Finished | Error | undefined = ()
 /** Lets what was started see how it ended. */
 const settled = () => new Promise<void>((resolve) => { setImmediate(resolve); });
 
-test("runs one caffeinate at a time, which watches this process, until the Mac may sleep", async () => {
+test("wakes the Mac, then holds it awake with one caffeinate, which watches this process, until the Mac may sleep", async () => {
   const { awake, started, running, printed } = caffeinating();
 
   awake.keep();
   awake.keep();
-  expect(started.map((one) => one.args)).toEqual([args]);
-  expect(running()).toEqual([true]);
+  expect(started.map((one) => one.args)).toEqual([wake, hold]);
+  expect(running()).toEqual([true, true]);
   awake.allowSleep();
   awake.allowSleep();
-  expect(running()).toEqual([false]);
+  // Also the wake-up, if it isn't over yet.
+  expect(running()).toEqual([false, false]);
   awake.keep();
-  expect(running()).toEqual([false, true]);
+  expect(started.map((one) => one.args)).toEqual([wake, hold, wake, hold]);
+  expect(running()).toEqual([false, false, true, true]);
   await settled();
 
   expect(printed.stderr).toBe("");
@@ -76,9 +80,19 @@ test.each<[string, Finished | Error, string]>([
   awake.keep();
   await settled();
 
-  expect(started).toHaveLength(2);
+  expect(started).toHaveLength(4);
   expect(printed.stderr.match(/the Mac may go to sleep/g)).toHaveLength(1);
   expect(failures()).toMatchObject([{ reason: expect.stringContaining(reason) as string }]);
+});
+
+test("says that the Mac couldn't be woken, and holds it awake all the same", async () => {
+  const { awake, running, failures } = caffeinating((start) => (start === 1 ? { exitCode: 1, stdout: "", stderr: "no display" } : undefined));
+
+  awake.keep();
+  await settled();
+
+  expect(failures()).toMatchObject([{ reason: expect.stringContaining("no display") as string }]);
+  expect(running()[1]).toBe(true);
 });
 
 test("`autopilot run` keeps the Mac awake from the first step to the last, and no longer, also while it waits for the quota", async () => {
@@ -111,7 +125,7 @@ test("`autopilot run` keeps the Mac awake from the first step to the last, and n
   expect(clock.waits).toEqual(["2030-05-01T14:00:00.000Z"]);
   expect(times[0]).toEqual(new Date("2030-05-01T20:00:00Z"));
   // A single one, so the Mac was also kept awake in between, such as during the gate.
-  expect(repo.caffeinates).toEqual([{ args, endedBy: "a kill" }]);
+  expect(repo.caffeinates).toEqual([{ args: wake, endedBy: "its time limit" }, { args: hold, endedBy: "a kill" }]);
 });
 
 const hanging = (repo: Repo) => () => existsSync(join(repo.sbxState, "hanging"));
@@ -125,7 +139,7 @@ test.each([
 
   const { stderr } = await repo.runUntil(hanging(repo), signal, times);
 
-  expect(repo.caffeinates).toEqual([{ args, endedBy }]);
+  expect(repo.caffeinates).toEqual([{ args: wake, endedBy: "its time limit" }, { args: hold, endedBy }]);
   expect(stderr).not.toContain("caffeinate");
 });
 
@@ -157,5 +171,6 @@ test("`autopilot work` keeps the Mac awake, except while it waits for the user",
   expect(steps).toEqual([true, true, true]);
   expect(awake).toEqual([false, false, false]);
   // One for both tickets, and one for the ticket that came after the wait.
-  expect(repo.caffeinates).toEqual([{ args, endedBy: "a kill" }, { args, endedBy: "a kill" }]);
+  const once = [{ args: wake, endedBy: "its time limit" }, { args: hold, endedBy: "a kill" }];
+  expect(repo.caffeinates).toEqual([...once, ...once]);
 });

@@ -3,8 +3,10 @@ import { expectSuccess, type Programs } from "./process.ts";
 import { complain } from "./say.ts";
 
 /**
- * Keeps the Mac from going to sleep by itself, with macOS's `caffeinate`. The
- * display may still turn off. Nothing depends on whether that works.
+ * Keeps the Mac from going to sleep by itself, with macOS's `caffeinate`. A Mac
+ * that is only partly awake is woken fully first, and on mains power the system
+ * is held awake too. The display may still turn off. Nothing depends on whether
+ * that works.
  */
 export class Awake {
   private readonly programs: Programs;
@@ -23,6 +25,7 @@ export class Awake {
     if (this.held) return;
     const hold = new AbortController();
     this.held = hold;
+    void this.wake(hold);
     void this.caffeinate(hold);
   }
 
@@ -32,11 +35,25 @@ export class Awake {
     this.held = undefined;
   }
 
+  /**
+   * Wakes the Mac fully, as one that is only partly awake goes on sleeping in
+   * short cycles. It is a program of its own, as its time limit would also end
+   * the hold. It never throws, as nobody waits for it.
+   */
+  private async wake(hold: AbortController): Promise<void> {
+    try {
+      const ended = await this.programs.execute("caffeinate", ["-u", "-t", "5"], { stop: hold.signal });
+      if (!hold.signal.aborted) expectSuccess("caffeinate", ended);
+    } catch (error) {
+      this.report((error as Error).message);
+    }
+  }
+
   /** Runs `caffeinate` until the hold is aborted. It never throws, as nobody waits for it. */
   private async caffeinate(hold: AbortController): Promise<void> {
     try {
       // It watches our process, so that it ends with us even if we are killed.
-      const ended = await this.programs.execute("caffeinate", ["-i", "-w", String(process.pid)], { stop: hold.signal });
+      const ended = await this.programs.execute("caffeinate", ["-i", "-s", "-w", String(process.pid)], { stop: hold.signal });
       if (hold.signal.aborted) return;
       expectSuccess("caffeinate", ended);
       throw new Error("caffeinate ended by itself.");

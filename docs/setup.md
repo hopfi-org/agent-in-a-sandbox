@@ -107,7 +107,9 @@ If nothing appears, allow it in System Settings under **Notifications**, where m
 
 ## 6. Leave the lid open
 
-Nothing to set up here. Autopilot keeps the Mac awake while it works and while it waits for the quota or for trouble to pass. The display may turn off. While it waits for you, the Mac may go to sleep, and Autopilot continues by itself after it wakes up.
+Nothing to set up here. Autopilot keeps the Mac awake while it works and while it waits for the quota or for trouble to pass. It first wakes the Mac fully, which may turn the display on briefly. It then keeps the Mac from going to sleep because it is idle and, on mains power, from putting the system to sleep at all. The display may turn off. While it waits for you, the Mac may go to sleep, and Autopilot continues by itself after it wakes up.
+
+This can't prevent sleep from a closed lid, from choosing Sleep, or from an empty battery. On battery, the Mac may still sleep in short cycles, and `sbx` may then refuse to work because the host is not fully awake. So leave the Mac on mains power.
 
 **A closed lid still puts the Mac to sleep.** Leave it open when you want Autopilot to work.
 
