@@ -739,7 +739,9 @@ test("changes nothing on GitHub or in the home, also for a ticket whose pull req
 
   expect(files()).toEqual(homeBefore);
   end();
+  const homeAfterRun = files();
   await repo.run(["status", "--json"], { AUTOPILOT_HOME: home });
+  expect(files()).toEqual(homeAfterRun);
   expect(gitHub()).toBe(gitHubBefore);
   expect(repo.ghCalls()).not.toEqual([]);
   expect(repo.ghCalls().filter((args) => ["--method", "comment", "create"].some((word) => args.includes(word)))).toEqual([]);

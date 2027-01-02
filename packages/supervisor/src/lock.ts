@@ -39,7 +39,7 @@ export function acquireLock(path: string): (() => void) | null {
  * Whether a live process holds the lock. It only reads: it never creates or
  * changes anything, and it doesn't keep `acquireLock` from taking the lock.
  */
-export function isLocked(path: string): boolean {
+export function isLocked(path: string, again = true): boolean {
   let database: DatabaseSync | undefined;
   try {
     database = new DatabaseSync(path, { readOnly: true });
@@ -48,8 +48,14 @@ export function isLocked(path: string): boolean {
   } catch (error) {
     if (isBusy(error)) return true;
     const { errcode } = error as { errcode?: number };
-    // There is no file, or it isn't a database.
-    if ((errcode === cantOpen && !existsSync(path)) || errcode === notADatabase) return false;
+    if (errcode === cantOpen) {
+      // There is no file.
+      if (!existsSync(path)) return false;
+      // It may have been made just after the try to open it.
+      if (again) return isLocked(path, false);
+    }
+    // It isn't a database.
+    if (errcode === notADatabase) return false;
     throw error;
   } finally {
     database?.close();
