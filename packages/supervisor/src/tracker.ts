@@ -2,6 +2,8 @@
 export interface Tracker {
   /** The target repo, as `host/owner/name`. */
   repo: string;
+  /** A file as `main` has it on GitHub, or null if it isn't there. */
+  readMainFile(path: string): Promise<string | null>;
   /** The ticket with this number, or null if there is none. */
   readTicket(number: number): Promise<TrackedTicket | null>;
   /** The spec with this number and its tickets, or null if there is none. */
@@ -141,5 +143,5 @@ export interface TrackedTicket extends TrackedText {
   blockers: { number: number; open: boolean }[];
   comments: TrackedComment[];
   /** The issue that this one is a sub-issue of. */
-  parent: (TrackedText & { number: number; url: string }) | null;
+  parent: (TrackedText & { number: number; url: string; title: string }) | null;
 }

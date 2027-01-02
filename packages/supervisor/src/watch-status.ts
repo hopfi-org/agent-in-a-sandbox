@@ -3,8 +3,8 @@ import { autopilotHome } from "./home.ts";
 import type { Programs } from "./process.ts";
 import { readRunStatus } from "./run-status.ts";
 import type { Parts } from "./runner.ts";
-import { statusAsJson } from "./status.ts";
-import { isInRepo, lookForWaiting, type Waiting } from "./waiting.ts";
+import { statusAsJson, type Found } from "./status.ts";
+import { isInRepo, lookAtRepo } from "./waiting.ts";
 
 /** How long after a look at GitHub the next one follows, in milliseconds. */
 const betweenLooks = 5 * 60_000;
@@ -41,8 +41,8 @@ export async function watchStatus(cwd: string, { clock, programs, reader }: Pick
   };
   gone.addEventListener("abort", wake, { once: true });
 
-  /** Null until GitHub has been looked at, and missing outside a repo. */
-  let waiting: Waiting | null | undefined = (await isInRepo(whileRead, cwd)) ? null : undefined;
+  /** Missing outside a repo. */
+  let known: Found | undefined = (await isInRepo(whileRead, cwd)) ? { waiting: null, ready: null } : undefined;
 
   let looking = false;
   let lookAgain = false;
@@ -51,7 +51,7 @@ export async function watchStatus(cwd: string, { clock, programs, reader }: Pick
   /** Ends the wait for the next look. */
   let pause = new AbortController();
   async function lookAtGitHub(): Promise<void> {
-    if (waiting === undefined) return;
+    if (known === undefined) return;
     if (looking) {
       // What it reads may be from before.
       lookAgain = true;
@@ -61,9 +61,8 @@ export async function watchStatus(cwd: string, { clock, programs, reader }: Pick
     pause.abort();
     do {
       lookAgain = false;
-      const found = await lookForWaiting(whileRead, cwd);
-      // A second failure in a row is no news, even if its text has another time or request in it.
-      if (found && !(found.error !== null && typeof waiting?.error === "string")) waiting = found;
+      const found = await lookAtRepo(whileRead, cwd);
+      if (found) known = { waiting: newer(known.waiting, found.waiting), ready: newer(known.ready, found.ready) };
       wake();
     } while (isDue());
     looking = false;
@@ -102,7 +101,7 @@ export async function watchStatus(cwd: string, { clock, programs, reader }: Pick
       const { active, record } = readRunStatus(home);
       const ended = run !== undefined && (!active || (run.log !== undefined && record !== null && record.log !== run.log));
       run = active ? { log: record?.log ?? (ended ? undefined : run?.log) } : undefined;
-      const line = JSON.stringify(statusAsJson(active, record, clock.now(), waiting));
+      const line = JSON.stringify(statusAsJson(active, record, clock.now(), known));
       if (line !== printed) console.log((printed = line));
       if (ended) void lookAtGitHub();
       // Looked at after printing, which may have shown that the reader is gone.
@@ -116,3 +115,7 @@ export async function watchStatus(cwd: string, { clock, programs, reader }: Pick
     watcher?.close();
   }
 }
+
+/** A second failure in a row is no news, even if its text has another time or request in it. */
+const newer = <T extends { error: string | null }>(last: T | null, next: T): T =>
+  next.error !== null && typeof last?.error === "string" ? last : next;

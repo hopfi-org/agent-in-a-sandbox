@@ -101,7 +101,7 @@ export async function byCollaborators(tracker: Tracker, { writers }: TrackedText
  * a spec, only tickets of that spec may. Our own pull request is overlooked: the
  * ticket is then seen as it was before that was opened.
  */
-export async function acceptTicket(tracker: Tracker, number: number, log: EventLog, { specUrl, ownPullRequest }: AcceptOptions = {}): Promise<Acceptance> {
+export async function acceptTicket(tracker: Tracker, number: number, log: Pick<EventLog, "record">, { specUrl, ownPullRequest }: AcceptOptions = {}): Promise<Acceptance> {
   // Before the ticket: a label that is applied in between is then never taken for an older one.
   const pulls = ofTicket(await tracker.listPullRequests(), number).filter((pull) => pull.number !== ownPullRequest);
   const tracked = await tracker.readTicket(number);

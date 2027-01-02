@@ -51,8 +51,9 @@ export function testLog(directory = emptyDirectory()) {
  * GitHub as the real tracker sees it through the `gh` stand-in, and a remote that is only kept in memory.
  * Both the stand-in's Git and the supervisor's answer from it: which commit each branch is at, and what came
  * before a commit that was made here. It also answers `log` with this text and takes note of each `push`.
+ * `config` is what `autopilot.config.json` on `main` says, or null if there is none.
  */
-export async function gitHubDirectly(github: GitHub = gitHubWith(), { commits = "Do the ticket\0" } = {}) {
+export async function gitHubDirectly(github: GitHub = gitHubWith(), { commits = "Do the ticket\0", config }: { commits?: string; config?: string | null } = {}) {
   const directory = emptyDirectory();
   const file = join(directory, "github.json");
   writeFileSync(file, JSON.stringify(github));
@@ -95,6 +96,9 @@ export async function gitHubDirectly(github: GitHub = gitHubWith(), { commits = 
     }
     if (command === "rev-parse") return done(`${at(last)}\n`);
     if (command === "merge-tree") return done("tree\n");
+    if (command === "show") {
+      return config === null ? { exitCode: 128, stdout: "", stderr: "no such path" } : done(config ?? JSON.stringify({ gate: "gate.sh" }));
+    }
     if (command === "commit-tree") return done(`${commitOn(rest[rest.indexOf("-p") + 1] ?? "")}\n`);
     if (command === "update-ref") {
       remote.branches.set((rest[0] ?? "").replace("refs/heads/", ""), rest[1] ?? "");

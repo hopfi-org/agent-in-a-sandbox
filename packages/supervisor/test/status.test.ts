@@ -9,7 +9,7 @@ import packageJson from "../package.json" with { type: "json" };
 import { commentFor } from "../src/question.ts";
 import { handOverComment } from "../src/hand-over.ts";
 import { acquireLock, isLocked } from "../src/lock.ts";
-import { lookForWaiting } from "../src/waiting.ts";
+import { lookAtRepo } from "../src/waiting.ts";
 import { RunStatus, stepNames, type RunRecord } from "../src/run-status.ts";
 import type { Step, StepResult } from "../src/runner.ts";
 import { Trouble } from "../src/trouble.ts";
@@ -159,6 +159,15 @@ test.each<[string, unknown, boolean]>([
   expect(await jsonIn(home)).toMatchObject({ active: false, run: null });
 });
 
+test("says whether the run can be stopped from here, which takes its process number", async () => {
+  for (const [recorded, canStop] of [[record({ pid: 4242 }), true], [record(), false]] as const) {
+    const { home, end } = activeHome(recorded);
+
+    expect(await jsonIn(home)).toMatchObject({ run: { canStop } });
+    end();
+  }
+});
+
 test("names the file of what a detached run prints", async () => {
   const { home, end } = activeHome(record({ pid: 4242, output: "/logs/run.txt" }));
 
@@ -202,6 +211,7 @@ test("shows every fact, with a window as unused once its reset has passed", asyn
       ],
       log: "/logs/run.jsonl",
       output: null,
+      canStop: false,
     },
   });
   expect(await statusIn(home)).toBe(
@@ -489,9 +499,9 @@ const allThree = {
   failures: [{ ticket: 5, reason: "The gate failed.", url: commentUrl(5) }],
 };
 
-/** What waits according to GitHub like this. */
-async function waitingOn(github: GitHub) {
-  const hub = await gitHubDirectly(github);
+/** What waits and what is ready according to GitHub like this, with this configuration on `main`. */
+async function lookingAt(github: GitHub, config?: string | null) {
+  const hub = await gitHubDirectly(github, config === undefined ? {} : { config });
   const programs: typeof hub.programs = {
     ...hub.programs,
     execute(program, args, options) {
@@ -500,8 +510,13 @@ async function waitingOn(github: GitHub) {
       return Promise.resolve({ exitCode: 0, stdout, stderr: "" });
     },
   };
-  return lookForWaiting(programs, "/checkout");
+  const found = await lookAtRepo(programs, "/checkout");
+  if (!found) throw new Error("The folder is in no repo.");
+  return found;
 }
+
+const waitingOn = async (github: GitHub) => (await lookingAt(github)).waiting;
+const readyOn = async (github: GitHub, config?: string | null) => (await lookingAt(github, config)).ready;
 
 test("lists Autopilot's open pull requests, ready and draft, and no others", async () => {
   const github = waitingGitHub();
@@ -562,13 +577,22 @@ test("shows what waits in the repo of the current folder, after the run", async 
       `- ${commentUrl(5)} (ticket #5): The gate failed.\n`,
     ].join("\n"),
   );
-  expect(JSON.parse(json.stdout)).toEqual({ version: packageJson.version, active: false, run: null, waiting: allThree });
+  expect(JSON.parse(json.stdout)).toEqual({ version: packageJson.version, active: false, run: null, waiting: allThree, ready: noneReady });
 });
 
 test("says that nothing waits", async () => {
   const repo = targetRepo();
 
   expect((await repo.run(["status"])).stdout).toBe("No run is active.\n\nNothing waits for you in github.com/owner/repo.\n");
+});
+
+test("takes the configuration of `main`, not that of the checkout", async () => {
+  const repo = targetRepo({ config: { mergePolicy: "auto" } });
+  writeFileSync(join(repo.checkout, "autopilot.config.json"), JSON.stringify({ gate: "gate.sh", mergePolicy: "human", reviewModel: "fable" }));
+
+  const { stdout } = await repo.run(["status", "--json"]);
+
+  expect(JSON.parse(stdout)).toMatchObject({ ready: { ...ticketReady, mergePolicy: "auto" } });
 });
 
 test("keeps the run's part when GitHub can't be reached, and says so", async () => {
@@ -580,8 +604,61 @@ test("keeps the run's part when GitHub can't be reached, and says so", async () 
   expect([text.exitCode, json.exitCode]).toEqual([0, 0]);
   expect(text.stdout).toMatch(/^No run is active\.\n\nGitHub couldn't be read, so what waits for you isn't known: .*error connecting/);
   const shown = JSON.parse(json.stdout) as { waiting: { error: string } };
-  expect(shown).toMatchObject({ active: false, waiting: { repo: null, pullRequests: null, questions: null, failures: null } });
+  expect(shown).toMatchObject({
+    active: false,
+    waiting: { repo: null, pullRequests: null, questions: null, failures: null },
+    ready: { repo: null, specs: null, tickets: null, models: null, mergePolicy: null },
+  });
   expect(shown.waiting.error).toContain("error connecting to api.github.com");
+});
+
+const issueUrl = (number: number) => `https://github.com/owner/repo/issues/${String(number)}`;
+const models = { planning: "sonnet", implementation: "sonnet", review: "sonnet" };
+const noneReady = { repo: "github.com/owner/repo", error: null, specs: [], tickets: [], models, mergePolicy: "human" };
+/** What is ready with the ticket of `gitHubWith`. */
+const ticketReady = { ...noneReady, tickets: [{ number: 3, title: "Make a thing", url: issueUrl(3), spec: null }] };
+
+test("lists a ready ticket, with the models and the merge policy that come by default", async () => {
+  expect(await readyOn(gitHubWith())).toEqual(ticketReady);
+});
+
+test("names the models and the merge policy as `main` sets them", async () => {
+  const config = JSON.stringify({ gate: "gate.sh", planningModel: "opus", implementationModel: "haiku", reviewModel: "fable", mergePolicy: "auto" });
+
+  expect(await readyOn(gitHubWith(), config)).toMatchObject({ models: { planning: "opus", implementation: "haiku", review: "fable" }, mergePolicy: "auto" });
+});
+
+const rejected = { open: false, closedAt: "2026-03-01T00:00:00Z" };
+
+test.each<[string, GitHub]>([
+  ["without the label", gitHubWith({ labels: [] })],
+  ["with a label that an outsider applied", gitHubWith({ labeled: [{ label: "ready-for-agent", actor: outsider }] })],
+  ["that is blocked", gitHubWith({ blockedBy: [{ number: 9, state: "OPEN" }] })],
+  ["with an open pull request", { ...gitHubWith(), pullRequests: [pull(ownBranch(3))] }],
+  ["that was rejected and not made ready again", { ...gitHubWith(), pullRequests: [pull(ownBranch(3), rejected)] }],
+  ["that lacks a heading", gitHubWith({ body: "A thing." })],
+  ["that is closed", gitHubWith({ state: "CLOSED" })],
+])("lists no ticket %s", async (_case, github) => {
+  expect(await readyOn(github)).toEqual(noneReady);
+});
+
+test("lists a spec only with a ready ticket, which is listed on its own too", async () => {
+  expect(await readyOn(gitHubWithSpec([3, 4], { 3: {}, 4: { labels: [] } }))).toEqual({
+    ...noneReady,
+    specs: [{ number: 30, title: "A spec", url: issueUrl(30), tickets: [3] }],
+    tickets: [{ number: 3, title: "Make a thing", url: issueUrl(3), spec: 30 }],
+  });
+  expect(await readyOn(gitHubWithSpec([3], { 3: { labels: [] } }))).toEqual(noneReady);
+});
+
+test.each<[string, string | null, RegExp]>([
+  ["is missing", null, /autopilot\.config\.json.*main/],
+  ["is invalid", "{}", /"gate" is required/],
+])("says only of what is ready that the configuration %s", async (_case, config, why) => {
+  const { waiting, ready } = await lookingAt(waitingGitHub(), config);
+
+  expect(ready).toEqual({ repo: null, error: expect.stringMatching(why) as string, specs: null, tickets: null, models: null, mergePolicy: null });
+  expect(waiting).toEqual(allThree);
 });
 
 interface Line {
