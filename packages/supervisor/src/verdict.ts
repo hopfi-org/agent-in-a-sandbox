@@ -6,8 +6,9 @@ import type { Clock } from "./clock.ts";
 import { configFileName, type Config } from "./config.ts";
 import { git } from "./git.ts";
 import { interruptedText } from "./interruption.ts";
-import { findUnreachable } from "./network.ts";
+import { findUnreachable, namesNetworkError } from "./network.ts";
 import type { Programs } from "./process.ts";
+import { say } from "./say.ts";
 import { allowHosts, createSandbox, execWithin, removeSandbox, sandboxName, type Ended } from "./sandbox.ts";
 
 export interface Verdict {
@@ -22,8 +23,8 @@ export interface Verdict {
   protectedChanges: Change[];
   /** The changes to files that the gate took from the base commit, so that it didn't see the changes. */
   replacedChanges: Change[];
-  /** The verdict's sandbox, if it couldn't be deleted. */
-  keptSandbox?: string;
+  /** The verdict's sandboxes that couldn't be deleted. */
+  keptSandboxes?: string[];
 }
 
 interface VerdictInput extends AttemptInput {
@@ -63,11 +64,21 @@ async function judge(input: VerdictInput): Promise<Verdict> {
     return { passed: false, reason, ...judged };
   }
 
-  const { exitCode, timedOut, output, keptSandbox } = await runGate(input, tip, fromMain);
+  let gate = await runGate(input, tip, fromMain, { mayRepeat: true });
+  const keptSandboxes = [...gate.keptSandboxes];
+  if (gate.repeat) {
+    say("The gate failed on a network error. It runs once more, in a new sandbox, and that run decides.");
+    input.log.record("gate.repeated");
+    if (input.sbx.interrupted.aborted) throw new Error(interruptedText);
+    // Whatever this one ends with: there is never a third.
+    gate = await runGate(input, tip, fromMain, { mayRepeat: false });
+    keptSandboxes.push(...gate.keptSandboxes);
+  }
+  const { exitCode, timedOut, output } = gate;
   const passed = exitCode === 0;
   const reason = gateReason({ exitCode, timedOut }, config.timeLimitMinutes);
   const gateOutput = endOfOutput(output);
-  return { passed, reason, gateOutput, ...judged, ...(keptSandbox !== undefined && { keptSandbox }) };
+  return { passed, reason, gateOutput, ...judged, ...(keptSandboxes.length > 0 && { keptSandboxes }) };
 }
 
 /**
@@ -156,16 +167,28 @@ for path; do
   git --attr-source="$base" --literal-pathspecs checkout --quiet "$base" -- "$path" || exit 1
 done`;
 
+interface GateRun {
+  exitCode: number;
+  timedOut: boolean;
+  output: string;
+  /** It failed on a network error, and is to be run once more. */
+  repeat: boolean;
+  /** Its sandbox, if that couldn't be deleted. */
+  keptSandboxes: string[];
+}
+
 /** Runs main's gate on the attempt's work, in a sandbox of its own. */
 async function runGate(
   { ticket, clone, base, config, sbx, log, clock }: VerdictInput,
   tip: string,
   fromMain: string[],
-): Promise<{ exitCode: number; timedOut: boolean; output: string; keptSandbox?: string }> {
+  { mayRepeat }: { mayRepeat: boolean },
+): Promise<GateRun> {
   const sandbox = sandboxName(`ticket-${String(ticket.number)}-verdict`);
   await createSandbox(sbx, log, { name: sandbox, agent: "shell", clone });
   let gate: Ended;
   let removed: boolean;
+  let repeat = false;
   try {
     await allowHosts(sbx, log, sandbox, config.allowedHosts);
     await sbx.callOrThrow(["exec", sandbox, "git", "checkout", "--quiet", "--detach", tip]);
@@ -183,8 +206,10 @@ async function runGate(
     if (gate.exitCode !== 0) {
       const probe = await sbx.call(["exec", sandbox, "sh", "-c", ":"]);
       if (probe.exitCode !== 0) throw new Error(`The verdict's sandbox was lost: ${probe.stderr.trim()}`);
+      repeat = mayRepeat && !gate.timedOut && namesNetworkError(gate.stdout);
       // The gate may have needed a host that nobody could reach. That can't be told from its exit code.
-      const unreachable = await findUnreachable(config.allowedHosts, clock);
+      // Before a second run, it doesn't matter: that one shows whether the trouble lasts.
+      const unreachable = repeat ? [] : await findUnreachable(config.allowedHosts, clock);
       if (unreachable.length > 0) {
         throw new Error(`The gate failed, but that may be the network: ${unreachable.join(", ")} can't be reached.`);
       }
@@ -193,5 +218,5 @@ async function runGate(
     removed = await removeSandbox(sbx, log, sandbox);
   }
   const { exitCode, timedOut, stdout: output } = gate;
-  return { exitCode, timedOut, output, ...(!removed && { keptSandbox: sandbox }) };
+  return { exitCode, timedOut, output, repeat, keptSandboxes: removed ? [] : [sandbox] };
 }

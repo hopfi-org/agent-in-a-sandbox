@@ -113,7 +113,7 @@ export async function reviewAndFix(input: Input): Promise<Reviewed | Outcome> {
           if (sbx.interrupted.aborted) return notFixed({ reason: interruptedText });
           return withoutFix(`No verdict could be reached on the fix. ${(error as Error).message}`, unresolved);
         }
-        if (fixed.keptSandbox !== undefined) couldNotDelete(fixed.keptSandbox);
+        fixed.keptSandboxes?.forEach(couldNotDelete);
         if (!fixed.passed) {
           if (sbx.interrupted.aborted) return notFixed({ reason: interruptedText });
           return withoutFix(`Verdict on the fix: fail. ${fixed.reason}`, unresolved);
