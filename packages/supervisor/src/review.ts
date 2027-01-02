@@ -137,6 +137,7 @@ export async function runReviews(input: ReviewInput): Promise<ReviewsResult> {
     for (const review of open) {
       for (let number = 1; done[review] === undefined; ) {
         if (interrupted()) return stopped(interruptedText);
+        log.enter("reviews");
         const result = await tryReview(input, review, keptSandboxes);
         // Kept even if the run was interrupted meanwhile: it needn't be done again.
         if (result.ok) {

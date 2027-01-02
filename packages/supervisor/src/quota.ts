@@ -16,20 +16,22 @@ export interface QuotaWindow {
 export interface Quota {
   /** The windows as last reported. Empty before anything is known, and always for a program without limits. */
   windows(): QuotaWindow[];
+  /** Calls the listener each time the windows may have changed. */
+  onChange(listener: () => void): void;
 }
 
 /** The windows as they are now: one whose reset time has come counts as unused. */
-function windowsAt(quota: Quota, now: Date): QuotaWindow[] {
+export function windowsAt(quota: Pick<Quota, "windows">, now: Date): QuotaWindow[] {
   return quota
     .windows()
     .map((window) => (window.resetTime !== undefined && window.resetTime <= now ? { name: window.name, used: 0 } : window));
 }
 
-const shownTime = (time: Date) => time.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
+export const shownTime = (time: Date) => time.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
 const percent = (used: number) => `${String(Math.round(used * 100))}%`;
 
 /** How much of each window is used, a text for each one that is known. */
-export const quotaUse = (quota: Quota, now: Date): string[] =>
+export const quotaUse = (quota: Pick<Quota, "windows">, now: Date): string[] =>
   windowsAt(quota, now).map(
     ({ name, used, resetTime }) => `${name}: ${percent(used)}${resetTime === undefined ? "" : `, resets on ${shownTime(resetTime)}`}`,
   );
@@ -105,6 +107,7 @@ export async function waitForReset(
 ): Promise<void> {
   say(`${reason} Waiting until then.`);
   log.record("quota.waiting", { until, reason });
+  log.enter("waiting-for-quota", until);
   await clock.waitUntil(until, interrupted);
   interrupted.throwIfAborted();
   log.record("quota.waited");

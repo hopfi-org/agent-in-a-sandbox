@@ -5,6 +5,7 @@ import { ConfigError, configFileName, parseConfig, type Overrides } from "./conf
 import { liveCheck } from "./live-check.ts";
 import { run } from "./run.ts";
 import type { Parts } from "./runner.ts";
+import { showStatus } from "./status.ts";
 import { workThrough } from "./work-spec.ts";
 
 const usage = `Usage: autopilot <command>
@@ -17,6 +18,8 @@ const usage = `Usage: autopilot <command>
   live-check <repo>
                 check Autopilot against the real sbx, Claude and GitHub,
                 in a throwaway GitHub repo
+  status        show what Autopilot is doing right now
+      --json                          as one JSON object
   --version     print the version
   config        check ${configFileName} here and print the settings in effect`;
 
@@ -42,6 +45,10 @@ async function carryOut(args: string[], parts: Parts): Promise<number> {
     return workThrough(Number(target), process.cwd(), parts);
   }
   if (name === "live-check" && target !== undefined && !target.startsWith("-") && rest.length === 0) return liveCheck(target, parts);
+
+  if (name === "status" && (args.length === 1 || (args.length === 2 && target === "--json"))) {
+    return showStatus(args.length === 2, parts.clock);
+  }
 
   const command = args.length === 1 ? args[0] : undefined;
 

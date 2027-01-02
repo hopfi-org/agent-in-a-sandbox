@@ -7,6 +7,7 @@ import { autopilotHome } from "./home.ts";
 import { listenForInterruption } from "./interruption.ts";
 import { acquireLock } from "./lock.ts";
 import { exitCodes, LastingProblem, reportOf, type Outcome } from "./outcome.ts";
+import { RunStatus, runLock, type Subject } from "./run-status.ts";
 import type { Parts } from "./runner.ts";
 import { complain, say } from "./say.ts";
 import { Sbx } from "./sbx.ts";
@@ -27,6 +28,8 @@ export interface Session {
 interface SessionInput {
   /** What the log's name says the command is about, such as `ticket-3`. */
   about: string;
+  /** What `autopilot status` says the command is about. */
+  subject: Subject;
   /** What the log's first event says. */
   started: object;
   parts: Parts;
@@ -38,21 +41,36 @@ interface SessionInput {
  * Carries out a command that works on tickets, as the only one at a time. It can
  * be interrupted, keeps an event log, reports how it ended and returns the exit code.
  */
-export async function inSession({ about, started, parts, closing }: SessionInput, perform: (session: Session) => Promise<Outcome>): Promise<number> {
+export async function inSession({ about, subject, started, parts, closing }: SessionInput, perform: (session: Session) => Promise<Outcome>): Promise<number> {
   const home = autopilotHome();
   let log: EventLog | undefined;
   let awake: Awake | undefined;
   let outcome: Outcome;
   const interruption = listenForInterruption();
   const finished: string[] = [];
+  /** What lets go of the locks, in that order. */
+  const locks: (() => void)[] = [];
+  /** Carries the command out, as the only one at a time. */
+  const alone = async (log: EventLog, carryOut: () => Promise<Outcome>): Promise<Outcome> => {
+    const release = acquireLock(runLock(home));
+    if (!release) return { kind: "stopped early", message: "Another run is active." };
+    locks.push(release);
+    const recorded = new RunStatus({ ...subject, home, clock: parts.clock, quota: parts.quota, log: log.path });
+    log.status = recorded;
+    // Let go of first: the record is only this run's while it holds the run lock.
+    locks.unshift(() => { recorded.release(); });
+    interruption.signal.addEventListener("abort", () => { recorded.enter("stopping"); }, { once: true });
+    return carryOut();
+  };
   try {
     const time = new Date().toISOString().replaceAll(":", "-");
     log = new EventLog(join(home, "logs", `${time}-${about}-${randomBytes(2).toString("hex")}.jsonl`));
     log.record("run.started", started);
     const sbx = new Sbx(parts.programs, log, interruption.signal);
     const keptAwake = (awake = new Awake(parts.programs, log));
+    const session = { home, log, sbx, parts, awake: keptAwake, finished };
     outcome = await Promise.race([
-      locked(home, () => perform({ home, log: log as EventLog, sbx, parts, awake: keptAwake, finished })),
+      alone(log, () => perform(session)),
       once(interruption.insisted, "abort").then(() => {
         // First, or it would seem to have failed.
         keptAwake.allowSleep();
@@ -62,35 +80,31 @@ export async function inSession({ about, started, parts, closing }: SessionInput
   } catch (error) {
     outcome = { kind: "stopped early", message: (error as Error).message };
   }
-  // Otherwise this process would wait for a program that waits for this process.
-  awake?.allowSleep();
+  try {
+    log?.status?.enter("stopping");
+    // Otherwise this process would wait for a program that waits for this process.
+    awake?.allowSleep();
 
-  say(`${reportOf(outcome)}${log ? `\nEvent log: ${log.path}` : ""}`);
-  // Recorded after it is reported, so that a failing disk can't swallow the outcome.
-  try {
-    log?.record("run.outcome", { outcome: outcome.kind, message: outcome.message });
-  } catch (error) {
-    complain(`The event log could not be written: ${(error as Error).message}`);
-  }
-  try {
-    if (log) await closing?.(log, interruption.insisted);
-  } catch (error) {
-    // How the command ended is settled.
-    complain((error as Error).message);
-  }
-  interruption.stopListening();
-  // What was abandoned would otherwise go on in the background.
-  if (interruption.insisted.aborted) process.exit(exitCodes[outcome.kind]);
-  return exitCodes[outcome.kind];
-}
-
-async function locked(home: string, perform: () => Promise<Outcome>): Promise<Outcome> {
-  const release = acquireLock(join(home, "run.lock"));
-  if (!release) return { kind: "stopped early", message: "Another run is active." };
-  try {
-    return await perform();
+    say(`${reportOf(outcome)}${log ? `\nEvent log: ${log.path}` : ""}`);
+    // Recorded after it is reported, so that a failing disk can't swallow the outcome.
+    try {
+      log?.record("run.outcome", { outcome: outcome.kind, message: outcome.message });
+    } catch (error) {
+      complain(`The event log could not be written: ${(error as Error).message}`);
+    }
+    try {
+      if (log) await closing?.(log, interruption.insisted);
+    } catch (error) {
+      // How the command ended is settled.
+      complain((error as Error).message);
+    }
+    interruption.stopListening();
+    // What was abandoned would otherwise go on in the background.
+    if (interruption.insisted.aborted) process.exit(exitCodes[outcome.kind]);
+    return exitCodes[outcome.kind];
   } finally {
-    release();
+    // Only now: as long as this process goes on, the run is active.
+    for (const letGo of locks) letGo();
   }
 }
 

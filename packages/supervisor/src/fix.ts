@@ -72,6 +72,7 @@ export async function runFix({ ticket, clone, config, sbx, log, attempt, finding
   const interrupted = () => sbx.interrupted.aborted;
   if (interrupted()) return { kind: "stopped", reason: interruptedText, kept: "" };
 
+  log.enter("fix-round");
   const { runner, programs } = parts;
   const branch = await freeBranch(programs, clone, `${attempt.branch}-fix`);
   const sandbox = sandboxName(`ticket-${String(ticket.number)}-fix`);
