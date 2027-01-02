@@ -207,6 +207,16 @@ test("gives the next attempt the question, collaborators' answers and the earlie
   expect(repo.ticket().labels).toEqual(["ready-for-agent"]);
 });
 
+test("still prints the question when the commits can't be fetched", async () => {
+  const repo = targetRepo({ scenario: { agent: asks("Which size?"), breakRemote: true } });
+
+  const run = await repo.run();
+
+  expect(run.exitCode, run.stdout).toBe(12);
+  expect(run.stdout).toContain("Which size?");
+  expect(repo.sandboxes()).toHaveLength(1);
+});
+
 test("finishes a question in the next run, without another attempt or comment, when the run was killed right after posting it", async () => {
   const repo = targetRepo({ scenario: { agent: asks("Which colour?") }, github: { ...gitHubWith(), trouble: "killed" } });
   expect((await repo.run()).exitCode).toBe(null);

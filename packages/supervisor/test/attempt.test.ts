@@ -19,6 +19,10 @@ test("numbers an attempt after every branch there is, and offers the work that i
 
   expect(await nextBranch(programs, clone, 3)).toEqual({ number: 1, branch: "autopilot/ticket-3-attempt-1" });
   expect(await findEarlierWork(programs, clone, 3, base)).toBeUndefined();
+  // An attempt that left no commits of its own left no work.
+  git(clone, "branch", "autopilot/ticket-3-attempt-1");
+  expect(await findEarlierWork(programs, clone, 3, base)).toBeUndefined();
+  git(clone, "branch", "--delete", "autopilot/ticket-3-attempt-1");
 
   const commit = git(clone, "commit-tree", "HEAD^{tree}", "-p", base, "-m", "from another computer");
   git(clone, "update-ref", "refs/remotes/origin/autopilot/ticket-3-attempt-4", commit);
