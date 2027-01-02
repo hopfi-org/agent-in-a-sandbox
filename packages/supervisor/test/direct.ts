@@ -5,16 +5,23 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { onTestFinished, vi } from "vitest";
+import { runAgent, type Assignment } from "../src/agent.ts";
+import { claudeRunner } from "../src/claude.ts";
+import { parseConfig, type Config } from "../src/config.ts";
 import { EventLog } from "../src/event-log.ts";
 import { githubTracker } from "../src/github.ts";
 import { KeptNotes } from "../src/kept-notes.ts";
-import type { Finished, Programs } from "../src/process.ts";
+import type { Finished, Options, Programs } from "../src/process.ts";
 import type { PullRequestInput } from "../src/pull-request.ts";
-import type { Reviews } from "../src/review.ts";
+import { runReviews, type ReviewInput, type Reviews } from "../src/review.ts";
+import type { Parts, Step, StepResult } from "../src/runner.ts";
 import { Sbx } from "../src/sbx.ts";
+import { findSetupProblem } from "../src/setup.ts";
 import { emptyDirectory } from "./autopilot.ts";
+import { fakeParts, type TestParts } from "./fakes.ts";
 import { gh } from "./stand-ins/gh.ts";
 import type { GitHub, Issue } from "./stand-ins/gh.ts";
+import { sbx as sbxStandIn, type Scenario } from "./stand-ins/sbx.ts";
 import { gitHubWith } from "./tickets.ts";
 
 /** The commit that every branch is at, as far as the `gh` stand-in is asked here. */
@@ -112,20 +119,136 @@ export async function gitHubDirectly(github: GitHub = gitHubWith(), { commits = 
   };
 }
 
-/** `sbx` that keeps what it was asked to do, and does all of it except these commands. */
-export function fakeSbx({ fail = [] as string[], interrupted = new AbortController().signal } = {}) {
+/** What `sbx` says to one call, in place of doing what it was asked. Undefined leaves it at that. */
+type Answer = (args: string[], options: Options) => Finished | Promise<Finished> | undefined;
+
+const noAnswer: Answer = () => undefined;
+
+/** `sbx` that keeps what it was asked to do, and does all of it except these commands and what it has an answer for. */
+export function fakeSbx({ fail = [] as string[], interrupted = new AbortController().signal, answer = noAnswer } = {}) {
   const calls: string[][] = [];
   const programs: Programs = {
-    execute(program, args) {
+    execute(program, args, options = {}) {
       if (program !== "sbx") return Promise.reject(new Error(`No test expects ${program} ${args.join(" ")}.`));
       calls.push(args);
-      const failed = fail.includes(args[0] ?? "");
-      return Promise.resolve(failed ? { exitCode: 1, stdout: "", stderr: "fake failure" } : done());
+      if (fail.includes(args[0] ?? "")) return Promise.resolve({ exitCode: 1, stdout: "", stderr: "fake failure" });
+      return Promise.resolve(answer(args, options) ?? done());
     },
     killAll: () => undefined,
   };
   const { log, events } = testLog();
   return { calls, programs, log, events, sbx: new Sbx(programs, log, interrupted) };
+}
+
+/** What the setup check finds with the `sbx` stand-in on a machine like this. */
+export async function setupWith(scenario: Scenario = {}) {
+  const directory = emptyDirectory();
+  writeFileSync(join(directory, "scenario.json"), JSON.stringify(scenario));
+  const impossible = () => Promise.reject(new Error("A test of this has to be end-to-end."));
+  const standIn = sbxStandIn(impossible);
+  const answer = async (args: string[]): Promise<Finished> => {
+    const output = { stdout: "", stderr: "" };
+    const exitCode = await standIn({
+      args,
+      cwd: directory,
+      env: { STANDIN_SBX: directory },
+      input: () => "",
+      write: (text) => void (output.stdout += text),
+      writeError: (text) => void (output.stderr += text),
+      run: impossible,
+      pause: impossible,
+      waitFor: impossible,
+      hang: impossible,
+      killSupervisor: impossible,
+    });
+    return { exitCode, ...output };
+  };
+  const { sbx, calls } = fakeSbx({ answer });
+  return { problem: await findSetupProblem(sbx), calls };
+}
+
+/** What one step of the Claude runner makes of a Claude Code that prints these events and ends like this. */
+export async function claudeSaying(events: unknown[], exitCode = 0, claude = claudeRunner()) {
+  const { sbx, log } = fakeSbx({
+    answer: (_args, { onLine }) => {
+      for (const event of events) onLine?.(JSON.stringify(event));
+      return { exitCode, stdout: "", stderr: "" };
+    },
+  });
+  const step = { name: "planning", sandbox: "sandbox-1", model: "sonnet", prompt: "Plan.", seconds: 60 } as const;
+  const result = await claude.runner.run(step, { sbx, log });
+  return { result, windows: claude.quota.windows(), claude };
+}
+
+/** What the outermost level would hand over, for a call that needs no more than `sbx`. */
+export const partsWith = (programs: Programs, parts: Partial<TestParts> & Parameters<typeof fakeParts>[0] = {}): Parts => ({
+  ...fakeParts(parts),
+  programs,
+  startAutopilot: () => Promise.reject(new Error("No test needs this here.")),
+});
+
+/** The settings of a target repo that names only these. */
+export const configWith = (settings: Partial<Config> = {}): Config => parseConfig(JSON.stringify({ gate: "gate.sh", ...settings }));
+
+const plainTicket = { number: 3, body: "A thing.", comments: [], allowedProtectedPaths: [] };
+
+interface AgentRun extends Partial<TestParts> {
+  config?: Partial<Config>;
+  assignment?: Partial<Assignment>;
+}
+
+/** Runs the agent's two steps with a runner that answers like this, and tells which steps it was given. */
+export async function agentDirectly(answers: NonNullable<Parameters<typeof fakeParts>[0]>["answers"] = {}, { config, assignment, ...parts }: AgentRun = {}) {
+  const { sbx, log, programs } = fakeSbx();
+  const given = partsWith(programs, { answers, ...parts });
+  const steps: Step[] = [];
+  const noting: Parts["runner"] = {
+    hosts: given.runner.hosts,
+    run(step, context) {
+      steps.push(step);
+      return given.runner.run(step, context);
+    },
+  };
+  const result = await runAgent(
+    { ...given, runner: noting },
+    { sandbox: "sandbox-1", sbx, log },
+    { ticket: plainTicket, earlierBranch: undefined, lastFailure: undefined, ...assignment },
+    configWith(config),
+  );
+  return { result, steps };
+}
+
+/** Which review a step was told to do. */
+export const partOf = (prompt: string) => /the part "(\w+)"/.exec(prompt)?.[1] ?? "";
+
+interface ReviewRun extends Partial<TestParts> {
+  /** `sbx` fails these commands. */
+  fail?: string[];
+  interrupted?: AbortSignal;
+  input?: Partial<ReviewInput>;
+}
+
+/** Runs the three reviews with a runner that answers like this. */
+export async function reviewsDirectly(
+  how: (step: Step, part: string, count: number) => StepResult = () => ({ ok: true, text: "", structured: { findings: [] } }),
+  { fail = [], interrupted, input, ...testParts }: ReviewRun = {},
+) {
+  const fake = fakeSbx({ fail, ...(interrupted && { interrupted }) });
+  /** Each try of a review: what it was given. */
+  const tries: (Step & { part: string })[] = [];
+  const review = (step: Step) => {
+    const part = partOf(step.prompt);
+    tries.push({ ...step, part });
+    return how(step, part, tries.filter((earlier) => earlier.part === part).length);
+  };
+  const printed = printing();
+  const result = await runReviews({
+    ...{ ticket: plainTicket, spec: undefined, clone: "clone", base: "base123", tip: "tip456", unresolved: [], knownNotes: [], done: {} },
+    ...{ onDone: () => undefined, model: "sonnet", longestQuotaWaitHours: 1, sbx: fake.sbx, log: fake.log },
+    parts: partsWith(fake.programs, { answers: { review }, ...testParts }),
+    ...input,
+  });
+  return { ...fake, result, tries, printed, parts: tries.map(({ part }) => part), sandboxesUsed: tries.map(({ sandbox }) => sandbox) };
 }
 
 /** What is printed from now on until the test ends. */

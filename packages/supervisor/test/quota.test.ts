@@ -1,123 +1,77 @@
 import { expect, test } from "vitest";
 import { claudeRunner } from "../src/claude.ts";
-import type { QuotaWindow } from "../src/quota.ts";
+import { endWithoutVerdict } from "../src/attempt.ts";
+import { attemptShare, pauseAfterUsedUp, type QuotaWindow } from "../src/quota.ts";
 import type { StepResult } from "../src/runner.ts";
-import { fakeClock, fakeNotifier, fakeParts, fakeQuota } from "./fakes.ts";
+import { agentDirectly, claudeSaying, configWith, reviewsDirectly } from "./direct.ts";
+import { fakeClock, fakeNotifier, fakeQuota } from "./fakes.ts";
 import { git, targetRepo } from "./target-repo.ts";
 
-type Repo = ReturnType<typeof targetRepo>;
-
 const branch = "autopilot/ticket-3-attempt-1";
-
-/** The run stopped, and nothing was posted, counted or taken from the ticket. */
-function expectStopped(repo: Repo, run: { exitCode: number | null; stdout: string }) {
-  expect(run.exitCode, run.stdout).toBe(12);
-  expect(run.stdout).toContain("Stopped early: ");
-  expect(repo.failures()).toEqual([]);
-  expect(repo.ticket()).toMatchObject({ labels: ["ready-for-agent"], comments: [] });
-  expect(repo.pullRequests()).toEqual([]);
-}
-
-const usedUp: StepResult = { ok: false, reason: "Nothing is left.", timedOut: false, outOfQuota: true };
 const at = (time: string) => new Date(time);
+/** A time as the user reads it: without a zone, so that it is shown as written wherever the test runs. */
+const here = (time: string) => new Date(time);
+const usedUp: StepResult = { ok: false, reason: "Nothing is left.", timedOut: false, outOfQuota: true };
+const resetting = fakeQuota({ name: "daily", used: 1, resetTime: here("2030-05-02T06:30:00") });
 
-/** A quota that is used up, with these windows, by the step that answers with this. */
-function usedUpBy(...windows: QuotaWindow[]) {
-  const quota = fakeQuota();
-  const runOut = () => {
-    quota.set(...windows);
-    return usedUp;
-  };
-  return { quota, runOut };
-}
+test.each(["planning", "implementation"] as const)("says when a used-up quota resets, in the %s step, and starts no further one", async (name) => {
+  const { result, steps } = await agentDirectly({ [name]: usedUp }, { quota: resetting });
 
-test.each(["planning", "implementation", "review"] as const)("stops early and says when a used-up quota resets, in the %s step", async (step) => {
-  const repo = targetRepo();
-  const { quota, runOut } = usedUpBy({ name: "daily", used: 1, resetTime: at("2030-05-02T06:30:00Z") });
-
-  const run = await repo.runHere(fakeParts({ quota, answers: { [step]: runOut } }));
-
-  expectStopped(repo, run);
-  expect(run.stdout).toContain("Nothing is left. It resets on 2 May 2030, 06:30.");
-  expect(repo.agentCalls()).toEqual([]);
+  const reason = `The ${name} step failed. Nothing is left. It resets on 2 May 2030, 06:30. That is more than 6 hours away.`;
+  expect(result).toEqual({ kind: "out of quota", pause: { kind: "end", reason } });
+  expect(steps.at(-1)?.name).toBe(name);
 });
 
-test("stops early and says when a used-up quota resets, in the fix round", async () => {
-  const repo = targetRepo();
-  const { quota, runOut } = usedUpBy({ name: "daily", used: 1, resetTime: at("2030-05-02T06:30:00Z") });
-  const finding = { level: "must fix", place: "a.txt", explanation: "It is wrong.", reason: "The ticket says so." };
-  const review: StepResult = { ok: true, text: "", structured: { findings: [finding] } };
+test("names no reset when a step fails for another reason", async () => {
+  const { result } = await agentDirectly({ planning: { ...usedUp, reason: "It crashed.", outOfQuota: false } }, { quota: resetting });
 
-  const run = await repo.runHere(fakeParts({ quota, answers: { review, fix: runOut } }));
-
-  expectStopped(repo, run);
-  expect(run.stdout).toContain("Nothing is left. It resets on 2 May 2030, 06:30.");
-  expect(run.stdout).toContain("the fix round didn't finish");
+  expect(result).toEqual({ kind: "broke off", reason: "The planning step failed. It crashed." });
 });
 
-test("names the last reset when several quota windows are used up", async () => {
-  const repo = targetRepo();
-  const { quota, runOut } = usedUpBy(
-    { name: "daily", used: 1, resetTime: at("2030-05-02T06:30:00Z") },
-    { name: "monthly", used: 1, resetTime: at("2030-05-20T08:00:00Z") },
-    { name: "hourly", used: 1, resetTime: at("2030-05-01T13:00:00Z") },
-    { name: "yearly", used: 0.89, resetTime: at("2030-12-31T08:00:00Z") },
+test("ends the run, and doesn't count the attempt, when the reset of a used-up quota is too far away", () => {
+  const outcome = endWithoutVerdict({
+    result: { kind: "out of quota", pause: { kind: "end", reason: "Nothing is left. It resets on 2 May 2030, 06:30." } },
+    ...{ work: "Where the work is.", branch, interrupted: false, outOfTime: { branch, reason: "Out of time." } },
+  });
+
+  expect(outcome).toEqual({ kind: "stopped early", message: "Nothing is left. It resets on 2 May 2030, 06:30.\nWhere the work is.", lasting: true });
+});
+
+test("stops the reviews and says when a used-up quota resets", async () => {
+  const { result, parts } = await reviewsDirectly(() => usedUp, { quota: resetting });
+
+  expect(result).toMatchObject({ kind: "stopped", lasting: true });
+  expect(result.kind === "stopped" && result.reason).toContain("Nothing is left. It resets on 2 May 2030, 06:30.");
+  expect(parts).toEqual(["Standards"]);
+});
+
+const afterUsedUp = (...windows: QuotaWindow[]) => {
+  const parts = { quota: fakeQuota(...windows), clock: fakeClock("2030-05-01T12:00:00") };
+  const limits = configWith();
+  return pauseAfterUsedUp("Nothing is left.", attemptShare(limits), parts, limits);
+};
+
+test("names the last reset when several quota windows are used up", () => {
+  const pause = afterUsedUp(
+    { name: "daily", used: 1, resetTime: here("2030-05-02T06:30:00") },
+    { name: "monthly", used: 1, resetTime: here("2030-05-20T08:00:00") },
+    { name: "hourly", used: 1, resetTime: here("2030-05-01T13:00:00") },
+    { name: "yearly", used: 0.89, resetTime: here("2030-12-31T08:00:00") },
   );
 
-  const run = await repo.runHere(fakeParts({ quota, answers: { planning: runOut } }));
-
-  expectStopped(repo, run);
-  expect(run.stdout).toContain("It resets on 20 May 2030, 08:00.");
+  expect(pause.reason).toContain("It resets on 20 May 2030, 08:00.");
 });
 
 test.each<[string, QuotaWindow[]]>([
   ["nothing is known about the quota", []],
   ["the reset of the used-up window isn't known", [{ name: "daily", used: 1 }]],
-  ["the used-up window has just been reset", [{ name: "daily", used: 1, resetTime: at("2030-05-01T12:00:00Z") }]],
-])("stops early without a reset time when %s", async (_case, windows) => {
-  const repo = targetRepo();
-  const { quota, runOut } = usedUpBy(...windows);
-
-  const run = await repo.runHere(fakeParts({ quota, answers: { planning: runOut } }));
-
-  expectStopped(repo, run);
-  expect(run.stdout).toContain("Nothing is left. It isn't known when it resets.");
-  expect(run.stdout).not.toContain("It resets on");
+  ["the used-up window has just been reset", [{ name: "daily", used: 1, resetTime: here("2030-05-01T12:00:00") }]],
+])("names no reset time when %s", (_case, windows) => {
+  expect(afterUsedUp(...windows)).toEqual({ kind: "end", reason: "Nothing is left. It isn't known when it resets." });
 });
 
-test("names no reset when a step fails for another reason", async () => {
-  const repo = targetRepo();
-  const quota = fakeQuota();
-  const planning = (): StepResult => {
-    quota.set({ name: "daily", used: 1, resetTime: at("2030-05-02T06:30:00Z") });
-    return { ...usedUp, reason: "It crashed.", outOfQuota: false };
-  };
-
-  const run = await repo.runHere(fakeParts({ quota, answers: { planning } }));
-
-  expectStopped(repo, run);
-  expect(run.stdout).toContain("It crashed.");
-  expect(run.stdout).not.toContain("It resets on");
-});
-
-test("opens a pull request with an agent program that has no limits", async () => {
-  const repo = targetRepo();
-
-  const run = await repo.runHere(fakeParts());
-
-  expect(run.exitCode, run.stdout).toBe(0);
-  expect(repo.pullRequests()).toHaveLength(1);
-  expect(Object.keys(repo.remoteBranches())).toContain(branch);
-});
-
-/** Runs the ticket with the real Claude runner, whose agent reports this about the quota in both steps. */
-async function reporting(info: unknown, usedUpIn?: "planning", time = "2026-12-31T12:00:00Z") {
-  const repo = targetRepo({ scenario: { agent: { quotaInfo: info, ...(usedUpIn && { quota: usedUpIn }) } } });
-  const { runner, quota } = claudeRunner();
-  const before = quota.windows();
-  const run = await repo.runHere({ runner, quota, clock: fakeClock(time), notifier: fakeNotifier() });
-  return { repo, run, before, windows: quota.windows() };
-}
+const quotaReport = (info: unknown) => ({ type: "rate_limit_event", rate_limit_info: info });
+const planned = { type: "result", is_error: false, result: "Plan." };
 
 // As real Claude Code sent it.
 const real = {
@@ -131,10 +85,11 @@ const real = {
 };
 
 test("learns the two quota windows from what Claude Code reports", async () => {
-  const { run, before, windows } = await reporting(real);
+  expect(claudeRunner().quota.windows()).toEqual([]);
 
-  expect(run.exitCode, run.stdout).toBe(0);
-  expect(before).toEqual([]);
+  const { result, windows } = await claudeSaying([quotaReport(real), planned]);
+
+  expect(result).toMatchObject({ ok: true, text: "Plan." });
   expect(windows).toEqual([
     { name: "5-hour", used: 0.02, resetTime: at("2026-12-31T13:10:00Z") },
     { name: "weekly", used: 0.08, resetTime: at("2027-01-06T15:00:00Z") },
@@ -154,11 +109,13 @@ test.each<[string, unknown, QuotaWindow[]]>([
     [{ name: "5-hour", used: 0.5 }, { name: "weekly", used: 0.1 }],
   ],
 ])("goes on when Claude Code reports %s", async (_case, info, known) => {
-  const { run, windows } = await reporting(info);
+  const { result, windows } = await claudeSaying([quotaReport(info), planned]);
 
-  expect(run.exitCode, run.stdout).toBe(0);
+  expect(result).toMatchObject({ ok: true });
   expect(windows).toEqual(known);
 });
+
+const rejectedRun = [{ type: "result", is_error: true, result: "Claude AI usage limit reached" }];
 
 test.each<[string, object, QuotaWindow[]]>([
   [
@@ -184,35 +141,34 @@ test.each<[string, object, QuotaWindow[]]>([
     { status: "rejected", resetsAt: 1798722600, rateLimitType: "lunar" },
     [{ name: "lunar", used: 1, resetTime: at("2026-12-31T13:10:00Z") }],
   ],
-])("stops early with the reset time when Claude Code is rejected and reports %s", async (_case, info, known) => {
-  const { repo, run, windows } = await reporting(info, "planning", "2026-12-31T05:00:00Z");
+])("takes the quota for used up, with its reset time, when Claude Code is rejected and reports %s", async (_case, info, known) => {
+  const { result, windows } = await claudeSaying([quotaReport(info), ...rejectedRun], 1);
 
-  expectStopped(repo, run);
-  expect(run.stdout).toContain("The Claude quota is used up. It resets on 31 Dec 2026, 13:10.");
+  expect(result).toMatchObject({ ok: false, reason: "The Claude quota is used up.", outOfQuota: true });
   expect(windows).toEqual(known);
+  const parts = { quota: fakeQuota(...windows), clock: fakeClock("2026-12-31T05:00:00Z") };
+  expect(pauseAfterUsedUp("Used up.", 1, parts, configWith()).reason).toMatch(/^Used up\. It resets on /);
 });
 
 test("no longer takes a window for full once Claude Code is allowed to go on", async () => {
-  const { runner, quota } = claudeRunner();
-  const clock = fakeClock("2026-12-31T12:00:00Z");
-  const rejected = { status: "rejected", rateLimitType: "five_hour" };
-  const repo = targetRepo({ scenario: { agent: { quota: "planning", quotaInfo: rejected } } });
-  await repo.runHere({ runner, quota, clock, notifier: fakeNotifier() });
-  expect(quota.windows()).toEqual([{ name: "5-hour", used: 1 }]);
+  const rejected = await claudeSaying([quotaReport({ status: "rejected", rateLimitType: "five_hour" }), ...rejectedRun], 1);
+  expect(rejected.windows).toEqual([{ name: "5-hour", used: 1 }]);
 
-  repo.scenario({ agent: { quotaInfo: { status: "allowed", rateLimitType: "five_hour" } } });
-  // Autopilot itself would start nothing now, as it doesn't know when the window resets.
-  const run = await repo.runHere({ runner, quota: fakeQuota(), clock, notifier: fakeNotifier() });
+  const allowed = await claudeSaying([quotaReport({ status: "allowed", rateLimitType: "five_hour" }), planned], 0, rejected.claude);
 
-  expect(run.exitCode, run.stdout).toBe(0);
-  expect(quota.windows()).toEqual([]);
+  expect(allowed.windows).toEqual([]);
 });
 
-test("keeps what was committed before the quota was used up", async () => {
-  const repo = targetRepo();
+test("stops early when the quota is used up, keeps what was committed, and posts and counts nothing", async () => {
+  const quotaInfo = { status: "rejected", resetsAt: 1798722600, rateLimitType: "five_hour" };
+  const repo = targetRepo({ scenario: { agent: { quota: "implementation", quotaInfo } } });
 
-  const run = await repo.runHere(fakeParts({ answers: { implementation: usedUp } }));
+  const run = await repo.runHere({ ...claudeRunner(), clock: fakeClock("2026-12-31T05:00:00Z"), notifier: fakeNotifier() });
 
-  expectStopped(repo, run);
+  expect(run.exitCode, run.stdout).toBe(12);
+  expect(run.stdout).toContain("Stopped early: The implementation step failed. The Claude quota is used up. It resets on 31 Dec 2026, 13:10.");
   expect(git(repo.ownClone(), "log", "--format=%s", `main..${branch}`)).toBe("Do the ticket");
+  expect(repo.failures()).toEqual([]);
+  expect(repo.ticket()).toMatchObject({ labels: ["ready-for-agent"], comments: [] });
+  expect(repo.pullRequests()).toEqual([]);
 });
