@@ -114,12 +114,8 @@ export class Summary {
     }
   }
 
-  private known(): { name: string; url: string; entry: Entry }[] {
-    const unknown: Entry = { kind: "waiting", reason: "its state isn't known", onlyBlocked: false };
-    return this.tickets.map(({ name, url }) => ({ name, url, entry: this.entries.get(url) ?? unknown }));
-  }
-
-  private text(warning?: string): string {
+  /** What `show` prints and saves, without the line that names its file. */
+  text(warning?: string): string {
     const { spec, quota, clock } = this.input;
     const all = this.known();
     const pulls = all.flatMap(({ name, entry }) =>
@@ -158,6 +154,11 @@ export class Summary {
         .flatMap(([title, lines, advice]) => [`## ${title}`, ...(advice === undefined ? [] : [advice]), lines.join("\n")]),
     ];
     return printable(parts.join("\n\n"));
+  }
+
+  private known(): { name: string; url: string; entry: Entry }[] {
+    const unknown: Entry = { kind: "waiting", reason: "its state isn't known", onlyBlocked: false };
+    return this.tickets.map(({ name, url }) => ({ name, url, entry: this.entries.get(url) ?? unknown }));
   }
 }
 

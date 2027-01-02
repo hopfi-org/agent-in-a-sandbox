@@ -82,17 +82,40 @@ async function attemptBranches(programs: Programs, clone: string, ticket: number
     .sort((one, other) => one.number - other.number || Number(one.local) - Number(other.local));
 }
 
-async function nextBranch(programs: Programs, clone: string, ticket: number): Promise<{ number: number; branch: string }> {
+/** The number and branch of the ticket's next attempt. */
+export async function nextBranch(programs: Programs, clone: string, ticket: number): Promise<{ number: number; branch: string }> {
   const number = ((await attemptBranches(programs, clone, ticket)).at(-1)?.number ?? 0) + 1;
   return { number, branch: `${branchPrefix(ticket)}${String(number)}` };
 }
 
 /** The latest attempt so far that left commits which aren't on `main`. */
-async function findEarlierWork(programs: Programs, clone: string, ticket: number, base: string) {
+export async function findEarlierWork(programs: Programs, clone: string, ticket: number, base: string) {
   const earlier = (await attemptBranches(programs, clone, ticket, `--no-merged=${base}`)).at(-1);
   // A sandbox's clone is only sure to hold the branches that are the clone's own.
   if (earlier?.local === false) await git(programs, clone, "branch", "--no-track", earlier.branch, earlier.commit);
   return earlier && { commit: earlier.commit, name: `earlier/${earlier.branch}` };
+}
+
+interface NotFetched {
+  /** Why the work couldn't be fetched. */
+  reason: string;
+  sandbox: string;
+  /** What the agent ended with, if it got that far. */
+  result: AgentResult | undefined;
+  /** What counts if that was the time limit. */
+  outOfTime: Failure;
+}
+
+/** How an attempt ends whose work couldn't be fetched: the sandbox that holds it is kept. */
+export function workNotFetched({ reason, sandbox, result, outOfTime }: NotFetched): FailedAttempt | Outcome {
+  const kept = ` The sandbox ${sandbox} is kept, so that its work can be rescued.`;
+  if (result?.kind === "timed out") {
+    return { kind: "failed", failure: outOfTime, report: `${reason}${kept}` };
+  }
+  const question = result?.kind === "question" ? `\nThe agent has a question: ${result.question}` : "";
+  const quota = result?.kind === "out of quota" ? `\n${result.pause.reason}` : "";
+  const lasting = result?.kind === "out of quota" && result.pause.kind === "end";
+  return { kind: "stopped early", message: `${reason}${kept}${question}${quota}`, ...(lasting && { lasting }) };
 }
 
 /**
@@ -152,14 +175,7 @@ export async function runAttempt({
     log.record("sandbox.kept", { sandbox });
     // Takes the branch name, so that the next attempt doesn't get the same one.
     await git(programs, clone, "branch", branch, base).catch(() => undefined);
-    const kept = ` The sandbox ${sandbox} is kept, so that its work can be rescued.`;
-    if (result?.kind === "timed out") {
-      return { kind: "failed", failure: outOfTime, report: `${reason}${kept}` };
-    }
-    const question = result?.kind === "question" ? `\nThe agent has a question: ${result.question}` : "";
-    const quota = result?.kind === "out of quota" ? `\n${result.pause.reason}` : "";
-    const lasting = result?.kind === "out of quota" && result.pause.kind === "end";
-    return { kind: "stopped early", message: `${reason}${kept}${question}${quota}`, ...(lasting && { lasting }) };
+    return workNotFetched({ reason, sandbox, result, outOfTime });
   }
 
   const left = (await removeSandbox(sbx, log, sandbox)) ? "" : ` The sandbox ${sandbox} could not be deleted.`;

@@ -79,7 +79,8 @@ export async function runAgent(
   return readResult(implementation.structured);
 }
 
-function readResult(result: unknown): AgentResult {
+/** What the implementation step's result says. */
+export function readResult(result: unknown): AgentResult {
   const { status, question, summary } = (result ?? {}) as { status?: unknown; question?: unknown; summary?: unknown };
   if (status === "finished") return { kind: "finished", summary: readSummary(summary) };
   if (status === "question" && typeof question === "string" && question.trim() !== "") {
@@ -123,7 +124,7 @@ function rejectionText({ branch, comments }: NonNullable<Ticket["rejected"]>): s
   ];
 }
 
-function assignmentText({ ticket, earlierBranch }: Assignment): string {
+export function assignmentText({ ticket, earlierBranch }: Assignment): string {
   const parts = [ticketText(ticket)];
   if (earlierBranch !== undefined) {
     parts.push(

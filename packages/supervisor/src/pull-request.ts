@@ -40,7 +40,8 @@ export async function openPullRequest(input: PullRequestInput): Promise<{ outcom
   let url: string;
   try {
     const commits = await subjects(programs, clone, base, tip);
-    const body = descriptionOf(ticket.number, reviewSection(reviews, why), summary, commits, verdict);
+    const { changes, protectedChanges } = verdict;
+    const body = descriptionOf({ ticket: ticket.number, reviews, summary, commits, changes, protectedChanges });
     await expectNoPullRequest(tracker, ticket.number);
     // A ticket with a pull request no longer waits for a human's answer.
     await tracker.removeLabel(ticket.number, blockedLabel);
@@ -121,7 +122,12 @@ async function open(tracker: Tracker, pullRequest: NewPullRequest, tip: string):
 /** The first line of each commit message, oldest first. */
 async function subjects(programs: Programs, clone: string, base: string, tip: string): Promise<string[]> {
   const messages = await git(programs, clone, "log", "--reverse", "--format=%B%x00", `${base}..${tip}`);
-  return messages.split("\0").map((message) => message.trim().split("\n")[0] ?? "").filter((line) => line !== "");
+  return subjectsIn(messages);
+}
+
+/** The first line of each message in what `git log --format=%B%x00` printed. */
+export function subjectsIn(log: string): string[] {
+  return log.split("\0").map((message) => message.trim().split("\n")[0] ?? "").filter((line) => line !== "");
 }
 
 /** Why the pull request is a draft, or null if it is ready for review. */
@@ -167,13 +173,19 @@ function shown(finding: Finding): string {
   return `${reviewNames[review]}${at}: ${words(explanation, 1_000)}${because}${answer}`;
 }
 
-function descriptionOf(
-  ticket: number,
-  reviewed: string[],
-  summary: string[],
-  commits: string[],
-  { changes, protectedChanges }: Verdict,
-): string {
+interface Described extends Pick<Verdict, "changes" | "protectedChanges"> {
+  /** The ticket's number. */
+  ticket: number;
+  reviews: Reviews;
+  /** The agent's points. */
+  summary: string[];
+  /** The first line of each commit message. */
+  commits: string[];
+}
+
+/** The description of the pull request. */
+export function descriptionOf({ ticket, reviews, summary, commits, changes, protectedChanges }: Described): string {
+  const reviewed = reviewSection(reviews, whyDraft(reviews));
   // Someone who looks for weakened tests has to see a moved one too.
   const tests = changes
     .filter(({ path, kind }) => kind !== "added" && isTest(path))

@@ -26,7 +26,7 @@ type SpecTicket = TrackedSpec["tickets"][number];
 
 /** Works through the tickets of a spec until all are closed, and returns the exit code. */
 export async function workThrough(spec: number, checkout: string, parts: Parts): Promise<number> {
-  const progress: Progress = { reported: new Map(), saidWhy: false, notified: false, summary: new Summary({ spec, ...parts }) };
+  const progress: Progress = { reported: new Map(), saidWhy: false, notifications: new Notifications(), summary: new Summary({ spec, ...parts }) };
   const closing = (log: EventLog, insisted: AbortSignal) => summarizeEnd({ spec, checkout, progress, log, programs: parts.programs, insisted });
   return inSession({ about: `spec-${String(spec)}`, started: { spec, checkout }, parts, closing }, async (session) => {
     const outcome = await workUntilOver(spec, checkout, session, progress).catch(outcomeOf);
@@ -110,13 +110,34 @@ async function workUntilOver(spec: number, checkout: string, session: Session, p
   }
 }
 
+/** Whether a wait is to be notified: one is enough, until there was work again. Trouble before an agent started doesn't count. */
+export class Notifications {
+  private notified = false;
+
+  /** The command waits for the user. Says whether to notify them now. */
+  waits(): boolean {
+    const due = !this.notified;
+    this.notified = true;
+    return due;
+  }
+
+  /** An agent started on a ticket, or passed work was continued. */
+  workBegan(): void {
+    this.notified = false;
+  }
+
+  /** A ticket ended. One that was refused says nothing about work: that may not have begun. */
+  ticketEnded(refused: boolean): void {
+    if (!refused) this.notified = false;
+  }
+}
+
 /** What the command remembers from one choice to the next. */
 interface Progress {
   reported: Reported;
   /** What the open tickets wait for was printed, and nothing has happened since. */
   saidWhy: boolean;
-  /** The user was notified, and no work was done since. Trouble before an agent started and tickets refused before any work don't count. */
-  notified: boolean;
+  notifications: Notifications;
   summary: Summary;
 }
 
@@ -161,8 +182,7 @@ async function workOnNext({ spec, origin, session, trouble, progress }: NextInpu
       summary.show(log.path);
     }
     progress.saidWhy = true;
-    if (!progress.notified) await notify(session, summary);
-    progress.notified = true;
+    if (progress.notifications.waits()) await notify(session, summary);
     session.awake.allowSleep();
     await waitForNextLook(session, waiting);
     return undefined;
@@ -179,7 +199,7 @@ async function workOnNext({ spec, origin, session, trouble, progress }: NextInpu
   };
   // At once: the ticket may still be refused, now or after trouble.
   const onWorking = () => {
-    progress.notified = false;
+    progress.notifications.workBegan();
   };
   const outcome = await workOn({
     ...{ session, number: next.number, overrides: {}, origin, tracker, keptNotes, specUrl: tracked.url },
@@ -198,10 +218,8 @@ async function workOnNext({ spec, origin, session, trouble, progress }: NextInpu
   }
   trouble.over();
   say(reportOf(result));
-  if (!result.refused) {
-    reported.set(next.number, approvalId);
-    progress.notified = false;
-  }
+  progress.notifications.ticketEnded(result.refused === true);
+  if (!result.refused) reported.set(next.number, approvalId);
   log.record("ticket.outcome", { ticket: next.number, outcome: result.kind, message: result.message });
   return undefined;
 }
@@ -214,7 +232,10 @@ interface ChoiceInput {
 }
 
 /** Tells the user that the command waits for them. Nothing depends on whether that works. */
-async function notify({ log, parts }: Session, summary: Summary): Promise<void> {
+export async function notify(
+  { log, parts }: { log: EventLog; parts: Pick<Parts, "notifier"> },
+  summary: Pick<Summary, "thingsToDo">,
+): Promise<void> {
   try {
     await parts.notifier.waiting(summary.thingsToDo());
   } catch (error) {
