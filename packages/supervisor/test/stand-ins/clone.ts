@@ -4,7 +4,7 @@
  * and starting Git is what takes their time. `sandbox-clone.test.ts` compares it
  * with what Git itself does.
  */
-import { linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fail, need, type Call } from "./call.ts";
 
@@ -23,16 +23,31 @@ const remoteHeader = (name: string) => `[remote "${name}"]\n`;
 const remoteSection = (name: string, url: string) =>
   `${remoteHeader(name)}\turl = ${url}\n\tfetch = +refs/heads/*:refs/remotes/${name}/*\n`;
 
+/** The branches and tags of a repository, each with its object. Git keeps them in one file, and what changed since in files of their own. */
+function readRefs(repository: string): Map<string, string> {
+  const directory = join(repository, ".git");
+  const packed = join(directory, "packed-refs");
+  const refs = new Map<string, string>();
+  for (const line of existsSync(packed) ? readFileSync(packed, "utf8").split("\n") : []) {
+    const [, object, ref] = /^([0-9a-f]+) (refs\/(?:heads|tags)\/.+)$/.exec(line) ?? [];
+    if (object !== undefined && ref !== undefined) refs.set(ref, object);
+  }
+  for (const kind of ["refs/heads", "refs/tags"]) {
+    for (const entry of readdirSync(join(directory, kind), { recursive: true, withFileTypes: true })) {
+      if (!entry.isFile() || entry.name.endsWith(".lock")) continue;
+      const file = join(entry.parentPath, entry.name);
+      refs.set(relative(directory, file), readFileSync(file, "utf8").trim());
+    }
+  }
+  return refs;
+}
+
 /** Clones a repository that has a branch checked out, as `git clone` does. */
 export async function clone(call: Call, source: string, target: string): Promise<void> {
-  const format = "--format=%(objectname) %(refname) %(HEAD)";
-  const refs = (await need(call, "git", ["-C", source, "for-each-ref", format, "refs/heads", "refs/tags"]))
-    .split("\n")
-    .filter((line) => line !== "")
-    .map((line) => line.split(" ") as [string, string, string]);
-  const checkedOut = refs.find(([, , mark]) => mark === "*");
-  if (!checkedOut) fail(call, 1, `stand-in: no branch is checked out in ${source}`);
-  const [tip, head] = checkedOut;
+  const refs = readRefs(source);
+  const head = /^ref: (refs\/heads\/.+)$/m.exec(readFileSync(join(source, ".git/HEAD"), "utf8"))?.[1] ?? "";
+  const tip = refs.get(head);
+  if (tip === undefined) fail(call, 1, `stand-in: no branch is checked out in ${source}`);
   const branch = head.replace("refs/heads/", "");
 
   const repository = join(target, ".git");
@@ -45,7 +60,7 @@ export async function clone(call: Call, source: string, target: string): Promise
     mkdirSync(dirname(linked), { recursive: true });
     linkSync(join(entry.parentPath, entry.name), linked);
   }
-  const packed = refs.map(([object, ref]) => `${object} ${ref.replace("refs/heads/", "refs/remotes/origin/")}\n`);
+  const packed = [...refs].map(([ref, object]) => `${object} ${ref.replace("refs/heads/", "refs/remotes/origin/")}\n`);
   writeFileSync(join(repository, "packed-refs"), [...packed, `${tip} ${head}\n`].join(""));
   writeFileSync(join(repository, "HEAD"), `ref: ${head}\n`);
   writeFileSync(join(repository, "refs/remotes/origin/HEAD"), `ref: refs/remotes/origin/${branch}\n`);

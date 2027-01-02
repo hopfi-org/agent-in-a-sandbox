@@ -24,9 +24,13 @@ function source(): string {
   git(directory, "tag", "light");
   git(directory, "tag", "--message", "a tag with a text", "heavy");
   git(directory, "branch", "older/one");
+  git(directory, "branch", "moved");
   git(directory, "update-ref", "refs/remotes/origin/not-cloned", "HEAD");
+  // Git keeps what is packed in another place than what changes after that.
+  git(directory, "pack-refs", "--all");
   git(directory, "checkout", "--quiet", "-b", "work");
   git(directory, "commit", "--quiet", "--allow-empty", "--message", "second");
+  git(directory, "branch", "--force", "moved", "HEAD");
   // None of this is committed, so it stays behind.
   writeFileSync(join(directory, "folder/file.txt"), "changed\n");
   writeFileSync(join(directory, "ignored.txt"), "");
@@ -85,6 +89,7 @@ test("a sandbox of the stand-in holds the clone that Git would make", async () =
     "refs/heads/work",
     "refs/remotes/origin/HEAD",
     "refs/remotes/origin/main",
+    "refs/remotes/origin/moved",
     "refs/remotes/origin/older/one",
     "refs/remotes/origin/work",
     "refs/tags/heavy",
