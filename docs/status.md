@@ -10,6 +10,8 @@ It shows the active run, if there is one: the ticket or spec, the repo, what it 
 
 In a Git repo, it also lists [what waits for you](#what-waits-for-you) there. Only that part needs GitHub.
 
+The [VS Code extension](vscode.md) shows the same in the status bar.
+
 Without `--json` it prints this for a person, with times in your time zone. Programs should use `--json`.
 
 The exit code is 0, whether a run is active or not, and also if GitHub can't be read. It is 1 if the command was typed wrong.

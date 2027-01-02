@@ -132,4 +132,4 @@ Only the setting on `main` counts. To turn it off, set it to `human` there.
 
 ## Next
 
-Once Autopilot is [installed](releases.md), you can check the whole setup with a real ticket in a throwaway repo: run the [live check](live-check.md). To have Autopilot work through a whole spec, see [Working through a spec](work.md). To see what Autopilot is doing right now, use [`autopilot status`](status.md).
+Once Autopilot is [installed](releases.md), you can check the whole setup with a real ticket in a throwaway repo: run the [live check](live-check.md). To have Autopilot work through a whole spec, see [Working through a spec](work.md). To see what Autopilot is doing right now, use [`autopilot status`](status.md), or the [extension for VS Code](vscode.md).

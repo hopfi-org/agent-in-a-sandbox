@@ -1,0 +1,44 @@
+{
+  "name": "autopilot-vscode",
+  "displayName": "Autopilot",
+  "description": "Shows Autopilot's active run in the status bar.",
+  "version": "0.4.0",
+  "publisher": "hopfi-org",
+  "private": true,
+  "license": "Apache-2.0",
+  "repository": "https://github.com/hopfi-org/agent-in-a-sandbox",
+  "type": "module",
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "main": "./extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "extensionKind": [
+    "ui"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    }
+  },
+  "contributes": {
+    "configuration": {
+      "title": "Autopilot",
+      "properties": {
+        "autopilot.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "The path of the autopilot command, absolute or starting with ~/. Leave it empty to have it found."
+        }
+      }
+    }
+  },
+  "devDependencies": {
+    "@types/vscode": "~1.100.0",
+    "@vscode/vsce": "^4.1.1",
+    "rolldown": "^1.6.0"
+  }
+}
