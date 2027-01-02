@@ -1,4 +1,4 @@
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createVSIX } from "@vscode/vsce";
@@ -27,7 +27,9 @@ export async function buildVsix(file: string): Promise<void> {
     await bundle(join(folder, "extension.js"));
     // Without what only building needs, and without `type`, as the bundle is CommonJS.
     const manifest = Object.fromEntries(Object.entries(packageJson).filter(([key]) => !["type", "private", "devDependencies"].includes(key)));
-    writeFileSync(join(folder, "package.json"), `${JSON.stringify({ ...manifest, files: ["extension.js", "LICENSE"] }, null, 2)}\n`);
+    writeFileSync(join(folder, "package.json"), `${JSON.stringify({ ...manifest, files: ["extension.js", "LICENSE", "media/autopilot.svg"] }, null, 2)}\n`);
+    mkdirSync(join(folder, "media"));
+    copyFileSync(join(extension, "media/autopilot.svg"), join(folder, "media/autopilot.svg"));
     copyFileSync(join(extension, "README.md"), join(folder, "README.md"));
     copyFileSync(join(extension, "../../LICENSE"), join(folder, "LICENSE"));
     await createVSIX({ cwd: folder, packagePath: resolve(file), dependencies: false });

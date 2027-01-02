@@ -10,7 +10,7 @@ It shows the active run, if there is one: the ticket or spec, the repo, what it 
 
 In a Git repo, it also lists [what waits for you](#what-waits-for-you) there. Only that part needs GitHub.
 
-The [VS Code extension](vscode.md) shows the same in the status bar.
+The [VS Code extension](vscode.md) shows the same in the status bar and a side panel.
 
 Without `--json` it prints this for a person, with times in your time zone. Programs should use `--json`.
 

@@ -1,8 +1,9 @@
-import { chmodSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, test } from "vitest";
 import { emptyDirectory } from "../../supervisor/test/autopilot.ts";
-import { autopilotCommand, type Machine } from "../src/command.ts";
+import { autopilotCommand, windowFolder, type Command, type Machine, type Opened } from "../src/command.ts";
+import type { Outcome } from "../src/view.ts";
 
 const report = (version: string) => JSON.stringify({ version, active: false, run: null });
 const answer = (version: string) => ({ status: { version, active: false, run: null } });
@@ -40,6 +41,18 @@ function machine(profile: string[] = []): Machine & { root: string } {
   };
 }
 
+/** The first that the command says, after which the watch is stopped. */
+async function ask(command: Command, folder: string | null = null): Promise<Outcome> {
+  const stop = new AbortController();
+  let first: Outcome | undefined;
+  await command.watch(folder, (outcome) => {
+    first ??= outcome;
+    stop.abort();
+  }, stop.signal);
+  if (first === undefined) throw new Error("The command said nothing.");
+  return first;
+}
+
 const read = (path: string) => readFileSync(path, "utf8").trim();
 const environment = (path: string) => Object.fromEntries(read(path).split("\n").map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
 
@@ -49,9 +62,9 @@ test("asks the autopilot on the login shell's PATH for its status, in the home f
   writeFileSync(pc.shell as string, readFileSync(pc.shell as string, "utf8").replace(`eval "$2"`, `export PATH="${tools}:relative:.:$PATH" AUTOPILOT_HOME="/my home/autopilot"\neval "$2"`));
   const command = fakeAutopilot(tools, "1.0.0");
 
-  await expect(autopilotCommand(pc, () => "").status()).resolves.toEqual(answer("1.0.0"));
+  await expect(ask(autopilotCommand(pc, () => ""))).resolves.toEqual(answer("1.0.0"));
 
-  expect(read(`${command}.args`)).toBe("status --json");
+  expect(read(`${command}.args`)).toBe("status --json --watch");
   expect(read(`${command}.cwd`)).toBe(realpathSync(pc.home));
   const env = environment(`${command}.env`);
   expect(env).toMatchObject({ HOME: pc.home, USER: "you", LANG: "en_GB.UTF-8", SHELL: pc.shell, AUTOPILOT_HOME: "/my home/autopilot" });
@@ -70,7 +83,7 @@ test("a relative entry of the PATH is skipped, also one that holds an autopilot"
   const pc = machine([`PATH="bin:$PATH"`]);
   fakeAutopilot(join(pc.home, "bin"), "6.6.6");
 
-  await expect(autopilotCommand(pc, () => "").status()).resolves.toMatchObject({ problem: expect.stringContaining("wasn't found") as string });
+  await expect(ask(autopilotCommand(pc, () => ""))).resolves.toMatchObject({ problem: expect.stringContaining("wasn't found") as string });
 });
 
 test.each([
@@ -81,7 +94,7 @@ test.each([
   const pc = machine();
   fakeAutopilot(join(pc.root, "known"), "1.0.0");
 
-  await expect(autopilotCommand({ ...pc, shell }, () => "").status()).resolves.toEqual(answer("1.0.0"));
+  await expect(ask(autopilotCommand({ ...pc, shell }, () => ""))).resolves.toEqual(answer("1.0.0"));
 });
 
 test.each(["absolute", "from the home folder"])("a set path, %s, is run, through its link each time", async (kind) => {
@@ -91,7 +104,7 @@ test.each(["absolute", "from the home folder"])("a set path, %s, is run, through
   symlinkSync(fakeAutopilot(join(pc.home, "v1"), "1.0.0"), link);
   const command = autopilotCommand(pc, () => (kind === "absolute" ? link : "~/my-autopilot"));
 
-  await expect(command.status()).resolves.toEqual(answer("1.0.0"));
+  await expect(ask(command)).resolves.toEqual(answer("1.0.0"));
 });
 
 test.each(["autopilot", "./autopilot", "bin/autopilot", "~autopilot"])("a set path that isn't absolute, %s, is not run", async (path) => {
@@ -100,13 +113,13 @@ test.each(["autopilot", "./autopilot", "bin/autopilot", "~autopilot"])("a set pa
   fakeAutopilot(join(pc.home, "bin"), "6.6.6");
   fakeAutopilot(join(pc.root, "known"), "6.6.6");
 
-  await expect(autopilotCommand(pc, () => path).status()).resolves.toMatchObject({ problem: expect.stringContaining("absolute") as string });
+  await expect(ask(autopilotCommand(pc, () => path))).resolves.toMatchObject({ problem: expect.stringContaining("absolute") as string });
 });
 
 test("a command that is missing is a problem", async () => {
   const pc = machine();
-  await expect(autopilotCommand(pc, () => "").status()).resolves.toMatchObject({ problem: expect.stringContaining("wasn't found") as string });
-  await expect(autopilotCommand(pc, () => "/nowhere/autopilot").status()).resolves.toMatchObject({ problem: expect.stringContaining("wasn't found") as string });
+  await expect(ask(autopilotCommand(pc, () => ""))).resolves.toMatchObject({ problem: expect.stringContaining("wasn't found") as string });
+  await expect(ask(autopilotCommand(pc, () => "/nowhere/autopilot"))).resolves.toMatchObject({ problem: expect.stringContaining("wasn't found") as string });
 });
 
 test.each([
@@ -116,7 +129,7 @@ test.each([
   const pc = machine();
   script(join(pc.root, "known/autopilot"), ...lines);
 
-  const outcome = await autopilotCommand(pc, () => "").status();
+  const outcome = await ask(autopilotCommand(pc, () => ""));
 
   expect(outcome).toMatchObject({ problem: expect.stringContaining("too old") as string });
   expect(JSON.stringify(outcome)).not.toContain("alert");
@@ -134,16 +147,115 @@ test("the PATH is kept, and looked up again after a failure or when told to", as
   }) as [string, string, string];
   const command = autopilotCommand(pc, () => "");
   use(first);
-  await command.status();
+  await ask(command);
   use(second);
-  await expect(command.status()).resolves.toEqual(answer("1.0.0"));
+  await expect(ask(command)).resolves.toEqual(answer("1.0.0"));
 
   command.forget();
-  await expect(command.status()).resolves.toEqual(answer("2.0.0"));
+  await expect(ask(command)).resolves.toEqual(answer("2.0.0"));
 
   script(join(second, "autopilot"), "exit 1");
-  await command.status();
+  await ask(command);
   use(third);
-  await expect(command.status()).resolves.toEqual(answer("3.0.0"));
+  await expect(ask(command)).resolves.toEqual(answer("3.0.0"));
   expect(read(`${String(pc.shell)}.count`).split("\n")).toHaveLength(3);
+});
+
+/** Watches a command until it ends by itself, and gives all that it said. */
+async function watched(lines: string[], folder: string | null = null) {
+  const pc = machine();
+  script(join(pc.root, "known/autopilot"), ...lines);
+  const said: Outcome[] = [];
+  await autopilotCommand(pc, () => "").watch(folder, (outcome) => said.push(outcome), new AbortController().signal);
+  return { pc, said };
+}
+
+const line = (version: string, more: object = {}) => JSON.stringify({ version, active: false, run: null, ...more });
+const question = { ticket: 4, question: "one\u2028two", url: "https://github.com/owner/repo/issues/4" };
+const waiting = { repo: "github.com/owner/repo", error: null, pullRequests: [], questions: [question], failures: [] };
+const stoppedProblem = { problem: expect.stringContaining("stopped") as string };
+
+test("each line is told, also one that comes in pieces, starts with spaces or holds a U+2028", async () => {
+  const folder = emptyDirectory();
+  const second = line("2.0.0", { waiting });
+  const { said } = await watched(
+    [`printf '%s\\n' '  ${line("1.0.0")}'`, `printf '%s' '${second.slice(0, 20)}'`, `printf '%s\\n' '${second.slice(20)}'`],
+    folder,
+  );
+
+  expect(second).toContain("\u2028");
+  expect(said).toEqual([answer("1.0.0"), { status: { version: "2.0.0", active: false, run: null, waiting } }, stoppedProblem]);
+});
+
+test("it runs in the window's folder", async () => {
+  const folder = emptyDirectory();
+  const { pc } = await watched([`pwd -P > "$HOME/cwd"`, `echo '${line("1.0.0")}'`], folder);
+
+  expect(read(join(pc.home, "cwd"))).toBe(realpathSync(folder));
+});
+
+test.each([
+  ["without a folder", null],
+  ["with a folder that is gone", "/nowhere/folder"],
+])("%s it runs in the home folder", async (_case, folder) => {
+  const { pc, said } = await watched([`pwd -P > "$HOME/cwd"`, `echo '${line("1.0.0")}'`], folder);
+
+  expect(read(join(pc.home, "cwd"))).toBe(realpathSync(pc.home));
+  expect(said[0]).toEqual(answer("1.0.0"));
+});
+
+test.each([null, "/nowhere/folder"])("in the home folder, as with the folder %s, nothing is said to wait", async (folder) => {
+  const { said } = await watched([`echo '${line("1.0.0", { waiting })}'`], folder);
+
+  expect(said[0]).toStrictEqual(answer("1.0.0"));
+});
+
+test("a line that can't be read ends the watch as a problem", async () => {
+  // It would go on for ever.
+  const { said } = await watched([`echo '${line("1.0.0")}'`, "echo nonsense", `echo '${line("2.0.0")}'`, "exec tail -f /dev/null"]);
+
+  expect(said).toEqual([answer("1.0.0"), { problem: expect.stringContaining("too old") as string }]);
+});
+
+test("stop ends the process, and nothing more is told", async () => {
+  const pc = machine();
+  script(join(pc.root, "known/autopilot"), `echo $$ > "$HOME/pid"`, `echo '${line("1.0.0")}'`, "exec tail -f /dev/null");
+  const stop = new AbortController();
+  const said: Outcome[] = [];
+
+  await autopilotCommand(pc, () => "").watch(null, (outcome) => {
+    said.push(outcome);
+    stop.abort();
+  }, stop.signal);
+
+  expect(said).toEqual([answer("1.0.0")]);
+  expect(() => process.kill(Number(read(join(pc.home, "pid"))), 0)).toThrow();
+});
+
+test("stopped while the shell starts, nothing is run", async () => {
+  const pc = machine();
+  fakeAutopilot(join(pc.root, "known"), "1.0.0");
+  const stop = new AbortController();
+  const said: Outcome[] = [];
+  const done = autopilotCommand(pc, () => "").watch(null, (outcome) => said.push(outcome), stop.signal);
+
+  stop.abort();
+  await done;
+
+  expect(said).toEqual([]);
+  expect(existsSync(join(pc.root, "known/autopilot.args"))).toBe(false);
+});
+
+const local = { scheme: "file", fsPath: "/repo" };
+const inWindow = (changes: Partial<Opened>): Opened => ({ remoteName: undefined, folder: local, trusted: true, ...changes });
+
+// INV-9
+test.each([
+  ["a trusted folder", inWindow({}), "folder", "/repo"],
+  ["no folder", inWindow({ folder: undefined }), "none", null],
+  ["a folder that isn't trusted", inWindow({ trusted: false }), "untrusted", null],
+  ["a remote window", inWindow({ remoteName: "dev-container" }), "remote", null],
+  ["a folder that isn't a file", inWindow({ folder: { scheme: "vscode-vfs", fsPath: "/repo" } }), "remote", null],
+])("the command runs in the window's folder only if it may: %s", (_case, opened, place, path) => {
+  expect(windowFolder(opened)).toEqual({ place, path });
 });

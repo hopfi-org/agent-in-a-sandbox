@@ -4,7 +4,20 @@ export interface Status {
   version: string | null;
   active: boolean;
   run: Run | null;
+  /** Null until GitHub has been looked at, and missing outside a repo. */
+  waiting?: Waiting | null;
 }
+
+/** What waits for the user in the repo, or why that isn't known. */
+export type Waiting =
+  | {
+      repo: string;
+      error: null;
+      pullRequests: { number: number; url: string; ticket: number; draft: boolean }[];
+      questions: { ticket: number; question: string; url: string }[];
+      failures: { ticket: number; reason: string; url: string }[];
+    }
+  | { repo: null; error: string; pullRequests: null; questions: null; failures: null };
 
 export interface Run {
   spec: number | null;
@@ -32,11 +45,49 @@ export function parseStatus(output: string): Status | null {
     return null;
   }
   if (!isObject(value)) return null;
-  const { version, active, run } = value;
+  const { version, active, run, waiting } = value;
   if (typeof active !== "boolean") return null;
   const parsed = run === null ? null : parseRun(run);
   if (parsed === undefined) return null;
-  return { version: typeof version === "string" && versionNumber.test(version) ? version : null, active, run: parsed };
+  const waits = waiting === undefined || waiting === null ? waiting : parseWaiting(waiting);
+  if (waits === undefined && waiting !== undefined) return null;
+  return {
+    version: typeof version === "string" && versionNumber.test(version) ? version : null,
+    active,
+    run: parsed,
+    ...(waits !== undefined && { waiting: waits }),
+  };
+}
+
+/** All of these items, or undefined if one isn't as it should be. */
+function parseList<T>(value: unknown, parse: (item: Record<string, unknown>) => T | undefined): T[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const items: T[] = [];
+  for (const item of value as unknown[]) {
+    const parsed = isObject(item) ? parse(item) : undefined;
+    if (parsed === undefined) return undefined;
+    items.push(parsed);
+  }
+  return items;
+}
+
+function parseWaiting(value: unknown): Waiting | undefined {
+  if (!isObject(value)) return undefined;
+  const { repo, error } = value;
+  if (typeof error === "string") return { repo: null, error, pullRequests: null, questions: null, failures: null };
+  if (error !== null || typeof repo !== "string") return undefined;
+  const pullRequests = parseList(value["pullRequests"], ({ number, url, ticket, draft }) =>
+    typeof number === "number" && typeof url === "string" && typeof ticket === "number" && typeof draft === "boolean"
+      ? { number, url, ticket, draft }
+      : undefined,
+  );
+  const questions = parseList(value["questions"], ({ ticket, question, url }) =>
+    typeof ticket === "number" && typeof question === "string" && typeof url === "string" ? { ticket, question, url } : undefined,
+  );
+  const failures = parseList(value["failures"], ({ ticket, reason, url }) =>
+    typeof ticket === "number" && typeof reason === "string" && typeof url === "string" ? { ticket, reason, url } : undefined,
+  );
+  return pullRequests && questions && failures && { repo, error: null, pullRequests, questions, failures };
 }
 
 function parseRun(value: unknown): Run | undefined {
