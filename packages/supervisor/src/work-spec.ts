@@ -28,7 +28,7 @@ type SpecTicket = TrackedSpec["tickets"][number];
 export async function workThrough(spec: number, checkout: string, parts: Parts): Promise<number> {
   const progress: Progress = { reported: new Map(), saidWhy: false, notifications: new Notifications(), summary: new Summary({ spec, ...parts }) };
   const closing = (log: EventLog, insisted: AbortSignal) => summarizeEnd({ spec, checkout, progress, log, programs: parts.programs, insisted });
-  return inSession({ about: `spec-${String(spec)}`, started: { spec, checkout }, parts, closing }, async (session) => {
+  return inSession({ about: `spec-${String(spec)}`, subject: { spec }, started: { spec, checkout }, parts, closing }, async (session) => {
     const outcome = await workUntilOver(spec, checkout, session, progress).catch(outcomeOf);
     return namingKept(outcome, session.sbx.keptWithWork);
   });
@@ -164,6 +164,7 @@ async function workOnNext({ spec, origin, session, trouble, progress }: NextInpu
   await checkSetup(session);
   // A new one each time: it remembers who has write access, and this can go on for days.
   const tracker = await githubTracker(origin, log, parts.programs);
+  log.status?.about({ repo: tracker.repo });
   const keptNotes = new KeptNotes(join(session.home, "notes", tracker.repo));
   const tracked = await tracker.readSpec(spec);
   summary.follow(tracker, tracked?.tickets ?? []);
@@ -187,6 +188,8 @@ async function workOnNext({ spec, origin, session, trouble, progress }: NextInpu
     progress.saidWhy = true;
     if (progress.notifications.waits()) await notify(session, summary);
     session.awake.allowSleep();
+    // After trouble, it may still name the ticket that had it.
+    log.status?.about({ ticket: null });
     await waitForNextLook(session, waiting);
     return undefined;
   }
@@ -215,6 +218,8 @@ async function workOnNext({ spec, origin, session, trouble, progress }: NextInpu
   session.finished.length = 0;
   const after = afterTicket(result, sbx.interrupted.aborted);
   if (after === "trouble") return result;
+  log.status?.about({ ticket: null });
+  log.enter("preparing");
   if (after === "end") {
     if (!sbx.interrupted.aborted) await lookAfterNotes();
     // A failure that couldn't be posted ends the command too, though a failure as such doesn't.
@@ -289,6 +294,7 @@ export async function choose(
 async function waitForNextLook({ log, sbx, parts: { clock } }: Session, waiting: string[]): Promise<void> {
   const until = new Date(clock.now().getTime() + minutesBetweenLooks * 60_000);
   log.record("work.waiting", { until, waiting });
+  log.enter("waiting-for-user");
   await clock.waitUntil(until, sbx.interrupted);
   sbx.interrupted.throwIfAborted();
 }

@@ -6,7 +6,15 @@ import type { Parts, Runner, Step, StepResult } from "../src/runner.ts";
 /** A quota whose windows a test sets, also in the middle of a run. */
 export function fakeQuota(...windows: QuotaWindow[]): Quota & { set: (...windows: QuotaWindow[]) => void } {
   let current = windows;
-  return { windows: () => current, set: (...next) => void (current = next) };
+  const listeners: (() => void)[] = [];
+  return {
+    windows: () => current,
+    onChange: (listener) => void listeners.push(listener),
+    set: (...next) => {
+      current = next;
+      for (const listener of listeners) listener();
+    },
+  };
 }
 
 /**

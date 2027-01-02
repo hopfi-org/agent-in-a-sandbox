@@ -39,6 +39,7 @@ interface VerdictInput extends AttemptInput {
  * or changes decides what the work is measured against.
  */
 export async function reachVerdict(input: VerdictInput): Promise<Verdict> {
+  input.log.enter("verdict");
   const verdict = await judge(input);
   // The log has all of the gate's output already.
   input.log.record("verdict", { branch: input.branch, ...verdict, gateOutput: undefined });

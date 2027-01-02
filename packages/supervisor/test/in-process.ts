@@ -162,7 +162,8 @@ export class InProcess {
   exit(exitCode: number | null): void {
     this.end(exitCode);
     // The system drops the lock of a process that is gone.
-    if (this.env["AUTOPILOT_HOME"] !== undefined) rmSync(join(this.env["AUTOPILOT_HOME"], "run.lock"), { force: true });
+    const home = this.env["AUTOPILOT_HOME"];
+    if (home !== undefined) for (const lock of ["run.lock", "run-status.lock"]) rmSync(join(home, lock), { force: true });
   }
 
   interrupt(signal: NodeJS.Signals = "SIGINT"): void {

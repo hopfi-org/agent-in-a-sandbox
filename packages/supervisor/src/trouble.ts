@@ -98,10 +98,12 @@ export class Trouble {
     } catch {
       // A full disk is trouble too, and it was printed.
     }
+    log.enter("waiting-after-trouble", until);
     // It may come right after a wait for the user.
     awake.keep();
     await parts.clock.waitUntil(until, sbx.interrupted);
     sbx.interrupted.throwIfAborted();
+    log.enter("preparing");
     return undefined;
   }
 }

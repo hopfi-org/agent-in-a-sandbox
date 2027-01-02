@@ -57,6 +57,7 @@ export async function runAgent(
   };
   const secondsLeft = () => (deadline - performance.now()) / 1000;
 
+  run.log.enter("planning");
   const planning = await runner.run({
     name: "planning",
     sandbox,
@@ -67,6 +68,7 @@ export async function runAgent(
   if (!planning.ok) return failed("planning", planning);
   if (planning.text.trim() === "") return { kind: "broke off", reason: "The planning step returned no plan." };
 
+  run.log.enter("implementation");
   const implementation = await runner.run({
     name: "implementation",
     sandbox,

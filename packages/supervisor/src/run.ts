@@ -31,11 +31,12 @@ import type { Tracker } from "./tracker.ts";
 /** Takes one ticket through a run, reports its outcome and returns the exit code. */
 export async function run(ticket: number, checkout: string, overrides: Overrides, parts: Parts): Promise<number> {
   const started = { ticket, checkout, overrides };
-  return inSession({ about: `ticket-${String(ticket)}`, started, parts }, async (session) => {
+  return inSession({ about: `ticket-${String(ticket)}`, subject: { ticket }, started, parts }, async (session) => {
     const { home, log, sbx } = session;
     await checkSetup(session);
     const origin = await findOrigin(parts.programs, checkout);
     const tracker = await githubTracker(origin, log, parts.programs);
+    log.status?.about({ repo: tracker.repo });
     const keptNotes = new KeptNotes(join(home, "notes", tracker.repo));
     await recordNotes({ tracker, keptNotes, log, interrupted: sbx.interrupted });
     return workOn({ session, number: ticket, overrides, origin, tracker, keptNotes });
@@ -74,8 +75,10 @@ export async function workOn(input: WorkInput): Promise<Outcome> {
     return postQuestion({ tracker, ticket: number, approvalId, attempt, file: keptQuestion, kept });
   };
   let report = "";
+  log.status?.about({ ticket: number });
   for (;;) {
     sbx.interrupted.throwIfAborted();
+    log.enter("preparing");
     // Before the ticket is looked at: it may seem to be taken, or still to be done, only because of this merge.
     const merged = await finishMerge(input, passedWork);
     if (merged) return merged;
@@ -219,6 +222,7 @@ async function finishMerge({ session, number, origin, tracker, onAccepted }: Wor
   if (!work) return undefined;
   onAccepted?.(work.approvalId);
   awake.keep();
+  log.enter("pull-request");
   const { path: clone } = await updateOwnClone(programs, home, origin);
   const { report } = work.attempt;
   finished.push(`Look on GitHub: a pull request may have been merged.\n${report}`);
@@ -300,6 +304,7 @@ async function finishPassed({ work, file, keptNotes, tracker, title, finished, .
     const message = `${interruptedText}\nThe work passed and was reviewed, but no pull request was opened. Nothing was pushed.`;
     return { kind: "stopped early", message: `${message}\n${attempt.report}` };
   }
+  log.enter("pull-request");
   const auto = config.mergePolicy === "auto";
   const notMerged = auto ? await findLastingObstacle({ attempt, reviews, clone, programs }) : undefined;
   const merges = auto && notMerged === undefined;

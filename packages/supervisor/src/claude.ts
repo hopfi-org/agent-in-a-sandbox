@@ -42,6 +42,7 @@ const windowNames = { five_hour: "5-hour", seven_day: "weekly" };
  */
 export function claudeRunner(): { runner: Runner; quota: Quota } {
   const windows = new Map<string, QuotaWindow>();
+  const listeners: (() => void)[] = [];
 
   const run: Runner["run"] = async ({ name: step, sandbox, model, prompt, resultSchema, seconds }, { sbx, log }) => {
     const schema = resultSchema === undefined ? [] : ["--json-schema", JSON.stringify(resultSchema)];
@@ -63,6 +64,7 @@ export function claudeRunner(): { runner: Runner; quota: Quota } {
         if (isObject(info)) {
           quotaStatus = info["status"] ?? quotaStatus;
           updateWindows(windows, info);
+          for (const listener of listeners) listener();
         }
       }
       if (event.type === "result") {
@@ -90,7 +92,7 @@ export function claudeRunner(): { runner: Runner; quota: Quota } {
     return { ok: true, text: result.result ?? "", structured: result.structured_output };
   };
 
-  return { runner: { hosts: claudeHosts, run }, quota: { windows: () => [...windows.values()] } };
+  return { runner: { hosts: claudeHosts, run }, quota: { windows: () => [...windows.values()], onChange: (listener) => void listeners.push(listener) } };
 }
 
 /** Takes over what a `rate_limit_event` says. Any of its fields can be missing. */
