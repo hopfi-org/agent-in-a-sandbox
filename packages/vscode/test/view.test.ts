@@ -17,6 +17,7 @@ const run: Run = {
     { name: "weekly", usedPercent: 49, resetsAt: null },
   ],
   log: "/logs/run.jsonl",
+  canStop: true,
 };
 
 const status = (changes: Partial<Run> = {}, more: Partial<Status> = {}): Status => ({ version: "0.4.0", active: true, run: { ...run, ...changes }, ...more });
@@ -206,4 +207,36 @@ test.each([
   { ...waiting, failures: [{ ticket: 5, reason: "r" }] },
 ])("what waits, as %j, makes the whole line no status", (value) => {
   expect(parseStatus(JSON.stringify({ ...idle, waiting: value }))).toBeNull();
+});
+
+const ready = {
+  repo: "github.com/owner/repo",
+  error: null,
+  specs: [{ number: 30, title: "A spec", url: "https://github.com/owner/repo/issues/30", tickets: [6] }],
+  tickets: [{ number: 6, title: "Make a thing", url: "https://github.com/owner/repo/issues/6", spec: 30 }],
+  models: { planning: "opus", implementation: "sonnet", review: "fable" },
+  mergePolicy: "auto",
+};
+const unready = { repo: null, error: "It is down.", specs: null, tickets: null, models: null, mergePolicy: null };
+
+test.each([ready, unready, null])("what is ready is read: %j", (value) => {
+  expect(parseStatus(JSON.stringify({ ...idle, ready: value }))).toEqual({ ...idle, ready: value });
+});
+
+test.each([
+  5,
+  {},
+  { ...ready, mergePolicy: "whoever" },
+  { ...ready, models: { planning: "opus" } },
+  { ...ready, specs: [{ ...ready.specs[0], tickets: ["6"] }] },
+  { ...ready, tickets: null },
+  { ...unready, error: null },
+])("what is ready in another form is no status: %j", (value) => {
+  expect(parseStatus(JSON.stringify({ ...idle, ready: value }))).toBeNull();
+});
+
+test("a run of a command that doesn't say whether it can be stopped can't be", () => {
+  const { canStop, ...older } = run;
+  expect(canStop).toBe(true);
+  expect(parseStatus(JSON.stringify({ ...idle, active: true, run: older }))?.run?.canStop).toBe(false);
 });

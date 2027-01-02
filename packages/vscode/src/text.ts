@@ -18,6 +18,14 @@ export const plainLines = (text: string) =>
     .map(plain)
     .join("\n");
 
+const longestMessage = 600;
+
+/** As `plain`, for a notification or dialog, which would make a working link of `[text](command:…)`. */
+export function inMessage(text: string): string {
+  const safe = plain(text).replaceAll("](", "]\u200b(");
+  return safe.length > longestMessage ? `${safe.slice(0, longestMessage)}…` : safe;
+}
+
 export const shownTime = (time: string) => new Date(time).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
 
 export function duration(milliseconds: number): string {

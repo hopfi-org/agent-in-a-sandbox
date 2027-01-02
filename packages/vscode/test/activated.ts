@@ -31,14 +31,22 @@ export async function activated(settings: (home: string) => Settings = () => ({}
   prepare(root);
   const require = createRequire(import.meta.url);
   const load = (name: string): unknown => (name === "vscode" ? vscode.api : name === "node:os" ? { ...os, userInfo: () => user } : require(name));
-  const module = { exports: {} as { activate: (context: unknown) => void } };
   const evaluate = compileFunction(source, ["require", "module", "exports"]) as (...args: unknown[]) => void;
-  evaluate(load, module, module.exports);
-  const subscriptions: { dispose(): void }[] = [];
+  let subscriptions: { dispose(): void }[] = [];
+  /** Loads the extension anew, as a window does. */
+  const activate = () => {
+    const module = { exports: {} as { activate: (context: unknown) => void } };
+    evaluate(load, module, module.exports);
+    subscriptions = [];
+    module.exports.activate({ subscriptions });
+  };
+  const deactivate = () => {
+    for (const subscription of subscriptions.splice(0)) subscription.dispose();
+  };
   onTestFinished(() => {
-    for (const subscription of subscriptions) subscription.dispose();
+    deactivate();
     vscode.close();
   });
-  module.exports.activate({ subscriptions });
-  return { root, vscode };
+  activate();
+  return { root, vscode, activate, deactivate };
 }

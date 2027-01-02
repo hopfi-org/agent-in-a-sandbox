@@ -24,3 +24,11 @@ You need the [installed extension](vscode.md#install), or one [built from a chec
 | 16 | Have a question wait whose text is `[click](command:workbench.action.quit) $(alert)`. Hover over its row, then click it. | Row and tooltip show the text as it is, with no link and no icon. VS Code doesn't quit, and the comment opens. |
 | 17 | Open the repo in Restricted Mode, then trust it. | First the panel says that the folder isn't trusted. After trusting it, it lists what waits. |
 | 18 | Close all windows, then run `pgrep -fl 'status --json --watch'`. | Nothing is found. |
+| 19 | With no run, have a ready ticket, a spec with a ready ticket, and tickets that are blocked and without the label. Open the panel. | Only the ready ticket and spec are listed, with the models and the merge policy of `main`. Each of the two has a ▷ button on hover. |
+| 20 | Press ▷ on a ticket and cancel. | The dialog names the ticket, the repo, the three models and the merge policy. Nothing starts. |
+| 21 | Start a ticket, and later a spec, once with `mergePolicy` `human` and once with `auto` on `main`. | The dialog says `You merge.`, or that Autopilot may merge. A notification says that the run goes on, and the ready lists go away. |
+| 22 | Sign out of `sbx`, then start a ticket. | A notification says that the run wasn't started, and why. |
+| 23 | Reload the window with the dialog open, and once during a run. | Nothing starts. The run goes on. |
+| 24 | During a run, press the stop button, then **Quit now**. | Neither asks. **Quit now** appears only once the step is `stopping`. The run ends. |
+| 25 | Start a [live check](live-check.md) in a terminal. | **Current run** has no button. |
+| 26 | Give a ready ticket the title `[click](command:workbench.action.quit) $(alert)`, and start it. | The row, the dialog and the notification show the text, with no link and no icon. |

@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { panelOf, type Place, type Row } from "../src/panel.ts";
-import type { Run, Status, Waiting } from "../src/status.ts";
+import type { Ready, Run, Status, Waiting } from "../src/status.ts";
 import type { Outcome } from "../src/view.ts";
 
 const now = new Date("2030-05-01T12:22:30Z");
@@ -15,6 +15,7 @@ const run: Run = {
     { name: "weekly", usedPercent: 49, resetsAt: null },
   ],
   log: "/logs/run.jsonl",
+  canStop: true,
 };
 const pull = { number: 101, url: "https://github.com/owner/repo/pull/101", ticket: 3, draft: false };
 const question = { ticket: 4, question: "Which colour?", url: "https://github.com/owner/repo/issues/4#issuecomment-1" };
@@ -148,4 +149,78 @@ test("no text from the command makes an icon or a new line", () => {
     expect(`${label}${description}`).not.toMatch(/\$\(|[\n\u202e]/);
     expect(tooltip).not.toMatch(/\$\(|\u202e/);
   }
+});
+
+const ready = {
+  repo: "github.com/owner/repo",
+  error: null,
+  specs: [{ number: 30, title: "A spec", url: "https://github.com/owner/repo/issues/30", tickets: [6, 7] }],
+  tickets: [
+    { number: 6, title: "Make a thing", url: "https://github.com/owner/repo/issues/6", spec: 30 },
+    { number: 7, title: "Make another", url: "https://github.com/owner/repo/issues/7", spec: 30 },
+  ],
+  models: { planning: "opus", implementation: "sonnet", review: "fable" },
+  mergePolicy: "human",
+} satisfies Ready;
+const nothingReady: Ready = { ...ready, specs: [], tickets: [] };
+const unready: Ready = { repo: null, error: "No configuration.", specs: null, tickets: null, models: null, mergePolicy: null };
+const idleRows = (more: Partial<Status>, place: Place = "folder") => rowsOf({ waiting: nothing, ready, ...more }, place);
+const actions = (rows: Row[]) => flat(rows).flatMap(({ id, action }) => (action === undefined ? [] : [`${id} ${action}`]));
+
+test("without a run, the ready specs and tickets can be started, with the models and the merge policy", () => {
+  const rows = idleRows({});
+
+  expect(labels(rows)).toEqual(["Current run", "Ready specs", "Ready tickets", "Models", "Merge policy", "Nothing waits for you in owner/repo."]);
+  expect(actions(rows)).toEqual(["ready:spec:30 start", "ready:ticket:6 start", "ready:ticket:7 start"]);
+  expect(find(rows, "ready:spec:30")).toMatchObject({ label: "#30: A spec", description: "2 tickets ready", open: { kind: "web", url: ready.specs[0]?.url } });
+  expect(find(rows, "ready:ticket:6")).toMatchObject({ label: "#6: Make a thing", open: { kind: "web", url: ready.tickets[0]?.url } });
+  expect(find(rows, "ready:models")?.description).toBe("planning opus · implementation sonnet · review fable");
+  expect(find(rows, "ready:merge")?.description).toBe("human: you merge");
+  expect(find(idleRows({ ready: { ...ready, mergePolicy: "auto" } }), "ready:merge")?.description).toBe("auto: Autopilot may merge");
+});
+
+test.each<[string, Ready | null | undefined, string[]]>([
+  ["nothing is ready", nothingReady, ["Nothing is ready to be worked on."]],
+  ["that isn't known", unready, ["What is ready isn't known: No configuration."]],
+  ["GitHub hasn't been read", null, []],
+  ["the command says nothing of it", undefined, []],
+])("if %s, nothing can be started", (_case, what, rows) => {
+  const shown = rowsOf({ waiting: nothing, ...(what !== undefined && { ready: what }) });
+
+  expect(labels(shown).slice(1, -1)).toEqual(rows);
+  expect(actions(shown)).toEqual([]);
+});
+
+test("that GitHub can't be read is said only once", () => {
+  const waiting: Waiting = { repo: null, error: "It is down.", pullRequests: null, questions: null, failures: null };
+
+  expect(labels(rowsOf({ waiting, ready: { ...unready, error: "It is down." } })).slice(1)).toEqual(["GitHub couldn't be read: It is down."]);
+});
+
+test("during a run, and without a usable folder, nothing can be started", () => {
+  expect(actions(idleRows({ active: true }))).toEqual([]);
+  expect(actions(idleRows({ active: true, run: { ...run, step: { ...run.step, name: "stopping" } } }))).toEqual(["run quit"]);
+  expect(actions(idleRows({}, "untrusted"))).toEqual([]);
+});
+
+test.each<[string, Partial<Status>, string[]]>([
+  ["no run is active", {}, []],
+  ["a run is at work", { active: true, run }, ["run stop"]],
+  ["a run waits", { active: true, run: { ...run, step: { ...run.step, name: "waiting-for-user" } } }, ["run stop"]],
+  ["a run is stopping", { active: true, run: { ...run, step: { ...run.step, name: "stopping" } } }, ["run quit"]],
+  ["a run can't be stopped from here", { active: true, run: { ...run, canStop: false } }, []],
+  ["a run that can't be stopped from here is stopping", { active: true, run: { ...run, canStop: false, step: { ...run.step, name: "stopping" } } }, []],
+  ["a run recorded no details", { active: true }, []],
+])("if %s, these can act: %j %j", (_case, status, expected) => {
+  expect(actions(rowsOf(status))).toEqual(expected);
+});
+
+// INV-8
+test("a title with a command link is text", () => {
+  const title = "[x](command:quit) $(alert)";
+  const rows = idleRows({ ready: { ...ready, tickets: [{ number: 6, title, url: "command:quit", spec: null }], models: { ...ready.models, review: "$(bug)" } } });
+
+  expect(find(rows, "ready:ticket:6")?.label).toBe("#6: [x](command:quit) $\u200b(alert)");
+  expect(find(rows, "ready:ticket:6")).not.toHaveProperty("open");
+  expect(find(rows, "ready:models")?.description).toContain("$\u200b(bug)");
 });

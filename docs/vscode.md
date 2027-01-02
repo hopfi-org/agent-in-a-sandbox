@@ -1,6 +1,6 @@
 # Autopilot in VS Code
 
-An extension that shows the active run in the status bar, such as `#104 · planning · 12 min · quota 49%`, and what waits for you in the window's repo, such as `Autopilot: 1 PR to merge, 2 questions`. A click opens a side panel with both. It only shows: it changes nothing, and it sends no notifications.
+An extension that shows the active run in the status bar, such as `#104 · planning · 12 min · quota 49%`, and what waits for you in the window's repo, such as `Autopilot: 1 PR to merge, 2 questions`. A click opens a side panel with both, from which you can [start and stop runs](#start-and-stop-runs). It starts and stops only when you say so, never changes labels, and tells you nothing unasked.
 
 It learns everything from [`autopilot status --json --watch`](status.md#watching), which it keeps running in the window's folder. So it follows a run at once, and GitHub is read [as often as the watch reads it](status.md#watching). If the command ends, it is started again after 10 seconds, after 30 seconds while the window isn't focused.
 
@@ -35,15 +35,26 @@ Click a status bar item, or the Autopilot icon in the activity bar.
 |---|---|---|
 | Current run | Ticket or spec, repo, step and its time, quota | The ticket or spec on GitHub |
 | | Event log | The log |
+| Ready specs | While no run is active: the specs with a ready ticket, and how many are ready | The spec |
+| Ready tickets | While no run is active: the tickets that `autopilot run` would accept, those of specs included | The ticket |
+| Models, Merge policy | What a run started now would use | Nothing |
 | Pull requests to merge | Each with its ticket, and whether it is a `draft` | The pull request |
 | Open questions | The ticket and the question. The tooltip has the whole text. | The comment that asks |
 | Failed tickets | The ticket and the reason | The comment that tells it |
 
 During a run, what waits is only in the panel. Text from GitHub or from agents is shown as it is: a link in it is no link.
 
+## Start and stop runs
+
+**Start.** Each ready spec and ticket has a ▷ button. The list is [what `autopilot status` says is ready](status.md#what-is-ready), and can be 5 minutes old. So the button first asks again, and starts nothing if a run is active by now or the ticket or spec isn't ready any more. Then it shows the ticket or spec, the repo, the three models and the merge policy, and says whether Autopilot may merge. Only **Start** runs `autopilot run` or `autopilot work` with [`--detach`](work.md#leaving-it-running), in the window's folder. If the run can't start, a notification says why. The models and the merge policy are those of `main` on GitHub: a change there between the question and the start counts.
+
+**Stop.** **Current run** has a stop button, which runs [`autopilot stop`](work.md#leaving-it-running) without asking. While the run is stopping, it has **Quit now** instead, which runs `autopilot stop --now`: the run quits without cleaning up. Neither is there for a run that can't be stopped from here, such as a live check. A run of another repo can be stopped from any window.
+
+A run goes on when you reload or close the window, and opening one starts nothing.
+
 ## Which folder counts
 
-What waits is that of the repo of the window's **first** folder. The repos of other folders aren't listed. The command is not run in the folder, and nothing is said to wait, if:
+What waits is that of the repo of the window's **first** folder. The repos of other folders aren't listed. The command is not run in the folder, nothing is said to wait and no run can be started, if:
 
 - the folder isn't trusted, so that a repo you don't trust can't influence what runs,
 - the window is remote, or
@@ -53,7 +64,7 @@ The run is shown all the same.
 
 ## Where the command is
 
-The extension looks for `autopilot` in the `PATH` of your login shell, then in `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin`. The command gets the same `PATH`, so that it finds `node`, `gh` and `sbx`, also when VS Code was opened from the Dock. It also gets your shell's `AUTOPILOT_HOME`.
+The extension looks for `autopilot` in the `PATH` of your login shell, then in `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin`. The command gets the same `PATH`, so that it finds `node`, `gh` and `sbx`, also when VS Code was opened from the Dock. It also gets your shell's `AUTOPILOT_HOME`, and the `SSH_AUTH_SOCK` of VS Code, so that a run started here can use your SSH agent for Git.
 
 To run another one, set `autopilot.path` in your **user** settings to an absolute path or one that starts with `~/`. A workspace's settings can't set it, so that a repo can't choose which program runs.
 

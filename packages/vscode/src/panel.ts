@@ -1,5 +1,5 @@
 import { isAbsolute } from "node:path";
-import type { Run, Status, Waiting } from "./status.ts";
+import type { Ready, Run, Status, Waiting } from "./status.ts";
 import { duration, plain, plainLines, shownTime, stepText } from "./text.ts";
 import type { Outcome } from "./view.ts";
 
@@ -16,8 +16,12 @@ export interface Row {
   /** A plain string. */
   tooltip: string;
   open?: Target;
+  action?: Action;
   children?: Row[];
 }
+
+/** What a button on a row does. */
+export type Action = "start" | "stop" | "quit";
 
 /** Whether the command runs in the window's folder, and if not, why. */
 export type Place = "folder" | "none" | "untrusted" | "remote";
@@ -76,7 +80,8 @@ function runSection({ active, run }: Status, now: Date): Row {
     : run
       ? runRows(run, now)
       : [row("run:unknown", "A run is active, but it recorded no details.")];
-  return row("run", "Current run", { children });
+  const action = active && run?.canStop ? (run.step.name === "stopping" ? "quit" : "stop") : undefined;
+  return row("run", "Current run", { children, ...(action && { action }) });
 }
 
 function ticketRow(kind: string, ticket: number, text: string, url: string, repo: string): Row {
@@ -106,8 +111,35 @@ function waitingRows(waiting: Waiting | null | undefined, place: Place): Row[] {
   return rows.length > 0 ? rows : [note("waiting:nothing", `Nothing waits for you in ${shortRepo(repo)}.`)];
 }
 
+function readyRows(ready: Ready, waiting: Waiting | null | undefined): Row[] {
+  // That GitHub can't be read is said by what waits.
+  if (ready.error !== null) return waiting?.error ? [] : [note("ready:error", `What is ready isn't known: ${ready.error}`)];
+  const { repo, specs, tickets, models, mergePolicy } = ready;
+  if (specs.length === 0 && tickets.length === 0) return [note("ready:nothing", "Nothing is ready to be worked on.")];
+  const startable = (kind: "spec" | "ticket", number: number, title: string, url: string, description?: string) => ({
+    ...ticketRow(`ready:${kind}`, number, title, url, repo),
+    action: "start" as const,
+    ...(description !== undefined && { description }),
+  });
+  const fact = (id: string, label: string, description: string) => row(id, label, { description, tooltip: `${label}: ${description}` });
+  return [
+    ...group(
+      "ready:specs",
+      "Ready specs",
+      specs.map(({ number, title, url, tickets }) =>
+        startable("spec", number, title, url, `${String(tickets.length)} ${tickets.length === 1 ? "ticket" : "tickets"} ready`),
+      ),
+    ),
+    ...group("ready:tickets", "Ready tickets", tickets.map(({ number, title, url }) => startable("ticket", number, title, url))),
+    fact("ready:models", "Models", `planning ${plain(models.planning)} · implementation ${plain(models.implementation)} · review ${plain(models.review)}`),
+    fact("ready:merge", "Merge policy", mergePolicy === "auto" ? "auto: Autopilot may merge" : "human: you merge"),
+  ];
+}
+
 export function panelOf(outcome: Outcome, now: Date, place: Place): Row[] {
   if ("problem" in outcome) return [note("problem", outcome.problem)];
   const { status } = outcome;
-  return [runSection(status, now), ...waitingRows(status.waiting, place)];
+  const { active, ready, waiting } = status;
+  const startable = !active && place === "folder" && ready ? readyRows(ready, waiting) : [];
+  return [runSection(status, now), ...startable, ...waitingRows(waiting, place)];
 }
