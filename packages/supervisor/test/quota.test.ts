@@ -4,7 +4,7 @@ import { endWithoutVerdict } from "../src/attempt.ts";
 import { attemptShare, pauseAfterUsedUp, type QuotaWindow } from "../src/quota.ts";
 import type { StepResult } from "../src/runner.ts";
 import { agentDirectly, claudeSaying, configWith, reviewsDirectly } from "./direct.ts";
-import { fakeClock, fakeNotifier, fakeReader, fakeQuota } from "./fakes.ts";
+import { fakeClock, fakeNotifier, fakeReader, fakeQuota, noInput } from "./fakes.ts";
 import { git, targetRepo } from "./target-repo.ts";
 
 const branch = "autopilot/ticket-3-attempt-1";
@@ -174,7 +174,7 @@ test("stops early when the quota is used up, keeps what was committed, and posts
   const quotaInfo = { status: "rejected", resetsAt: 1798722600, rateLimitType: "five_hour" };
   const repo = targetRepo({ scenario: { agent: { quota: "implementation", quotaInfo } } });
 
-  const run = await repo.runHere({ ...claudeRunner(), clock: fakeClock("2026-12-31T05:00:00Z"), notifier: fakeNotifier(), reader: fakeReader() });
+  const run = await repo.runHere({ ...claudeRunner(), clock: fakeClock("2026-12-31T05:00:00Z"), notifier: fakeNotifier(), reader: fakeReader(), readInput: noInput });
 
   expect(run.exitCode, run.stdout).toBe(12);
   expect(run.stdout).toContain("Stopped early: The implementation step failed. The Claude quota is used up. It resets on 31 Dec 2026, 13:10.");

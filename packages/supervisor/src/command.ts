@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import packageJson from "../package.json" with { type: "json" };
+import { answerTicket, markReady, showTicket } from "./approve.ts";
 import { ConfigError, configFileName, parseConfig, type Overrides } from "./config.ts";
 import { liveCheck } from "./live-check.ts";
 import { run } from "./run.ts";
@@ -19,6 +20,11 @@ const usage = `Usage: autopilot <command>
       --detach                        keep running after this terminal is closed
   work <spec>   work through the tickets of a spec until all are closed
       --detach                        keep running after this terminal is closed
+  show <ticket> show a ticket with its fingerprint
+  answer <ticket> --fingerprint <value>
+                post the reply on standard input and make the ticket ready
+  ready <ticket> --fingerprint <value>
+                make a ticket ready
   stop          stop the active run as Ctrl-C does
       --now                           quit at once, without cleaning up
   live-check <repo>
@@ -53,6 +59,13 @@ async function carryOut(args: string[], parts: Parts): Promise<number> {
       if (args.includes("--detach")) return detach(args, `spec-${target}`, parts);
       return workThrough(Number(target), process.cwd(), parts);
     }
+  }
+
+  if (args[0] === "show" && args.length === 2 && isNumber(args[1] ?? "")) return showTicket(Number(args[1]), process.cwd(), parts.programs);
+  if (args[0] === "answer" || args[0] === "ready") {
+    const asked = readApproval(args.slice(1));
+    if (asked && args[0] === "ready") return markReady(asked.ticket, asked.fingerprint, process.cwd(), parts.programs);
+    if (asked) return answerTicket(asked.ticket, asked.fingerprint, await parts.readInput(), process.cwd(), parts.programs);
   }
 
   const [name, target, ...rest] = args;
@@ -96,6 +109,20 @@ function readStatus(flags: string[]): { json: boolean; watch: boolean } | null {
   const [json, watch] = [flags.includes("--json"), flags.includes("--watch")];
   if (flags.length !== Number(json) + Number(watch) || (watch && !json)) return null;
   return { json, watch };
+}
+
+/** What `answer` or `ready` was asked to do, or null if the arguments make no sense. */
+function readApproval(args: string[]): { ticket: number; fingerprint: string } | null {
+  let parsed;
+  try {
+    parsed = parseArgs({ args, options: { fingerprint: { type: "string" } }, allowPositionals: true });
+  } catch {
+    return null;
+  }
+  const [ticket = "", ...rest] = parsed.positionals;
+  const { fingerprint } = parsed.values;
+  if (!isNumber(ticket) || rest.length > 0 || fingerprint === undefined) return null;
+  return { ticket: Number(ticket), fingerprint };
 }
 
 /** What `run` was asked to do, or null if the arguments make no sense. */

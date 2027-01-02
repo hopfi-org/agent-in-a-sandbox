@@ -8,6 +8,8 @@ export interface Tracker {
   readTicket(number: number): Promise<TrackedTicket | null>;
   /** The spec with this number and its tickets, or null if there is none. */
   readSpec(number: number): Promise<TrackedSpec | null>;
+  /** Who is signed in, or null if that isn't a person. */
+  signedInAs(): Promise<Login | null>;
   /** Whether this person has write access to the target repo. */
   canWrite(login: string): Promise<boolean>;
   /** The open pull requests from the target repo's own branches, not from forks. */

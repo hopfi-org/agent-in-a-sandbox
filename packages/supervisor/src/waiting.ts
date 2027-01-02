@@ -46,7 +46,7 @@ export async function lookAtRepo(programs: Programs, folder: string): Promise<{ 
 }
 
 /** A tracker for each look, as it remembers who has write access. There is no log: looking leaves no file. */
-const trackerOf = async (programs: Programs, folder: string): Promise<Tracker> =>
+export const trackerOf = async (programs: Programs, folder: string): Promise<Tracker> =>
   githubTracker(await findOrigin(programs, folder), { record: () => undefined }, programs);
 
 const unknownWaiting = (error: unknown): Waiting => ({

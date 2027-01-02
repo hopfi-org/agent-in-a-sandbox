@@ -226,7 +226,13 @@ export function targetRepo(
     standInPrograms(command, command.env, { sbx: sbxInstalled, gh: ghInstalled, caffeinate: installedCaffeinate[caffeinate] });
 
   /** What the real command uses, except for notifications. */
-  const standard = (): TestParts => ({ ...claudeRunner(), clock: systemClock, notifier: fakeNotifier(), reader: fakeReader() });
+  const standard = (reply = ""): TestParts => ({
+    ...claudeRunner(),
+    clock: systemClock,
+    notifier: fakeNotifier(),
+    reader: fakeReader(),
+    readInput: () => Promise.resolve(reply),
+  });
 
   return {
     remote,
@@ -238,6 +244,8 @@ export function targetRepo(
     ownClone,
     /** Runs the command until it ends. What hangs in a sandbox is at its time limit at once. */
     run: (args: string[] = ["run", "3"], extra: Record<string, string> = {}) => begin(args, standard(), { env: extra }).ended,
+    /** Like `run`, with this on standard input. */
+    reply: (reply: string, args: string[]) => begin(args, standard(reply)).ended,
     /** Like `run`, but the test can hand in fakes. */
     runHere: (parts: TestParts, args: string[] = ["run", "3"]) => begin(args, parts).ended,
     /** Starts a run without waiting for it. What hangs in a sandbox does so until the run is interrupted. */

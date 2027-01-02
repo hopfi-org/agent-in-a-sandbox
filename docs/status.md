@@ -97,6 +97,8 @@ For the repo of the current folder, as its `origin` says:
 
 A question that couldn't be posted yet isn't listed. The next run posts it.
 
+To answer a question or to make a failed ticket ready again, use [`autopilot answer` and `autopilot ready`](agents/triage-labels.md#answering-and-making-ready).
+
 ## What is ready
 
 For the repo of the current folder, as its `origin` says:
