@@ -37,6 +37,14 @@ test("numbers an attempt after every branch there is, and offers the work that i
   expect(await findEarlierWork(programs, clone, 3, base)).toEqual({ commit, name: "earlier/autopilot/ticket-3-attempt-4" });
   // A clone only surely holds the branches that are the clone's own.
   expect(git(clone, "rev-parse", "refs/heads/autopilot/ticket-3-attempt-4")).toBe(commit);
+
+  // A later attempt that got no further than planning left nothing, so the older work stays the reference.
+  git(clone, "branch", "autopilot/ticket-3-attempt-5", "main");
+  expect(await findEarlierWork(programs, clone, 3, base)).toEqual({ commit, name: "earlier/autopilot/ticket-3-attempt-4" });
+
+  // The clone is brought to the current tip of main each time.
+  git(other, "push", "--quiet", remote, "main");
+  expect((await updateOwnClone(programs, home, remote)).base).toBe(commit);
 });
 
 test("tells an agent of earlier work only when there is some", () => {

@@ -70,17 +70,22 @@ async function judge(input: VerdictInput): Promise<Verdict> {
 
   const { exitCode, timedOut, output, keptSandbox } = await runGate(input, tip, fromMain);
   const passed = exitCode === 0;
-  const reason = timedOut
-    ? `The gate didn't finish within ${String(config.timeLimitMinutes)} minutes.`
-    : passed
-      ? "The gate passed."
-      : `The gate failed with exit code ${String(exitCode)}.`;
-  const gateOutput = stripVTControlCharacters(output).slice(-longestOutput);
+  const reason = gateReason({ exitCode, timedOut }, config.timeLimitMinutes);
+  const gateOutput = endOfOutput(output);
   return { passed, reason, gateOutput, ...judged, ...(keptSandbox !== undefined && { keptSandbox }) };
+}
+
+/** What the verdict says about the gate's run. */
+export function gateReason({ exitCode, timedOut }: { exitCode: number; timedOut: boolean }, minutes: number): string {
+  if (timedOut) return `The gate didn't finish within ${String(minutes)} minutes.`;
+  return exitCode === 0 ? "The gate passed." : `The gate failed with exit code ${String(exitCode)}.`;
 }
 
 /** How much of the gate's output is worth reading. The errors are usually at its end. */
 const longestOutput = 20_000;
+
+/** What is kept of what the gate printed. */
+export const endOfOutput = (output: string): string => stripVTControlCharacters(output).slice(-longestOutput);
 
 const withoutSlash = (path: string) => path.replace(/\/$/, "");
 

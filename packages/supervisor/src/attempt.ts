@@ -118,6 +118,48 @@ export function workNotFetched({ reason, sandbox, result, outOfTime }: NotFetche
   return { kind: "stopped early", message: `${reason}${kept}${question}${quota}`, ...(lasting && { lasting }) };
 }
 
+interface Deleted {
+  branch: string;
+  clone: string;
+  sandbox: string;
+  /** Whether the sandbox could be deleted. */
+  removed: boolean;
+}
+
+/** Where the work of an attempt is once it was fetched, and what couldn't be cleaned up. */
+export function whereWorkIs({ branch, clone, sandbox, removed }: Deleted): string {
+  const left = removed ? "" : ` The sandbox ${sandbox} could not be deleted.`;
+  return `Branch ${branch} is in ${clone}.${left}`;
+}
+
+interface Unjudged {
+  /** An agent that finished gets a verdict. */
+  result: Exclude<AgentResult, { kind: "finished" }>;
+  /** Where the work is, and what couldn't be cleaned up. */
+  work: string;
+  branch: string;
+  interrupted: boolean;
+  /** What counts if that was the time limit. */
+  outOfTime: Failure;
+}
+
+/** How an attempt ends that gets no verdict. */
+export function endWithoutVerdict({ result, work, branch, interrupted, outOfTime }: Unjudged): AskingAttempt | FailedAttempt | OutOfQuotaAttempt | Outcome {
+  if (result.kind === "timed out") return { kind: "failed", failure: outOfTime, report: work };
+  if (result.kind === "out of quota") {
+    const { kind, reason } = result.pause;
+    if (interrupted) return { kind: "stopped early", message: `${interruptedText}\n${work}` };
+    if (kind === "end") return { kind: "stopped early", message: `${reason}\n${work}`, lasting: true };
+    return { kind: "out of quota", reason, report: work };
+  }
+  // It can be the network as well as the agent, so it doesn't count as a failed attempt.
+  if (result.kind === "broke off") {
+    const reason = interrupted ? interruptedText : result.reason;
+    return { kind: "stopped early", message: `${reason}\n${work}` };
+  }
+  return { kind: "asking", question: result.question, branch, report: work };
+}
+
 /**
  * One attempt in one fresh sandbox. The sandbox is deleted only once there is
  * nothing in it that the host doesn't have.
@@ -178,21 +220,11 @@ export async function runAttempt({
     return workNotFetched({ reason, sandbox, result, outOfTime });
   }
 
-  const left = (await removeSandbox(sbx, log, sandbox)) ? "" : ` The sandbox ${sandbox} could not be deleted.`;
-  const work = `Branch ${branch} is in ${clone}.${left}`;
-  if (result.kind === "timed out") return { kind: "failed", failure: outOfTime, report: work };
-  if (result.kind === "out of quota") {
-    const { kind, reason } = result.pause;
-    if (sbx.interrupted.aborted) return { kind: "stopped early", message: `${interruptedText}\n${work}` };
-    if (kind === "end") return { kind: "stopped early", message: `${reason}\n${work}`, lasting: true };
-    return { kind: "out of quota", reason, report: work };
+  const removed = await removeSandbox(sbx, log, sandbox);
+  const work = whereWorkIs({ branch, clone, sandbox, removed });
+  if (result.kind !== "finished") {
+    return endWithoutVerdict({ result, work, branch, interrupted: sbx.interrupted.aborted, outOfTime });
   }
-  // It can be the network as well as the agent, so it doesn't count as a failed attempt.
-  if (result.kind === "broke off") {
-    const reason = sbx.interrupted.aborted ? interruptedText : result.reason;
-    return { kind: "stopped early", message: `${reason}\n${work}` };
-  }
-  if (result.kind === "question") return { kind: "asking", question: result.question, branch, report: work };
 
   let verdict: Verdict;
   try {

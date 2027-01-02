@@ -4,11 +4,11 @@ import { expect, test } from "vitest";
 import { parseConfig } from "../src/config.ts";
 import { reviewAndFix } from "../src/fix-round.ts";
 import { descriptionOf, openPullRequest, whyDraft } from "../src/pull-request.ts";
-import { readFindings, reviewPrompt, runReviews, type Finding, type ReviewInput, type Reviews } from "../src/review.ts";
+import { readFindings, reviewPrompt, type Finding, type Reviews } from "../src/review.ts";
 import type { Step, StepResult } from "../src/runner.ts";
 import { acceptTicket, type Ticket } from "../src/ticket.ts";
-import { fakeSbx, gitHubDirectly, passedWork, printing } from "./direct.ts";
-import { fakeParts } from "./fakes.ts";
+import { fakeSbx, gitHubDirectly, partOf, partsWith, passedWork, printing, reviewsDirectly } from "./direct.ts";
+import type { fakeParts } from "./fakes.ts";
 import type { GitHub, Issue } from "./stand-ins/gh.ts";
 import { git, targetRepo } from "./target-repo.ts";
 import { collaborator, gitHubWith, outsider, readyIssue } from "./tickets.ts";
@@ -18,7 +18,6 @@ type Repo = ReturnType<typeof targetRepo>;
 const branch = "autopilot/ticket-3-attempt-1";
 const url = "https://github.com/owner/repo/pull/101";
 
-const partOf = (prompt: string) => /the part "(\w+)"/.exec(prompt)?.[1];
 const reviews = (repo: Repo) => repo.agentCalls().filter(({ prompt }) => prompt.includes("/skills/review/SKILL.md"));
 const parts = (repo: Repo) => reviews(repo).map(({ prompt }) => partOf(prompt));
 const reviewSandboxes = (repo: Repo) =>
@@ -124,30 +123,8 @@ type Answer = (step: Step, part: string, count: number) => StepResult;
 const answer = (findings: unknown[] = []): StepResult => ({ ok: true, text: "", structured: { findings } });
 const crash: StepResult = { ok: false, reason: "The reviewer crashed.", timedOut: false, outOfQuota: false };
 
-/** Runs the three reviews with a runner that answers like this. */
-async function run(how: Answer = () => answer(), { fail = [] as string[] } = {}) {
-  const fake = fakeSbx({ fail });
-  /** Each try of a review: what it was given. */
-  const tries: (Step & { part: string })[] = [];
-  const count = (part: string) => tries.filter((earlier) => earlier.part === part).length;
-  const runnerParts = fakeParts({
-    answers: {
-      review: (step) => {
-        const part = partOf(step.prompt) ?? "";
-        tries.push({ ...step, part });
-        return how(step, part, count(part));
-      },
-    },
-  });
-  const input: ReviewInput = {
-    ...{ ticket, spec, clone: "clone", base: "base123", tip: "tip456", unresolved: [], knownNotes: [], done: {} },
-    ...{ onDone: () => undefined, model: "sonnet", longestQuotaWaitHours: 1, sbx: fake.sbx, log: fake.log },
-    parts: { ...runnerParts, programs: fake.programs, startAutopilot: () => Promise.reject(new Error("No test needs this here.")) },
-  };
-  const printed = printing();
-  const result = await runReviews(input);
-  return { ...fake, result, tries, printed, parts: tries.map(({ part }) => part), sandboxesUsed: tries.map(({ sandbox }) => sandbox) };
-}
+/** Runs the three reviews of a ticket with a spec. */
+const run = (how: Answer = () => answer(), { fail = [] as string[] } = {}) => reviewsDirectly(how, { fail, input: { ticket, spec } });
 
 test("gives each try of a review 15 minutes", async () => {
   const { tries } = await run();
@@ -196,20 +173,37 @@ test("names the reviewers' sandboxes that can't be deleted", async () => {
   expect(result.keptSandboxes).toEqual(sandboxesUsed);
 });
 
-test("says in the report of the work which reviewers' sandboxes are left", async () => {
-  const fake = fakeSbx({ fail: ["rm"] });
+/** Has work that passed reviewed and fixed, with a runner that answers like this. */
+async function reviewAndFixDirectly({ fail = [], answers = {} }: { fail?: string[]; answers?: Parameters<typeof fakeParts>[0] } = {}) {
+  const fake = fakeSbx({ fail, emptyGit: true });
   const attempt = passedWork(await gitHubDirectly()).attempt;
   const work = { approvalId: "LE_0", text: "", attempt, first: {}, second: {} };
 
   const reviewed = await reviewAndFix({
     ...{ work, save: () => undefined, ticket, spec: undefined, knownNotes: [], clone: "clone", onProgress: () => undefined },
     ...{ config: parseConfig('{"gate":"gate.sh"}'), sbx: fake.sbx, log: fake.log },
-    parts: { ...fakeParts(), programs: fake.programs, startAutopilot: () => Promise.reject(new Error("No test needs this here.")) },
+    parts: partsWith(fake.programs, answers),
   });
+  return { ...fake, reviewed };
+}
+
+test("says in the report of the work which reviewers' sandboxes are left", async () => {
+  const { reviewed, ...fake } = await reviewAndFixDirectly({ fail: ["rm"] });
 
   const names = fake.calls.filter(([command]) => command === "rm").map((args) => args.at(-1) ?? "");
   expect(names).toHaveLength(3);
   for (const name of names) expect("attempt" in reviewed && reviewed.attempt.report).toContain(`The sandbox ${name} could not be deleted.`);
+});
+
+test.each(["review", "fix"] as const)("ends for good when the quota is used up in the %s step and nobody knows until when", async (name) => {
+  printing();
+  const usedUp: StepResult = { ok: false, reason: "Nothing is left.", timedOut: false, outOfQuota: true };
+
+  const { reviewed } = await reviewAndFixDirectly({ answers: { answers: { review: answer([mustFix]), [name]: usedUp } } });
+
+  // Without this, `work` would take it for passing trouble and try again.
+  expect(reviewed).toMatchObject({ kind: "stopped early", lasting: true });
+  expect("message" in reviewed && reviewed.message).toContain("It isn't known when it resets.");
 });
 
 const noReviews: Reviews = { findings: [], missing: [], keptSandboxes: [] };

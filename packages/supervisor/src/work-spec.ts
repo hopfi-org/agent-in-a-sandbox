@@ -14,7 +14,7 @@ import { checkSetup, inSession, type Session } from "./session.ts";
 import { Summary } from "./summary.ts";
 import { acceptTicket, readyLabel, type Acceptance } from "./ticket.ts";
 import type { TrackedSpec, Tracker } from "./tracker.ts";
-import { isTrouble, outcomeOf, Trouble } from "./trouble.ts";
+import { isTrouble, keepTrying, outcomeOf, type Trouble } from "./trouble.ts";
 
 /** How often GitHub is looked at while no ticket can be worked on. */
 const minutesBetweenLooks = 5;
@@ -88,7 +88,7 @@ const alreadyDone = ({ ticket, approvalId }: Acceptance & { accepted: true }, re
   reported.get(ticket.number) === approvalId ? `it was already worked on, and ${readyLabel} hasn't been applied since` : undefined;
 
 /** Names the sandboxes that were kept on the way, which the user may have missed. */
-function namingKept(outcome: Outcome, sandboxes: Set<string>): Outcome {
+export function namingKept(outcome: Outcome, sandboxes: Set<string>): Outcome {
   const names = [...sandboxes].filter((name) => !outcome.message.includes(name));
   if (names.length === 0) return outcome;
   return { ...outcome, message: `${outcome.message}\nKept, so that their work can be rescued: ${names.join(", ")}.` };
@@ -96,18 +96,11 @@ function namingKept(outcome: Outcome, sandboxes: Set<string>): Outcome {
 
 /** Goes from ticket to ticket, and waits out trouble in between. */
 async function workUntilOver(spec: number, checkout: string, session: Session, progress: Progress): Promise<Outcome> {
-  const { interrupted } = session.sbx;
   const origin = await findOrigin(session.parts.programs, checkout);
-  const trouble = new Trouble(session);
-  for (;;) {
-    interrupted.throwIfAborted();
-    const outcome = await workOnNext({ spec, origin, session, trouble, progress }).catch(outcomeOf);
-    if (outcome === undefined) continue;
-    if (interrupted.aborted || !isTrouble(outcome)) return outcome;
+  const step = (trouble: Trouble) => workOnNext({ spec, origin, session, trouble, progress });
+  return keepTrying(step, session, () => {
     progress.saidWhy = false;
-    const end = await trouble.pause(outcome);
-    if (end) return end;
-  }
+  });
 }
 
 /** Whether a wait is to be notified: one is enough, until there was work again. Trouble before an agent started doesn't count. */
@@ -210,8 +203,9 @@ async function workOnNext({ spec, origin, session, trouble, progress }: NextInpu
   if (result.merged !== undefined) summary.noteMerged(next, result.merged);
   // It is all in the result.
   session.finished.length = 0;
-  if (isTrouble(result) && !sbx.interrupted.aborted) return result;
-  if (result.lasting || (result.kind === "stopped early" && !result.refused)) {
+  const after = afterTicket(result, sbx.interrupted.aborted);
+  if (after === "trouble") return result;
+  if (after === "end") {
     if (!sbx.interrupted.aborted) await lookAfterNotes();
     // A failure that couldn't be posted ends the command too, though a failure as such doesn't.
     return { ...result, kind: "stopped early" };
@@ -222,6 +216,12 @@ async function workOnNext({ spec, origin, session, trouble, progress }: NextInpu
   if (!result.refused) reported.set(next.number, approvalId);
   log.record("ticket.outcome", { ticket: next.number, outcome: result.kind, message: result.message });
   return undefined;
+}
+
+/** How the command goes on after work on a ticket ended like this: by waiting out trouble, by ending, or with the next choice. */
+export function afterTicket(result: Outcome, interrupted: boolean): "trouble" | "end" | "go on" {
+  if (isTrouble(result) && !interrupted) return "trouble";
+  return result.lasting || (result.kind === "stopped early" && !result.refused) ? "end" : "go on";
 }
 
 interface ChoiceInput {

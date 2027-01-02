@@ -1,4 +1,5 @@
 import { lastingIn, oneLine, type Outcome } from "./outcome.ts";
+import type { Parts } from "./runner.ts";
 import { say } from "./say.ts";
 import type { Session } from "./session.ts";
 
@@ -17,19 +18,49 @@ export function outcomeOf(error: unknown): Outcome {
 export const isTrouble = ({ kind, refused, lasting, unsettled }: Outcome): boolean =>
   !lasting && (unsettled === true || (kind === "stopped early" && !refused));
 
+/** What it takes of a session to wait out trouble. */
+export interface Waiting {
+  log: Session["log"];
+  sbx: Pick<Session["sbx"], "interrupted">;
+  parts: Pick<Parts, "clock">;
+  awake: Pick<Session["awake"], "keep">;
+}
+
+/**
+ * Takes one step after another until one says how the command ends, and waits out trouble in between.
+ * A step that returns nothing is followed by the next at once.
+ */
+export async function keepTrying(
+  step: (trouble: Trouble) => Promise<Outcome | undefined>,
+  session: Waiting,
+  onTrouble: () => void,
+): Promise<Outcome> {
+  const { interrupted } = session.sbx;
+  const trouble = new Trouble(session);
+  for (;;) {
+    interrupted.throwIfAborted();
+    const outcome = await step(trouble).catch(outcomeOf);
+    if (outcome === undefined) continue;
+    if (interrupted.aborted || !isTrouble(outcome)) return outcome;
+    onTrouble();
+    const end = await trouble.pause(outcome);
+    if (end) return end;
+  }
+}
+
 /**
  * Waits out trouble with the network, GitHub or the machine, with growing
  * pauses. Only the pauses count towards its patience: a long attempt or a wait
  * for the quota in between says nothing about the trouble.
  */
 export class Trouble {
-  private readonly session: Session;
+  private readonly session: Waiting;
   private waited = 0;
   private next = firstPause;
   /** It came while working on a ticket. Until that gets further, other steps that work don't end it. */
   private duringWork = false;
 
-  constructor(session: Session) {
+  constructor(session: Waiting) {
     this.session = session;
   }
 

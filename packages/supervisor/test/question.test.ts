@@ -179,6 +179,8 @@ test("gives the next attempt the question, collaborators' answers and the earlie
   expect(Object.keys(repo.remoteBranches())).toEqual(["main"]);
   // Nothing is reviewed after a question.
   expect(repo.agentCalls()).toHaveLength(2);
+  // It doesn't count as a failed attempt.
+  expect(repo.failures()).toEqual([]);
 
   repo.relabel({ author: outsider, body: "Paint it plaid." }, { author: collaborator, body: "Blue, please." });
   writeFileSync(join(repo.checkout, "later.txt"), "");
