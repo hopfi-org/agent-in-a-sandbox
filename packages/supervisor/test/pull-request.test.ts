@@ -1,6 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
+import { emptyCommits } from "./commits.ts";
 import type { PullRequest } from "./stand-ins/gh.ts";
 import { git, targetRepo } from "./target-repo.ts";
 import { gitHubWith, ticketBody } from "./tickets.ts";
@@ -296,7 +297,7 @@ test("stays within GitHub's limit when all five lists are too long, and says how
       [`test/${long}/${i}.txt`, `packages/${long}/${i}/package.json`, `ci/${long}/${i}.yml`].map((path) => [path, "old"]),
     ),
   );
-  const work = `i=0; while [ $i -lt 100 ]; do git commit -q --allow-empty -m "$i ${long}"; i=$((i + 1)); done
+  const work = `${emptyCommits(100, long)}
     git rm -qr test packages ci`;
   const repo = targetRepo({
     files,

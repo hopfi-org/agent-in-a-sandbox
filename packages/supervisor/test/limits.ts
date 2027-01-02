@@ -19,6 +19,20 @@ export const reachLimit = 8_000;
  */
 export const hangTime = 15_000;
 
+/**
+ * How soon `until` looks again if it has heard of no change. macOS may start to
+ * watch a directory a moment late, and what changes in that moment isn't told.
+ */
+export const lostChangeTime = 100;
+
+/** Looks again and again, in case a change was missed, until the returned function is called. */
+export function lookNowAndThen(look: () => void): () => void {
+  const timer = setInterval(look, lostChangeTime);
+  return () => {
+    clearInterval(timer);
+  };
+}
+
 /** What the promise resolves with, unless that takes longer than the limit: then it fails with the message. */
 export async function atMost<T>(limit: number, message: string | (() => string), promise: Promise<T>): Promise<T> {
   let timer: NodeJS.Timeout | undefined;

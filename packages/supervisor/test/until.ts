@@ -1,17 +1,22 @@
 import { existsSync, readFileSync, watch } from "node:fs";
 import { dirname } from "node:path";
-import { atMost, reachLimit } from "./limits.ts";
+import { atMost, lookNowAndThen, reachLimit } from "./limits.ts";
 
 /**
  * Resolves as soon as this is true, or the signal is aborted. It looks whenever
  * something changes directly in the directory, which has to exist: what happens
- * in the folders inside it isn't noticed.
+ * in the folders inside it isn't noticed. A change can be missed, so it also
+ * looks now and then.
  */
 export function until(directory: string, ready: () => boolean, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     // It watches before the first look, so that nothing is missed in between.
     const watcher = watch(directory);
+    const stopLooking = lookNowAndThen(() => {
+      look();
+    });
     const end = (settle: () => void) => {
+      stopLooking();
       watcher.close();
       signal?.removeEventListener("abort", look);
       settle();

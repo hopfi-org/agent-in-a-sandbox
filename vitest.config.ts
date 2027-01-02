@@ -6,5 +6,7 @@ export default defineConfig({
     // test.only would skip the other tests, so it fails here as it does in CI.
     allowOnly: false,
     testTimeout: 10_000,
+    // Most of a test is waiting for Git, so one worker for each core pays off. CI has few.
+    maxWorkers: "100%",
   },
 });

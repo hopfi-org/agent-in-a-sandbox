@@ -111,13 +111,19 @@ test("the source has a remote for a sandbox of the stand-in until that is delete
   expect(git(from, "config", "--get-regexp", "^remote.sandbox-one")).toBe(
     `remote.sandbox-one.url ${sandbox("one")}\nremote.sandbox-one.fetch +refs/heads/*:refs/remotes/sandbox-one/*`,
   );
-  const fetched = () => git(from, "for-each-ref", "--format=%(refname)", "refs/remotes/sandbox-*/*");
+  // A newer Git also records each remote's HEAD when it fetches.
+  const fetched = () =>
+    git(from, "for-each-ref", "--format=%(refname)", "refs/remotes/sandbox-*/*")
+      .split("\n")
+      .filter((ref) => !ref.endsWith("/HEAD"))
+      .join("\n");
   expect(fetched()).toBe("refs/remotes/sandbox-one/work\nrefs/remotes/sandbox-two/work");
 
   await remove("one");
 
   expect(git(from, "remote")).toBe("sandbox-two");
   expect(fetched()).toBe("refs/remotes/sandbox-two/work");
+  expect(git(from, "for-each-ref", "refs/remotes/sandbox-one")).toBe("");
 
   await remove("two");
 
