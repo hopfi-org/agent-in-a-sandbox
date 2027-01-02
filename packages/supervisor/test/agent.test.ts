@@ -154,7 +154,7 @@ test("points the agent at a skill that the kit carries", async () => {
   );
 });
 
-test("plans and implements in one sandbox, with the models from main and the command line, and no attribution", async () => {
+test("plans and implements in one sandbox, with the command line's models over main's, and no attribution", async () => {
   const repo = targetRepo({
     config: { planningModel: "opus", implementationModel: "haiku", reviewModel: "fable" },
     github: gitHubWith({
@@ -166,11 +166,11 @@ test("plans and implements in one sandbox, with the models from main and the com
     scenario: { agent: { plan: "Change one thing, then another." } },
   });
 
-  const run = await repo.run(["run", "3", "--implementation-model=sonnet", "--review-model", "opus"]);
+  const run = await repo.run(["run", "3", "--planning-model", "fable", "--implementation-model=sonnet", "--review-model", "opus"]);
 
   expect(run.exitCode, run.stdout + run.stderr).toBe(0);
   const calls = repo.agentCalls();
-  expect(calls.map(({ args }) => args[args.indexOf("--model") + 1])).toEqual(["opus", "sonnet", "opus", "opus", "opus"]);
+  expect(calls.map(({ args }) => args[args.indexOf("--model") + 1])).toEqual(["fable", "sonnet", "opus", "opus", "opus"]);
   const [planning, implementation] = calls;
   expect(planning?.prompt).not.toContain("Change one thing");
   expect(implementation?.prompt).toContain("Change one thing, then another.");

@@ -279,8 +279,8 @@ test("stops early when the quota runs out in the second reviews, with the fix in
   expect((result.saved.at(-1) as PassedWork).fix).toMatchObject({ verdict: { tip: "f1xed" } });
 });
 
-test.each<[string, (stop: () => void) => Parameters<typeof run>[0], string]>([
-  ["in the fix round", (stop) => ({ answers: { review: reviewer(found), fix: () => { stop(); return broke(interrupted); } } }), unfinishedFix],
+test.each<[string, (stop: () => void) => Parameters<typeof run>[0], string, boolean]>([
+  ["in the fix round", (stop) => ({ answers: { review: reviewer(found), fix: () => { stop(); return broke(interrupted); } } }), unfinishedFix, true],
   [
     "while the fix is judged",
     (stop) => ({
@@ -291,6 +291,7 @@ test.each<[string, (stop: () => void) => Parameters<typeof run>[0], string]>([
       },
     }),
     unfinishedFix,
+    true,
   ],
   [
     "in the second reviews",
@@ -300,13 +301,17 @@ test.each<[string, (stop: () => void) => Parameters<typeof run>[0], string]>([
       return { answers: { fix: finished(), review: (step) => (++count > 3 ? (stop(), broke(interrupted)) : review(step)) } };
     },
     unfinishedReviews,
+    false,
   ],
-])("stops early when interrupted %s, and drops nothing", async (_case, given, what) => {
+])("stops early when interrupted %s, and drops nothing", async (_case, given, what, onFixBranch) => {
   const interruption = new AbortController();
 
   const result = await run({ interrupted: interruption.signal, ...given(() => { interruption.abort(); }) });
 
-  expectStopped(result, interrupted, what);
+  const message = expectStopped(result, interrupted, what);
+  expect(message.includes(`The fix round's work is on ${fixBranch}.`)).toBe(onFixBranch);
+  // The fix round's commits are on the host, however it ended.
+  expect(result.events("commits.fetched")).toEqual([expect.objectContaining({ branch: fixBranch })]);
   expect(result.events("fix.dropped")).toEqual([]);
 });
 

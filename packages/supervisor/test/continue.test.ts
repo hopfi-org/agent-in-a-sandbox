@@ -165,6 +165,7 @@ async function stopWhereItHangs(repo: Repo, signal: NodeJS.Signals = "SIGINT") {
   rmSync(hanging);
   expect(repo.pullRequests()).toEqual([]);
   expect(Object.keys(repo.remoteBranches())).toEqual(["main"]);
+  return run;
 }
 
 /** A ticket whose run was stopped during the second review. */
@@ -208,7 +209,10 @@ test("repeats only the review in which it was killed, and does the one after it"
 test("repeats only the fix round when interrupted in it", async () => {
   const reviewers = { Spec: found };
   const repo = targetRepo({ scenario: { agent: { reviews: reviewers, fix: { hang: true } } } });
-  await stopWhereItHangs(repo);
+  const stopped = await stopWhereItHangs(repo);
+  // What the fix round had committed is kept, and the user is told where.
+  expect(stopped.stdout).toContain(`The fix round's work is on ${branch}-fix.`);
+  expect(git(repo.ownClone(), "log", "--format=%s", `main..${branch}-fix`)).toBe("Fix the findings\nDo the ticket");
   repo.scenario({ agent: { reviews: reviewers, fix: { work: "echo again > fix.txt" } } });
 
   const run = await runAgain(repo);

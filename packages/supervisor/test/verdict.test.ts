@@ -143,10 +143,11 @@ interface Judged {
   diff?: string;
   links?: string;
   fail?: string[];
+  gateFiles?: string[];
 }
 
 /** The verdict on a branch with these commits and changes, with a gate that passes. */
-async function judge({ commits = "1", diff = "M\0a.txt\0", links = "", fail = [] }: Judged = {}) {
+async function judge({ commits = "1", diff = "M\0a.txt\0", links = "", fail = [], gateFiles = [] }: Judged = {}) {
   const fake = fakeSbx({
     fail,
     git: (args) => {
@@ -160,7 +161,7 @@ async function judge({ commits = "1", diff = "M\0a.txt\0", links = "", fail = []
   const verdict = reachVerdict({
     ticket: { number: 3, body: "A thing.", comments: [], allowedProtectedPaths: [] },
     ...{ clone: "clone", base: "base123", branch: "autopilot/ticket-3-attempt-1", sbx: fake.sbx, log: fake.log },
-    config: configWith({ allowedHosts: ["registry.npmjs.org:443"], protectedPaths: ["LICENSE"] }),
+    config: configWith({ allowedHosts: ["registry.npmjs.org:443"], protectedPaths: ["LICENSE"], gateFiles }),
     clock: fakeClock("2030-05-01T12:00:00Z"),
   });
   return { ...fake, verdict: await verdict };
@@ -174,7 +175,8 @@ test("fails an attempt without commits, without a sandbox", async () => {
 });
 
 test("runs main's gate in a sandbox without an agent, with the repo's hosts only, and deletes it", async () => {
-  const { verdict, calls } = await judge();
+  // The gate is a link, so its target comes from main too.
+  const { verdict, calls } = await judge({ gateFiles: ["tool.config"], links: "120000 blob abc\tgate.sh\0" });
 
   expect(verdict).toMatchObject({ passed: true, tip: "tip456" });
   const created = calls.find(([command]) => command === "create") ?? [];
@@ -185,7 +187,9 @@ test("runs main's gate in a sandbox without an agent, with the repo's hosts only
   ]);
   expect(calls.filter((args) => args.includes("claude"))).toEqual([]);
   expect(calls).toContainEqual(["exec", sandbox, "git", "checkout", "--quiet", "--detach", "tip456"]);
-  expect(calls).toContainEqual(["exec", sandbox, "sh", "-c", restore, "sh", "base123", "gate.sh", "autopilot.config.json"]);
+  expect(calls).toContainEqual(["exec", sandbox, "sh", "-c", restore, "sh", "base123",
+    "gate.sh", "autopilot.config.json", "tool.config", "legal/text",
+  ]);
   expect(calls.at(-1)).toEqual(["rm", "--force", sandbox]);
 });
 
