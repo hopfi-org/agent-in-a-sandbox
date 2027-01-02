@@ -20,6 +20,8 @@ const start = "2030-05-01T12:00:00";
 const inTwoHours = "2030-05-01T14:00:00";
 const inThreeDays = "2030-05-04T12:00:00";
 const time = (text: string) => new Date(text);
+/** For a run of the command: it prints its times in UTC, whatever the zone of the machine. */
+const utc = (text: string) => `${text}Z`;
 const later = (hours: number, from = time(start)) => new Date(from.getTime() + hours * 3_600_000);
 
 const window = (used: number, reset?: string, name = "daily"): QuotaWindow => ({ name, used, ...(reset !== undefined && { resetTime: time(reset) }) });
@@ -211,7 +213,7 @@ function setUp(options: Options = {}, ...windows: QuotaWindow[]) {
   const repo = targetRepo(options);
   const quota = fakeQuota(...windows);
   const during: { wait: () => void } = { wait: () => undefined };
-  const clock = fakeClock(start, () => { during.wait(); });
+  const clock = fakeClock(utc(start), () => { during.wait(); });
   const steps: (Step & { time: Date })[] = [];
   return {
     repo,
@@ -238,11 +240,12 @@ function setUp(options: Options = {}, ...windows: QuotaWindow[]) {
   };
 }
 
+const after = (hours: number) => later(hours, time(utc(start)));
 const named = (steps: Step[], name: Step["name"]) => steps.filter((step) => step.name === name);
 
 test("waits before and between attempts, with nothing running, and starts from the ticket and main as they are then", async () => {
   // A limit other than the default, so that it has to come from main.
-  const { repo, clock, steps, during, runOut, run } = setUp({ config: { failedAttemptLimit: 1, quotaLimitPercent: 80 } }, window(0.8, inTwoHours));
+  const { repo, clock, steps, during, runOut, run } = setUp({ config: { failedAttemptLimit: 1, quotaLimitPercent: 80 } }, window(0.8, utc(inTwoHours)));
   const left: { sandboxes: string[]; created: number }[] = [];
   during.wait = () => {
     left.push({ sandboxes: repo.sandboxes(), created: repo.sbxCalls().filter(([command]) => command === "create").length });
@@ -257,15 +260,14 @@ test("waits before and between attempts, with nothing running, and starts from t
   const { exitCode, stdout } = await run({ implementation: (_step, count) => (count === 1 ? runOut() : good({ status: "finished" })) });
 
   expect(exitCode, stdout).toBe(0);
-  expect(clock.waits).toEqual([later(2), later(4)].map((until) => until.toISOString()));
+  expect(clock.waits).toEqual([after(2), after(4)].map((until) => until.toISOString()));
   expect(left.map(({ sandboxes }) => sandboxes)).toEqual([[], []]);
   expect(left[0]?.created).toBe(0);
-  expect(steps[0]).toMatchObject({ time: later(2), prompt: expect.stringContaining("Another thing.") as string });
+  expect(steps[0]).toMatchObject({ time: after(2), prompt: expect.stringContaining("Another thing.") as string });
   expect(named(steps, "implementation")[0]?.model).toBe("changed");
   expect(named(steps, "planning")[1]?.prompt).toContain(`\`earlier/${branch(1)}\``);
   expect(git(repo.ownClone(), "log", "--format=%s", branch(1))).toBe("Do the ticket\nlater\nfirst");
-  // The command runs in UTC, so the time it shows depends on the zone of these clocks.
-  expect(stdout).toMatch(/Nothing is left\. It resets on 1 May 2030, \d\d:00\.\n/);
+  expect(stdout).toMatch(/Nothing is left\. It resets on 1 May 2030, 16:00\.\n/);
   expect(stdout).toContain(`Branch ${branch(1)} is in ${repo.ownClone()}.`);
   expect(repo.failures()).toEqual([]);
   expect(repo.pullRequests()).toMatchObject([{ head: branch(2) }]);
@@ -275,7 +277,7 @@ test("repeats a review and the fix round after waits, and holds up passed work o
   const { repo, quota, clock, steps, during, runOut, run } = setUp();
   const left: string[][] = [];
   during.wait = () => { left.push(repo.sandboxes()); };
-  const weekly = window(0.95, inThreeDays, "weekly");
+  const weekly = window(0.95, utc(inThreeDays), "weekly");
   const runOutToday = () => {
     const result = runOut();
     quota.set(...quota.windows(), weekly);
@@ -288,21 +290,23 @@ test("repeats a review and the fix round after waits, and holds up passed work o
       return good({ status: "finished" });
     },
     review: (_step, count) => (count === 2 ? runOutToday() : good({ findings: count === 1 ? [finding] : [] })),
-    fix: (_step, count) => (count === 1 ? runOutToday() : good({ answers: [{ finding: 1, fixed: true }] })),
+    fix: (_step, count) => (count <= 2 ? runOutToday() : good({ answers: [{ finding: 1, fixed: true }] })),
   });
 
   expect(exitCode, stdout).toBe(0);
-  expect(clock.waits).toEqual([later(2), later(4)].map((until) => until.toISOString()));
-  expect(left).toEqual([[], []]);
+  expect(clock.waits).toEqual([after(2), after(4), after(6)].map((until) => until.toISOString()));
+  expect(left).toEqual([[], [], []]);
   const reviews = ["review", "review", "review"];
-  expect(steps.map(({ name }) => name)).toEqual(["planning", "implementation", ...reviews, "review", "fix", "fix", ...reviews]);
+  expect(steps.map(({ name }) => name)).toEqual(["planning", "implementation", ...reviews, "review", "fix", "fix", "fix", ...reviews]);
   const clone = repo.ownClone();
   const bodies = (name: string) => git(clone, "log", "--format=%s, %b", `main..${name}`).split("\n").filter((line) => line !== "");
-  // What was unfinished is kept, but only the last one is used.
+  // What each try left unfinished is kept under its own name, but only the last one is used.
   expect(bodies(`${branch(1)}-fix`)).toEqual(["Fix the findings, Time 1", "Do the ticket, Time 1"]);
-  expect(bodies(branch(1))).toEqual(["Fix the findings, Time 2", "Do the ticket, Time 1"]);
+  expect(bodies(`${branch(1)}-fix-2`)).toEqual(["Fix the findings, Time 2", "Do the ticket, Time 1"]);
+  expect(bodies(branch(1))).toEqual(["Fix the findings, Time 3", "Do the ticket, Time 1"]);
   expect(repo.remoteBranches()[branch(1)]).toBe(git(clone, "rev-parse", branch(1)));
   expect(stdout).toContain(`The fix round's unfinished work is on ${branch(1)}-fix.`);
+  expect(stdout).toContain(`The fix round's unfinished work is on ${branch(1)}-fix-2.`);
   expect(repo.failures()).toEqual([]);
 });
 

@@ -18,7 +18,7 @@ import { afterTicket, namingKept } from "../src/work-spec.ts";
 import { emptyDirectory } from "./autopilot.ts";
 import { gitHubDirectly, passedWork, printing, testLog } from "./direct.ts";
 import { fakeClock, fakeParts, type fakeRunner } from "./fakes.ts";
-import type { GitHub, Issue } from "./stand-ins/gh.ts";
+import type { Issue } from "./stand-ins/gh.ts";
 import { git, targetRepo } from "./target-repo.ts";
 import { collaborator, gitHubWith, gitHubWithSpec, outsider, ticketBody } from "./tickets.ts";
 
@@ -300,14 +300,14 @@ async function countsAfter(meanwhile: (hub: Hub) => void) {
   return stillCounts({ approvalId: before.approvalId, text: ticketText(before.ticket), attempt }, now.ticket, now.approvalId);
 }
 
-test.each<[string, Partial<Issue> | ((github: GitHub) => Partial<Issue>), boolean]>([
+test.each<[string, Partial<Issue>, boolean]>([
   ["nothing happens", {}, true],
   ["an outsider comments", { comments: [{ author: outsider, body: "Plaid." }] }, true],
   ["it is made ready again", { labeled: [{ label: "ready-for-agent", actor: collaborator }, { label: "ready-for-agent", actor: collaborator }] }, false],
   ["a collaborator comments", { comments: [{ author: collaborator, body: "Blue." }] }, false],
   ["it is edited", { body: `${ticketBody}\nMake it blue.\n` }, false],
 ])("takes a question that couldn't be posted to count when %s meanwhile: %#", async (_case, changes, counts) => {
-  expect(await countsAfter((hub) => { hub.changeIssue(3, changes as Partial<Issue>); })).toBe(counts);
+  expect(await countsAfter((hub) => { hub.changeIssue(3, changes); })).toBe(counts);
 });
 
 /** Ctrl-C, for a command in the test's own process. */
