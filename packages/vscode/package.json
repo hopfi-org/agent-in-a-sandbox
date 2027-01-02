@@ -2,7 +2,7 @@
   "name": "autopilot-vscode",
   "displayName": "Autopilot",
   "description": "Shows Autopilot's active run and what waits for you, starts and stops runs, answers questions and marks tickets ready.",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "publisher": "hopfi-org",
   "private": true,
   "license": "Apache-2.0",
