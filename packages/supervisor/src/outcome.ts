@@ -15,7 +15,7 @@ export interface Outcome {
   message: string;
   /** It stopped early only because this ticket may not be worked on. Others may. */
   refused?: true;
-  /** It stopped early for a reason that doesn't go away by waiting. */
+  /** It stopped early, or the result isn't on the ticket, for a reason that doesn't go away by waiting. */
   lasting?: true;
   /** The result isn't on the ticket, because GitHub couldn't be changed. */
   unsettled?: true;
@@ -29,6 +29,9 @@ export interface Outcome {
 
 /** A problem that doesn't go away by waiting, such as a missing login. */
 export class LastingProblem extends Error {}
+
+/** What an outcome says about an error it comes from: whether waiting doesn't help. */
+export const lastingIn = (error: unknown): Pick<Outcome, "lasting"> => (error instanceof LastingProblem ? { lasting: true } : {});
 
 /** What the user is told. It is a single line if the command works on several tickets. */
 export function reportOf({ kind, message, ticket }: Outcome): string {

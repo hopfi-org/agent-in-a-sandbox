@@ -3,7 +3,7 @@ import type { PassedAttempt } from "./attempt.ts";
 import type { EventLog } from "./event-log.ts";
 import { git } from "./git.ts";
 import { interruptedText } from "./interruption.ts";
-import { LastingProblem, type Outcome } from "./outcome.ts";
+import { lastingIn, type Outcome } from "./outcome.ts";
 import { currentTip, type PassedWork, type PassedWorkFile } from "./passed-work.ts";
 import type { Programs } from "./process.ts";
 import { whyDraft } from "./pull-request.ts";
@@ -113,8 +113,7 @@ export async function mergeOrExplain(input: MergeInput, pull: PullRequestName): 
   } catch (error) {
     const state = merged ? `${url} is merged, but not everything after that is done.` : `${url} is open, but there was trouble with merging it.`;
     const message = `${state} ${(error as Error).message}\n${finishedLater}\n${report}`;
-    const lasting = error instanceof LastingProblem;
-    return { kind: "stopped early", message, ...(lasting && { lasting }), ...(merged && { merged: url }) };
+    return { kind: "stopped early", message, ...lastingIn(error), ...(merged && { merged: url }) };
   }
 }
 

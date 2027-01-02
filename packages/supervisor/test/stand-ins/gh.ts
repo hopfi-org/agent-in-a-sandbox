@@ -71,8 +71,10 @@ export interface GitHub {
    * What goes wrong when a pull request or a comment is made, or a ticket is
    * opened or edited: GitHub refuses it, or it is there but the answer gets
    * lost, or the supervisor is killed, or the event log can't be written any more.
+   * When a pull request or a comment is made, the login can also go missing: right
+   * before that, or right after GitHub refused it.
    */
-  trouble?: "refused" | "answer lost" | "killed" | "log broken" | undefined;
+  trouble?: "refused" | "signed out" | "refused, then signed out" | "answer lost" | "killed" | "log broken" | undefined;
   /** What goes wrong when a pull request is merged. */
   merging?: {
     /** GitHub answers with this message and doesn't merge. */
@@ -122,6 +124,8 @@ const closedAt = "2026-01-02T00:00:00Z";
 
 /** Whoever is signed in to `gh`. */
 const me: Actor = { __typename: "User", login: "collaborator" };
+
+const signedOut = "To get started with GitHub CLI, please run:  gh auth login";
 
 export const gh = standIn(async (call) => {
   const { args, env } = call;
@@ -183,6 +187,13 @@ export const gh = standIn(async (call) => {
     writeFileSync(file, JSON.stringify(github));
   };
 
+  /** The trouble that keeps a pull request or a comment from being made. GitHub refuses it with this message. */
+  function beforehand(refusal: string) {
+    if (github.trouble === "signed out" || github.trouble === "refused, then signed out") save({ signedIn: false });
+    if (github.trouble === "signed out") fail(signedOut);
+    if (github.trouble === "refused" || github.trouble === "refused, then signed out") fail(refusal);
+  }
+
   /** The trouble that comes once something was made. */
   async function afterwards() {
     if (github.trouble === "answer lost") fail("stand-in: connection reset");
@@ -214,7 +225,7 @@ export const gh = standIn(async (call) => {
 
   if (github.slow) await call.pause();
   if (github.unreachable) fail("error connecting to api.github.com");
-  if (github.signedIn === false) fail("To get started with GitHub CLI, please run:  gh auth login");
+  if (github.signedIn === false) fail(signedOut);
 
   if (args[0] === "repo" && args[1] === "view") {
     // Tests keep the repo in a local directory. Only a URL of GitHub's own names another one.
@@ -434,7 +445,7 @@ export const gh = standIn(async (call) => {
       print({ number });
     } else fail(`stand-in: unknown command ${args.join(" ")}`);
   } else if (args[0] === "pr" && args[1] === "create" && option("--repo") === `${host}/owner/repo` && option("--body-file") === "-") {
-    if (github.trouble === "refused") fail("pull request create failed: GraphQL: stand-in refuses (createPullRequest)");
+    beforehand("pull request create failed: GraphQL: stand-in refuses (createPullRequest)");
     const head = option("--head");
     // GitHub knows only branches that were pushed.
     await need(call, "git", ["-C", env["STANDIN_REMOTE"] ?? "", "rev-parse", "--verify", "--quiet", `refs/heads/${head}`]);
@@ -493,7 +504,7 @@ export const gh = standIn(async (call) => {
     if (!pullRequests[closed]) fail("GraphQL: Could not resolve to a PullRequest");
     save({ pullRequests: pullRequests.map((pull, index) => (index === closed ? { ...pull, open: false, closedAt: new Date().toISOString() } : pull)) });
   } else if (args[0] === "issue" && args[1] === "comment" && option("--repo") === `${host}/owner/repo` && option("--body-file") === "-") {
-    if (github.trouble === "refused") fail("GraphQL: stand-in refuses (addComment)");
+    beforehand("GraphQL: stand-in refuses (addComment)");
     const number = Number(args[2]);
     const issue = github.issues[number] ?? fail("GraphQL: Could not resolve to an issue or pull request");
     const body = call.input();

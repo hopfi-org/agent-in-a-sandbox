@@ -3,7 +3,7 @@ import type { AskingAttempt } from "./attempt.ts";
 import { handOver, handOverComment, sameComment, type HandOverInput } from "./hand-over.ts";
 import type { KeptQuestion, KeptQuestionFile } from "./kept-question.ts";
 import { withMentions, withoutMentions } from "./markdown.ts";
-import type { Outcome } from "./outcome.ts";
+import { lastingIn, type Outcome } from "./outcome.ts";
 import type { Entry } from "./summary.ts";
 import { readyLabel, Refusal, type Ticket } from "./ticket.ts";
 
@@ -40,7 +40,7 @@ export async function postQuestion(input: QuestionInput): Promise<Outcome> {
     }
     // Trying again would be another attempt, only to ask once more.
     if (!kept) return { ...stopped, lasting: true };
-    return { ...stopped, message: `${message}\n${postedLater}` };
+    return { ...stopped, message: `${message}\n${postedLater}`, ...lastingIn(error) };
   }
 }
 

@@ -4,7 +4,7 @@ import type { EventLog } from "./event-log.ts";
 import { git } from "./git.ts";
 import { logTrouble, type KeptNotes, type Note } from "./kept-notes.ts";
 import { code, words } from "./markdown.ts";
-import type { Outcome } from "./outcome.ts";
+import { LastingProblem, lastingIn, type Outcome } from "./outcome.ts";
 import type { Programs } from "./process.ts";
 import { reviewNames, type Finding, type Reviews } from "./review.ts";
 import { blockedLabel, expectNoPullRequest, Refusal } from "./ticket.ts";
@@ -59,7 +59,7 @@ export async function openPullRequest(input: PullRequestInput): Promise<{ outcom
     const where = pushed ? ` ${branch} is already pushed.` : "";
     const reason = `The work passed, but no pull request could be opened.${where} ${(error as Error).message}`;
     const message = `${reason}\n${attempt.report}`;
-    return { outcome: { kind: "stopped early", message, ...(error instanceof Refusal && { refused: true }) } };
+    return { outcome: { kind: "stopped early", message, ...(error instanceof Refusal && { refused: true }), ...lastingIn(error) } };
   }
   const dropped = reviews.droppedFix === undefined ? "" : `\nA fix was dropped: ${reviews.droppedFix}`;
   const waits = notMerged === undefined ? "" : ` Not merged: ${notMerged}`;
@@ -108,7 +108,10 @@ async function open(tracker: Tracker, pullRequest: NewPullRequest, tip: string):
   try {
     return await tracker.openPullRequest(pullRequest);
   } catch (error) {
-    const existing = await tracker.listOpenPullRequests().catch(() => []);
+    const existing = await tracker.listOpenPullRequests().catch((problem: unknown) => {
+      if (problem instanceof LastingProblem) throw problem;
+      return [];
+    });
     const opened = existing.find(({ branch, commit }) => branch === pullRequest.branch && commit === tip);
     if (opened) return opened.url;
     throw error;

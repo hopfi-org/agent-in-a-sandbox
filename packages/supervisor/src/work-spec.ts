@@ -191,9 +191,10 @@ async function workOnNext({ spec, origin, session, trouble, progress }: NextInpu
   // It is all in the result.
   session.finished.length = 0;
   if (isTrouble(result) && !sbx.interrupted.aborted) return result;
-  if (result.kind === "stopped early" && !result.refused) {
+  if (result.lasting || (result.kind === "stopped early" && !result.refused)) {
     if (!sbx.interrupted.aborted) await lookAfterNotes();
-    return result;
+    // A failure that couldn't be posted ends the command too, though a failure as such doesn't.
+    return { ...result, kind: "stopped early" };
   }
   trouble.over();
   say(reportOf(result));

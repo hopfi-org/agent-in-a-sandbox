@@ -1,4 +1,4 @@
-import { LastingProblem, oneLine, type Outcome } from "./outcome.ts";
+import { lastingIn, oneLine, type Outcome } from "./outcome.ts";
 import { say } from "./say.ts";
 import type { Session } from "./session.ts";
 
@@ -10,13 +10,12 @@ const patience = 120;
 
 /** What an error that ended something means for the command. */
 export function outcomeOf(error: unknown): Outcome {
-  const lasting = error instanceof LastingProblem;
-  return { kind: "stopped early", message: (error as Error).message, ...(lasting && { lasting }) };
+  return { kind: "stopped early", message: (error as Error).message, ...lastingIn(error) };
 }
 
 /** Whether this can be different after a while, without anyone doing anything about it. */
 export const isTrouble = ({ kind, refused, lasting, unsettled }: Outcome): boolean =>
-  unsettled === true || (kind === "stopped early" && !refused && !lasting);
+  !lasting && (unsettled === true || (kind === "stopped early" && !refused));
 
 /**
  * Waits out trouble with the network, GitHub or the machine, with growing
