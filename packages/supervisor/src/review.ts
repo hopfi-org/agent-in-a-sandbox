@@ -24,6 +24,8 @@ export interface Finding {
   reason?: string;
   /** Why the author didn't fix it when it was reported before. */
   authorsReason?: string;
+  /** The number of the unresolved finding that this one reports again. */
+  repeats?: number;
 }
 
 /** A finding from the first reviews that the fix round left as it is, and why. */
@@ -36,6 +38,8 @@ export interface Unresolved {
 
 export interface Reviews {
   findings: Finding[];
+  /** What the author gave a reason for not fixing, and no finding of these reviews repeats. */
+  unmatched?: Unresolved[];
   /** The reviews that didn't finish. */
   missing: ReviewName[];
   /** Reviewers' sandboxes that couldn't be deleted. */
@@ -263,13 +267,15 @@ function readFinding(review: ReviewName, given: unknown, unresolved: Unresolved[
   const { level } = fields;
   const [place, explanation, reason] = [text(fields["place"]), text(fields["explanation"]), text(fields["reason"])];
   if ((level !== "must fix" && level !== "note") || explanation === undefined) return null;
-  const repeated = unresolved.find(({ number }) => number === fields["repeats"]);
+  // A reviewer may give the number as text.
+  const repeats = /^\d+$/.test(text(fields["repeats"]) ?? "") ? Number(fields["repeats"]) : fields["repeats"];
+  const repeated = unresolved.find(({ number }) => number === repeats);
   return {
     review,
     level: level === "must fix" && place !== undefined && reason !== undefined ? "must fix" : "note",
     explanation,
     ...(place !== undefined && { place }),
     ...(reason !== undefined && { reason }),
-    ...(repeated && { authorsReason: repeated.reason }),
+    ...(repeated && { authorsReason: repeated.reason, repeats: repeated.number }),
   };
 }

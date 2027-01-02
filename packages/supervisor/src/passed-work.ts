@@ -8,7 +8,7 @@ import { writeWhole } from "./write-file.ts";
 /** How a finished fix round ended. */
 export type FinishedFix =
   /** Its work isn't used. The branch is where that is, if it could be fetched. */
-  | { dropped: string; branch?: string }
+  | { dropped: string; branch?: string; /** What the author gave a reason for not fixing, if that is known. */ unresolved?: Unresolved[] }
   /** Its work is used, and this is the passing verdict on it. */
   | { verdict: Verdict; unresolved: Unresolved[] };
 

@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import type { PassedWork } from "../src/passed-work.ts";
-import { descriptionOf } from "../src/pull-request.ts";
+import { descriptionOf, whyDraft } from "../src/pull-request.ts";
 import { readFindings, type Finding, type Reviews } from "../src/review.ts";
 import type { Step, StepResult } from "../src/runner.ts";
 import type { Ticket } from "../src/ticket.ts";
@@ -222,12 +222,75 @@ test("shows both sides of a finding that the agent disagrees with and that is re
   );
 });
 
-test.each([2, "1", null, 1.5])("shows a finding that repeats %j, which isn't one, without a reason", (repeats) => {
-  const unresolved = [{ number: 1, finding: readFindings("spec", { findings: [mustFix] }, [])?.[0] as Finding, reason: disputed.reason }];
+const unresolved = [{ number: 1, finding: readFindings("spec", { findings: [mustFix] }, [])?.[0] as Finding, reason: disputed.reason }];
 
+test.each([1, "1", " 1 "])("takes a finding that repeats %j as the earlier one, with its reason", (repeats) => {
+  const findings = readFindings("spec", { findings: [{ ...mustFix, repeats }] }, unresolved);
+
+  expect(findings).toMatchObject([{ authorsReason: disputed.reason, repeats: 1 }]);
+});
+
+test.each([2, "2", "one", "1.5", null, 1.5, [1]])("shows a finding that repeats %j, which isn't one, without a reason", (repeats) => {
   const findings = readFindings("spec", { findings: [{ ...mustFix, repeats }] }, unresolved) ?? [];
 
   expect(section(described({ findings }))).toBe(`Draft: 1 finding must be fixed.\n\nIn the reviewers' words, not checked.\n\n${mustFixItem}`);
+});
+
+const unmatchedTitle = "Not fixed by the author, and not marked as reported again:";
+const authors = (reason: string) => `The author's reason for not fixing it: \`${reason}\``;
+const oldItem = `- Spec, at \`work.txt:1\`: \`It is wrong.\` Because of: \`The thing works.\` ${authors(disputed.reason)}`;
+
+test("shows the author's reason apart when the finding is reported again without `repeats`", async () => {
+  const again = { ...mustFix, explanation: "It is still wrong." };
+  const result = await run({ reviews: { Spec: [[mustFix], [again]] }, fix: finished([disputed]) });
+
+  expect(section(described(isReviewed(result).reviews))).toBe(
+    "Draft: 1 finding must be fixed.\n\nIn the words of the reviewers and the author, not checked.\n\nMust fix:\n\n" +
+      "- Spec, at `work.txt:1`: `It is still wrong.` Because of: `The thing works.`\n\n" +
+      `${unmatchedTitle}\n\n${oldItem}`,
+  );
+});
+
+test("keeps apart two findings with the same reason, of which only one is reported again", async () => {
+  const answers = [disputed, { ...disputed, finding: 2 }];
+  const result = await run({ reviews: { Spec: [[mustFix, another], [{ ...another, repeats: "2" }]] }, fix: finished(answers) });
+
+  const shown = section(described(isReviewed(result).reviews));
+  expect(shown).toContain(`\`It is untested.\` Because of: \`Every rule has a test.\` ${authors(disputed.reason)}`);
+  expect(shown.split(`${unmatchedTitle}\n\n`)[1]).toBe(oldItem);
+});
+
+test("shows the author's reason when the finding is reported again as a note", async () => {
+  const result = await run({ reviews: { Spec: [[mustFix], [{ ...mustFix, level: "note", repeats: 1 }]] }, fix: finished([disputed]) });
+
+  expect(section(described(isReviewed(result).reviews))).toBe(
+    "In the words of the reviewers and the author, not checked.\n\nNotes:\n\n" +
+      `- Spec, at \`work.txt:1\`: \`It is wrong.\` ${authors(disputed.reason)}`,
+  );
+});
+
+test("shows the author's reason for a finding that isn't reported again, without making a draft of it", async () => {
+  const result = await run({ fix: finished([disputed]) });
+
+  const { reviews } = isReviewed(result);
+  expect(whyDraft(reviews)).toBeNull();
+  expect(section(described(reviews))).toBe(
+    "The three reviews found nothing.\n\nIn the words of the reviewers and the author, not checked.\n\n" +
+      `${unmatchedTitle}\n\n${oldItem}`,
+  );
+});
+
+test.each<[string, Parameters<typeof run>[0]]>([
+  ["fails the gate", { sbx: gateFails(false) }],
+  ["can't be judged", { sbx: gateFails(true) }],
+  ["can't take the attempt's branch", { git: (args) => { if (args.includes("--move")) throw new Error("git branch failed"); return undefined; } }],
+])("shows the author's reason on the first finding when the fix %s", async (_case, given) => {
+  const result = await run({ ...given, fix: finished([disputed]) });
+
+  const { reviews } = isReviewed(result);
+  expect(reviews.droppedFix).toBeDefined();
+  expect(section(described(reviews))).toContain(oldItem);
+  expect(result.saved.at(-1)?.fix).toMatchObject({ unresolved: [{ number: 1, reason: disputed.reason }] });
 });
 
 test("starts no second fix round, and shows only what the second reviews found", async () => {
