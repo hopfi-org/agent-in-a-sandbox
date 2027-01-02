@@ -11,6 +11,7 @@ import { giveUp } from "./give-up.ts";
 import { replaceReadyLabel } from "./hand-over.ts";
 import { interruptedText } from "./interruption.ts";
 import { KeptNotes } from "./kept-notes.ts";
+import { findLastingObstacle, mergeOrExplain, resumeMerge } from "./merge.ts";
 import { LastingProblem, type Outcome } from "./outcome.ts";
 import { findOrigin, updateOwnClone } from "./own-clone.ts";
 import { currentTip, PassedWorkFile, type PassedWork } from "./passed-work.ts";
@@ -67,8 +68,11 @@ export async function workOn(input: WorkInput): Promise<Outcome> {
   let report = "";
   for (;;) {
     sbx.interrupted.throwIfAborted();
+    // Before the ticket is looked at: it may seem to be taken, or still to be done, only because of this merge.
+    const merged = await finishMerge(input, passedWork);
+    if (merged) return merged;
     // Read anew each time: an attempt takes long enough for people to change the ticket or `main`.
-    const acceptance = await acceptTicket(tracker, number, log, specUrl);
+    const acceptance = await acceptTicket(tracker, number, log, { specUrl });
     if (!acceptance.accepted) {
       const message = await settleRefused({ session, tracker, number, ...acceptance });
       return { kind: "stopped early", message, refused: true };
@@ -161,6 +165,24 @@ export async function workOn(input: WorkInput): Promise<Outcome> {
   }
 }
 
+/** Finishes the merge that an earlier run, or an earlier try, left behind. Returns undefined if there is nothing to merge. */
+async function finishMerge({ session, number, origin, tracker, onAccepted }: WorkInput, file: PassedWorkFile): Promise<Outcome | undefined> {
+  const { home, log, sbx, parts, awake, finished } = session;
+  const { programs } = parts;
+  const work = file.hasMerge() ? file.read() : undefined;
+  if (!work) return undefined;
+  onAccepted?.(work.approvalId);
+  awake.keep();
+  const { path: clone } = await updateOwnClone(programs, home, origin);
+  const { report } = work.attempt;
+  finished.push(`Look on GitHub: a pull request may have been merged.\n${report}`);
+  const outcome = await resumeMerge({ tracker, ticket: number, work, file, clone, log, programs, interrupted: sbx.interrupted, report });
+  if (outcome) return outcome;
+  finished.length = 0;
+  sbx.interrupted.throwIfAborted();
+  return undefined;
+}
+
 interface RefusedInput {
   session: Session;
   tracker: Tracker;
@@ -168,6 +190,10 @@ interface RefusedInput {
   reason: string;
   rejected: boolean;
 }
+
+/** Whether a merge of this ticket's work is still to be finished. */
+export const hasMerge = (home: string, tracker: Tracker, ticket: number): boolean =>
+  new PassedWorkFile(fileFor(home, "passed", tracker, ticket)).hasMerge();
 
 /** Tidies up after a ticket that was refused. Returns what to tell the user. */
 export async function settleRefused({ session, tracker, number, reason, rejected }: RefusedInput): Promise<string> {
@@ -195,7 +221,7 @@ async function block(tracker: Tracker, ticket: number): Promise<string> {
 
 interface PassedInput {
   work: PassedWork;
-  /** Where the work is kept until its pull request is open. */
+  /** Where the work is kept until its pull request is open or merged. */
   file: PassedWorkFile;
   keptNotes: KeptNotes;
   tracker: Tracker;
@@ -210,9 +236,10 @@ interface PassedInput {
   finished: string[];
 }
 
-/** Does what is still to be done with passed work: reviews, a fix round, and the pull request. */
+/** Does what is still to be done with passed work: reviews, a fix round, the pull request, and its merge if the policy allows that. */
 async function finishPassed({ work, file, keptNotes, tracker, title, finished, ...input }: PassedInput): Promise<Outcome> {
-  const { ticket, clone, sbx, log, parts } = input;
+  const { ticket, clone, config, sbx, log, parts } = input;
+  const { programs } = parts;
   const onProgress = (report: string) => {
     finished.splice(0, Infinity, `Verdict: pass. The reviews haven't finished.\n${report}`);
   };
@@ -227,10 +254,29 @@ async function finishPassed({ work, file, keptNotes, tracker, title, finished, .
     const message = `${interruptedText}\nThe work passed and was reviewed, but no pull request was opened. Nothing was pushed.`;
     return { kind: "stopped early", message: `${message}\n${attempt.report}` };
   }
-  finished.splice(0, Infinity, `Verdict: pass. Look on GitHub: a pull request may have been opened.\n${attempt.report}`);
-  const outcome = await openPullRequest({ tracker, ticket: { number: ticket.number, title }, clone, attempt, reviews, keptNotes, log, programs: parts.programs });
-  if (outcome.kind === "pull request") file.delete();
-  return outcome;
+  const auto = config.mergePolicy === "auto";
+  const notMerged = auto ? await findLastingObstacle({ attempt, reviews, clone, programs }) : undefined;
+  const merges = auto && notMerged === undefined;
+  const mayBe = merges ? "opened or merged" : "opened";
+  finished.splice(0, Infinity, `Verdict: pass. Look on GitHub: a pull request may have been ${mayBe}.\n${attempt.report}`);
+  const beforePush = async () => {
+    const pulls = await tracker.listPullRequests();
+    work.merge = { title, after: Math.max(0, ...pulls.map(({ number }) => number)) };
+    file.saveOrThrow(work);
+  };
+  const { outcome, opened } = await openPullRequest({
+    ...{ tracker, ticket: { number: ticket.number, title }, clone, attempt, reviews, keptNotes, log, programs },
+    ...{ beforePush: merges ? beforePush : undefined, notMerged },
+  });
+  if (!opened) return outcome;
+  if (!merges || !work.merge) {
+    file.delete();
+    return outcome;
+  }
+  work.merge.pullRequest = opened.number;
+  // If that fails, the commit still shows which pull request is ours.
+  save();
+  return mergeOrExplain({ tracker, ticket: ticket.number, work, file, clone, log, programs, interrupted: sbx.interrupted, report: attempt.report }, opened);
 }
 
 /**

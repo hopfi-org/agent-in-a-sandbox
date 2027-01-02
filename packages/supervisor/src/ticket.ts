@@ -82,6 +82,11 @@ export type Acceptance = Looked &
       }
   );
 
+interface AcceptOptions {
+  specUrl?: string | undefined;
+  ownPullRequest?: number;
+}
+
 /** Whether everyone who wrote or edited the text has write access. */
 export async function byCollaborators(tracker: Tracker, { writers }: TrackedText): Promise<boolean> {
   for (const writer of writers) if (writer === null || !(await tracker.canWrite(writer))) return false;
@@ -90,11 +95,12 @@ export async function byCollaborators(tracker: Tracker, { writers }: TrackedText
 
 /**
  * Decides whether a ticket may be worked on. It changes nothing. With the URL of
- * a spec, only tickets of that spec may.
+ * a spec, only tickets of that spec may. Our own pull request is overlooked: the
+ * ticket is then seen as it was before that was opened.
  */
-export async function acceptTicket(tracker: Tracker, number: number, log: EventLog, specUrl?: string): Promise<Acceptance> {
+export async function acceptTicket(tracker: Tracker, number: number, log: EventLog, { specUrl, ownPullRequest }: AcceptOptions = {}): Promise<Acceptance> {
   // Before the ticket: a label that is applied in between is then never taken for an older one.
-  const pulls = ofTicket(await tracker.listPullRequests(), number);
+  const pulls = ofTicket(await tracker.listPullRequests(), number).filter((pull) => pull.number !== ownPullRequest);
   const tracked = await tracker.readTicket(number);
   const open = pulls.filter((pull) => pull.open);
   const lastLabelled = tracked?.labelled.findLast((event) => event.label === readyLabel);

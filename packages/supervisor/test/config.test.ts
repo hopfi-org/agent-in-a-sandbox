@@ -39,7 +39,7 @@ test("keeps every setting that is given", async () => {
     protectedPaths: ["check.sh", ".github/"],
     gateFiles: ["tsconfig.json"],
     allowedHosts: ["registry.npmjs.org:443"],
-    mergePolicy: "human",
+    mergePolicy: "auto",
     timeLimitMinutes: 15,
     failedAttemptLimit: 3,
     quotaLimitPercent: 100,
@@ -75,7 +75,7 @@ test.each([
   ["no gate script", "{}", `"gate" is required`],
   ["an empty gate script", withSetting({ gate: " " }), `"gate" must be a path`],
   ["an unknown setting", withSetting({ gates: "x" }), `unknown setting "gates"`],
-  ["another merge policy", withSetting({ mergePolicy: "auto" }), `"mergePolicy" must be "human"`],
+  ["another merge policy", withSetting({ mergePolicy: "always" }), `"mergePolicy" must be "human" or "auto"`],
   ["a model that isn't text", withSetting({ planningModel: 5 }), `"planningModel" must be a non-empty string`],
   ["an empty model", withSetting({ implementationModel: "" }), `"implementationModel" must be a non-empty string`],
   ["an empty review model", withSetting({ reviewModel: "" }), `"reviewModel" must be a non-empty string`],
@@ -108,9 +108,9 @@ test.each([
 });
 
 test("names every problem at once", async () => {
-  const run = await readConfig(`{ "mergePolicy": "auto", "extra": true }`);
+  const run = await readConfig(`{ "mergePolicy": "always", "extra": true }`);
 
   expect(run.stderr).toContain(`unknown setting "extra"`);
   expect(run.stderr).toContain(`"gate" is required`);
-  expect(run.stderr).toContain(`"mergePolicy" must be "human"`);
+  expect(run.stderr).toContain(`"mergePolicy" must be "human" or "auto"`);
 });

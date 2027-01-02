@@ -53,6 +53,8 @@ export class Summary {
   private tickets: (SpecTicket & { name: string })[] = [];
   /** By the ticket's URL. */
   private readonly entries = new Map<string, Entry>();
+  /** The tickets' numbers by the URL of the pull request that Autopilot merged. Apart from the entries, as these tickets are closed. */
+  private readonly merged = new Map<string, number>();
 
   constructor(input: SummaryInput) {
     this.input = input;
@@ -67,6 +69,11 @@ export class Summary {
 
   note({ url }: SpecTicket, entry: Entry): void {
     this.entries.set(url, entry);
+  }
+
+  /** Autopilot merged this pull request for the ticket. */
+  noteMerged({ number }: SpecTicket, pullRequest: string): void {
+    this.merged.set(pullRequest, number);
   }
 
   /** Takes over what was read of a ticket. The reason says what it waits for if that is neither a pull request nor an answer. */
@@ -138,6 +145,7 @@ export class Summary {
       ["Open questions", questions, `Answer in a comment, then apply \`${readyLabel}\` again.`],
       ["Failed for good", failures, `Change the ticket or add a comment, then apply \`${readyLabel}\` again.`],
       ["Waiting", waiting],
+      ["Merged", [...this.merged].map(([url, number]) => `- ${url} (ticket #${String(number)})`)],
       ["Quota used", quotaUse(quota, clock.now()).map((use) => `- ${onOneLine(use)}`)],
     ];
     const parts = [

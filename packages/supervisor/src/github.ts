@@ -4,10 +4,13 @@ import type { Finished, Programs } from "./process.ts";
 import type {
   ListedTicket,
   Login,
+  MergeAnswer,
+  NewMerge,
   NewPullRequest,
   NewTicket,
   OpenPullRequest,
   PullRequestComment,
+  PullRequestState,
   TrackedComment,
   TrackedPullRequest,
   TrackedSpec,
@@ -151,7 +154,15 @@ interface PullRequest {
   merged_at: string | null;
   closed_at: string | null;
   /** The repo is null if it was a fork that is gone. */
-  head: { ref: string; repo: { full_name: string } | null };
+  head: { ref: string; sha: string; repo: { full_name: string } | null };
+}
+
+/** What GitHub tells of a pull request only if asked for that one. */
+interface SinglePullRequest extends PullRequest {
+  merged: boolean;
+  merge_commit_sha: string | null;
+  mergeable: boolean | null;
+  base: { ref: string };
 }
 
 /** A ticket in a list. To GitHub, a pull request is one too. */
@@ -188,6 +199,15 @@ function failure(what: string, { exitCode, stderr }: Finished): Error {
   return new (signedOut ? LastingProblem : Error)(`${what}: ${stderr.trim()}`);
 }
 
+/** Why GitHub refuses a merge for good, or undefined if that may pass or it isn't known what happened. */
+function refusalOf({ stderr }: Finished): string | undefined {
+  const [, text = "", status = ""] = /^(?:gh: )?([\s\S]*?) \(HTTP (\d{3})\)/.exec(stderr.trim()) ?? [];
+  const passes =
+    (status === "403" && /rate limit/i.test(text)) ||
+    (status === "405" && /base branch was modified|merge already in progress/i.test(text));
+  return ["403", "404", "405", "422"].includes(status) && !passes ? text : undefined;
+}
+
 /** GitHub, driven through the `gh` command-line tool, for the repo at `url`. */
 export async function githubTracker(url: string, log: EventLog, programs: Programs): Promise<Tracker> {
   async function call(args: string[]): Promise<Finished> {
@@ -197,15 +217,23 @@ export async function githubTracker(url: string, log: EventLog, programs: Progra
     return run;
   }
 
-  /** Changes something on GitHub and returns what `gh` printed. */
-  async function write(command: string[], input = ""): Promise<string> {
+  /** Tries to change something on GitHub. */
+  async function tryToWrite(command: string[], input: string): Promise<Finished> {
     const run = await programs.execute("gh", command, { input });
     try {
       log.record("gh", { command, exitCode: run.exitCode });
     } catch {
       // It is done: a log that can't be written mustn't hide that or stop what belongs to it.
     }
-    if (run.exitCode !== 0) throw failure("GitHub could not be changed", run);
+    return run;
+  }
+
+  const unchanged = (run: Finished) => failure("GitHub could not be changed", run);
+
+  /** Changes something on GitHub and returns what `gh` printed. */
+  async function write(command: string[], input = ""): Promise<string> {
+    const run = await tryToWrite(command, input);
+    if (run.exitCode !== 0) throw unchanged(run);
     return run.stdout.trim();
   }
 
@@ -312,6 +340,7 @@ export async function githubTracker(url: string, log: EventLog, programs: Progra
         number: pull.number,
         url: pull.html_url,
         branch: pull.head.ref,
+        commit: pull.head.sha,
         open: pull.state === "open",
         draft: pull.draft,
         merged: pull.merged_at !== null,
@@ -365,6 +394,33 @@ export async function githubTracker(url: string, log: EventLog, programs: Progra
     return write(["pr", "create", ...draft, ...to, ...text], pullRequest.body);
   }
 
+  const pullPath = (number: number) => `repos/${owner}/${name}/pulls/${String(number)}`;
+
+  async function readPullRequest(number: number): Promise<PullRequestState> {
+    const pull = (await gh([...api, pullPath(number)])) as SinglePullRequest;
+    return {
+      open: pull.state === "open",
+      draft: pull.draft,
+      merged: pull.merged,
+      commit: pull.head.sha,
+      base: pull.base.ref,
+      // For one that is open, GitHub names a commit that only tries the merge.
+      mergeCommit: pull.merged ? pull.merge_commit_sha : null,
+      mergeable: pull.mergeable,
+    };
+  }
+
+  async function mergePullRequest({ number, commit, title, message }: NewMerge): Promise<MergeAnswer> {
+    // Without texts of ours, GitHub may put together all commit messages.
+    const merge = { merge_method: "squash", sha: commit, commit_title: title, commit_message: message };
+    const run = await tryToWrite([...api, "--method", "PUT", `${pullPath(number)}/merge`, "--input", "-"], JSON.stringify(merge));
+    if (run.exitCode === 0) return { kind: "merged", commit: (JSON.parse(run.stdout) as { sha: string }).sha };
+    const error = unchanged(run);
+    const reason = refusalOf(run);
+    if (error instanceof LastingProblem || reason === undefined) throw error;
+    return { kind: "refused", reason };
+  }
+
   const comment = (ticket: number, body: string) =>
     write(["issue", "comment", String(ticket), ...inRepo, "--body-file", "-"], body);
 
@@ -412,6 +468,11 @@ export async function githubTracker(url: string, log: EventLog, programs: Progra
     await write([...api, "--method", "PATCH", `${issues}/${String(ticket)}`, "--input", "-"], JSON.stringify({ body }));
   }
 
+  async function closeTicket(ticket: number): Promise<void> {
+    const closed = { state: "closed", state_reason: "completed" };
+    await write([...api, "--method", "PATCH", `${issues}/${String(ticket)}`, "--input", "-"], JSON.stringify(closed));
+  }
+
   const labelsOf = (ticket: number) => `${issues}/${String(ticket)}/labels`;
 
   async function addLabel(ticket: number, label: string): Promise<void> {
@@ -435,6 +496,9 @@ export async function githubTracker(url: string, log: EventLog, programs: Progra
     listPullRequests,
     readPullRequestComments,
     openPullRequest,
+    readPullRequest,
+    mergePullRequest,
+    closeTicket,
     comment,
     listTickets,
     readText,

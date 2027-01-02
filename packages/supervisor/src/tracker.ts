@@ -16,6 +16,15 @@ export interface Tracker {
   readPullRequestComments(number: number): Promise<PullRequestComment[]>;
   /** Opens a pull request from a pushed branch against `main` and returns its URL. */
   openPullRequest(pullRequest: NewPullRequest): Promise<string>;
+  /** One pull request as it is now. */
+  readPullRequest(number: number): Promise<PullRequestState>;
+  /**
+   * Squash-merges a pull request, but only if its last commit is still the given
+   * one. It throws for what may pass by itself, and if it isn't known whether it worked.
+   */
+  mergePullRequest(merge: NewMerge): Promise<MergeAnswer>;
+  /** Closes a ticket as done. */
+  closeTicket(ticket: number): Promise<void>;
   /** Comments on a ticket and returns the comment's URL. */
   comment(ticket: number, body: string): Promise<string>;
   /** The tickets in this state, in no particular order. */
@@ -40,7 +49,32 @@ export interface TrackedSpec {
 export interface OpenPullRequest {
   url: string;
   branch: string;
+  /** The last one on its branch. Once it is closed, the last one from before that. */
+  commit: string;
 }
+
+export interface PullRequestState {
+  open: boolean;
+  draft: boolean;
+  merged: boolean;
+  commit: string;
+  /** The branch it is to be merged into. */
+  base: string;
+  /** What it was merged as, or null if it wasn't or that isn't known yet. */
+  mergeCommit: string | null;
+  /** Whether it has no conflicts, or null if GitHub is still finding out. */
+  mergeable: boolean | null;
+}
+
+export interface NewMerge {
+  number: number;
+  commit: string;
+  title: string;
+  message: string;
+}
+
+/** What GitHub made of a merge: the commit on `main`, or why it refuses for good. */
+export type MergeAnswer = { kind: "merged"; commit: string } | { kind: "refused"; reason: string };
 
 export interface TrackedPullRequest extends OpenPullRequest {
   /** A later pull request has a higher number. */

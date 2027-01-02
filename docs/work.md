@@ -4,7 +4,7 @@
 autopilot work <spec>
 ```
 
-Run this in the target repo, with the number of the spec's issue. Autopilot works through the spec's tickets, which are its sub-issues on GitHub, until all of them are closed. It never touches other tickets and never merges.
+Run this in the target repo, with the number of the spec's issue. Autopilot works through the spec's tickets, which are its sub-issues on GitHub, until all of them are closed. It never touches other tickets. Who merges its pull requests is up to the [merge policy](#who-merges): you, unless you change that.
 
 ## What it does
 
@@ -12,11 +12,41 @@ Before each choice, Autopilot reads the spec again and takes the first ticket th
 
 Each ticket is treated as by `autopilot run`, and every attempt starts from the current `main`. Autopilot prints one line for each result. After a pull request, a question or a final failure, it goes on with the next ticket.
 
+## Who merges
+
+The setting `mergePolicy` in `autopilot.config.json` on `main` decides, for `autopilot work` and `autopilot run` alike. No command-line option or ticket can override it.
+
+- **`human`**, the default: Autopilot never merges. Each pull request waits for you.
+- **`auto`**: Autopilot merges work that passed everything, closes its ticket, deletes its branch on GitHub and goes on from the new `main`. [Setting up](setup.md#7-let-autopilot-merge-if-you-want) says how to turn it on.
+
+### What is merged under `auto`
+
+Autopilot merges a pull request right after opening it, if all of this is true:
+
+- It isn't a draft: the gate passed on exactly its commits, and all three reviews of them finished without a finding that must be fixed.
+- It changes no protected path, not even one that its ticket allows.
+- It doesn't change the gate script, `autopilot.config.json` or any of the `gateFiles`. The gate runs with the versions from `main`, so it says nothing about the changed ones.
+- It holds everything that was on `main` when the work started, and `main` hasn't moved since. So what was tested is what `main` becomes.
+- The ticket is still open and ready, and its text hasn't changed since the attempt started. A new comment from a collaborator counts as a change, and so does applying `ready-for-agent` again.
+- Nobody else has pushed to its branch.
+
+It is a squash merge, so each ticket becomes one commit that can be reverted. Autopilot never pushes to `main`, and it doesn't wait for CI.
+
+### What stays open
+
+If a condition isn't met, or GitHub refuses the merge for good, the pull request stays open for you. The ticket's result says `Not merged:` and the reason. Autopilot won't merge that pull request later, even if the reason goes away. Only tickets that are blocked by this one wait; all others go on.
+
+In the short time between the last check and the merge, someone else's commit can still get into `main`. Then the result says so. Check that the two work together, as the gate hasn't seen that.
+
+### After a restart or trouble
+
+Autopilot remembers what it was about to merge. If it is stopped or has trouble in between, it checks all conditions again the next time and finishes the merge. `autopilot run` ends at trouble, so start it again for the same ticket.
+
 ## What it waits for
 
 If tickets are open but none can be worked on, Autopilot prints a [summary](#what-you-have-to-do), sends a notification and looks at GitHub every 5 minutes. It goes on by itself once you have, for example:
 
-- merged a pull request, and the tickets it blocked are free
+- merged a pull request that was left to you, and the tickets it blocked are free
 - answered a question and applied `ready-for-agent` again
 - applied `ready-for-agent` again after a failure or a rejected pull request
 
@@ -32,7 +62,8 @@ Autopilot prints a summary each time it starts waiting for you, and when it ends
 2. open questions, with their text
 3. tickets that failed for good, with the reason
 4. other tickets that wait, and for what
-5. how much of each quota window is used, as far as known
+5. pull requests that Autopilot merged since the command started
+6. how much of each quota window is used, as far as known
 
 At the end, Autopilot reads GitHub once more for this, without changing anything there. If it can't, the summary shows what was known last and says so. Questions and failures come from Autopilot's own comments on the tickets, so they are listed again after a restart.
 
@@ -42,7 +73,7 @@ When Autopilot starts waiting for you, macOS shows one notification with the num
 
 ## When something fails
 
-Trouble with the network, GitHub, `sbx` or the agent program doesn't end the command. Autopilot prints the reason, waits and tries again: after 1 minute at first, then after twice as long each time, up to 15 minutes. It reads everything again after each pause. Work that has already passed isn't done again; only its missing reviews, fix round or pull request are.
+Trouble with the network, GitHub, `sbx` or the agent program doesn't end the command. Autopilot prints the reason, waits and tries again: after 1 minute at first, then after twice as long each time, up to 15 minutes. It reads everything again after each pause. Work that has already passed isn't done again; only its missing reviews, fix round, pull request or merge are.
 
 Trouble never counts as a failed attempt. Once the pauses add up to 2 hours without progress, the command ends with the last reason. Progress means that the part that failed works again: if it failed while working on a ticket, being able to read GitHub isn't enough, but a finished attempt is.
 

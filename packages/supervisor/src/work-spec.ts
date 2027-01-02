@@ -7,7 +7,7 @@ import { oneLine, reportOf, type Outcome } from "./outcome.ts";
 import { findOrigin } from "./own-clone.ts";
 import type { Programs } from "./process.ts";
 import { recordNotes } from "./review-notes.ts";
-import { settleRefused, workOn } from "./run.ts";
+import { hasMerge, settleRefused, workOn } from "./run.ts";
 import type { Parts } from "./runner.ts";
 import { say } from "./say.ts";
 import { checkSetup, inSession, type Session } from "./session.ts";
@@ -73,7 +73,7 @@ async function readAgain({ spec, checkout, progress: { reported, summary }, log,
   for (const ticket of open) {
     if (ticket.repo !== tracker.repo) summary.note(ticket, elsewhere);
     else {
-      const acceptance = await acceptTicket(tracker, ticket.number, log, tracked?.url);
+      const acceptance = await acceptTicket(tracker, ticket.number, log, { specUrl: tracked?.url });
       const reason = acceptance.accepted ? (alreadyDone(acceptance, reported) ?? readyReason) : acceptance.problems;
       await summary.look(tracker, ticket, acceptance, reason);
     }
@@ -145,11 +145,13 @@ async function workOnNext({ spec, origin, session, trouble, progress }: NextInpu
   if (tracked.tickets.length === 0) {
     return { kind: "stopped early", message: `Spec #${String(spec)} has no tickets.`, lasting: true };
   }
-  if (!tracked.tickets.some(({ open }) => open)) {
+  // Also of a closed ticket: merging closes it, but there is more to do after that.
+  const merging = tracked.tickets.find(({ number, repo }) => repo === tracker.repo && hasMerge(session.home, tracker, number));
+  if (!merging && !tracked.tickets.some(({ open }) => open)) {
     return { kind: "done", message: `Every ticket of spec #${String(spec)} is closed.` };
   }
 
-  const { next, waiting } = await choose(tracked, { session, tracker, reported, summary });
+  const { next, waiting } = merging ? { next: merging, waiting: [] } : await choose(tracked, { session, tracker, reported, summary });
   if (next === undefined) {
     // Nobody who has just stopped the command wants to be told that it waits.
     sbx.interrupted.throwIfAborted();
@@ -181,6 +183,7 @@ async function workOnNext({ spec, origin, session, trouble, progress }: NextInpu
   }).catch(outcomeOf);
   const result = { ...outcome, ticket: next.number };
   if (result.entry) summary.note(next, result.entry);
+  if (result.merged !== undefined) summary.noteMerged(next, result.merged);
   // It is all in the result.
   session.finished.length = 0;
   if (isTrouble(result) && !sbx.interrupted.aborted) return result;
@@ -233,7 +236,7 @@ async function choose(
       summary.note(ticket, elsewhere);
       continue;
     }
-    const acceptance = await acceptTicket(tracker, number, session.log, url);
+    const acceptance = await acceptTicket(tracker, number, session.log, { specUrl: url });
     let reason: string | undefined;
     if (acceptance.accepted) reason = alreadyDone(acceptance, reported);
     else {

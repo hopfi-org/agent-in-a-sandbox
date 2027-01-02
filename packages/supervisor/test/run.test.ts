@@ -167,12 +167,12 @@ test("still reports the fetched work when the sandbox can't be deleted", async (
 });
 
 test("stops early when the configuration on main is invalid", async () => {
-  const repo = targetRepo({ config: { mergePolicy: "auto" } });
+  const repo = targetRepo({ config: { mergePolicy: "always" } });
 
   const run = await repo.run();
 
   expect(run.exitCode).toBe(12);
-  expect(run.stdout).toContain(`"mergePolicy" must be "human"`);
+  expect(run.stdout).toContain(`"mergePolicy" must be "human" or "auto"`);
   expect(repo.sandboxes()).toEqual([]);
 });
 

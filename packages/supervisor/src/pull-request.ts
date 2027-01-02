@@ -21,13 +21,18 @@ export interface PullRequestInput {
   keptNotes: KeptNotes;
   log: EventLog;
   programs: Programs;
+  /** Called right before anything is pushed. If it throws, nothing is. */
+  beforePush?: (() => Promise<void>) | undefined;
+  /** Why Autopilot won't merge it, if it would have otherwise. */
+  notMerged?: string | undefined;
 }
 
 /**
  * Pushes the branch of a passed attempt and opens a pull request for it. It is
  * a draft unless all reviews finished and left nothing that must be fixed.
  */
-export async function openPullRequest({ tracker, ticket, clone, attempt, reviews, keptNotes, log, programs }: PullRequestInput): Promise<Outcome> {
+export async function openPullRequest(input: PullRequestInput): Promise<{ outcome: Outcome; opened?: { number: number; url: string } }> {
+  const { tracker, ticket, clone, attempt, reviews, keptNotes, log, programs, beforePush, notMerged } = input;
   const { base, branch, verdict, summary } = attempt;
   const { tip } = verdict;
   const why = whyDraft(reviews);
@@ -39,6 +44,7 @@ export async function openPullRequest({ tracker, ticket, clone, attempt, reviews
     await expectNoPullRequest(tracker, ticket.number);
     // A ticket with a pull request no longer waits for a human's answer.
     await tracker.removeLabel(ticket.number, blockedLabel);
+    await beforePush?.();
     // Exactly the commit that was judged, and to this branch alone.
     await git(programs, clone, "push", "--quiet", "origin", `${tip}:refs/heads/${branch}`);
     pushed = true;
@@ -47,18 +53,20 @@ export async function openPullRequest({ tracker, ticket, clone, attempt, reviews
       .filter(({ level }) => level === "note")
       .map(({ place, explanation }) => ({ ...(place !== undefined && { place }), explanation }));
     const pullRequest = { branch, title: ticket.title, body, draft: why !== null };
-    if (notes.length === 0) url = await open(tracker, pullRequest);
-    else url = await keepingNotes({ tracker, branch, tip, notes, keptNotes, log }, () => open(tracker, pullRequest));
+    if (notes.length === 0) url = await open(tracker, pullRequest, tip);
+    else url = await keepingNotes({ tracker, branch, tip, notes, keptNotes, log }, () => open(tracker, pullRequest, tip));
   } catch (error) {
     const where = pushed ? ` ${branch} is already pushed.` : "";
     const reason = `The work passed, but no pull request could be opened.${where} ${(error as Error).message}`;
     const message = `${reason}\n${attempt.report}`;
-    return { kind: "stopped early", message, ...(error instanceof Refusal && { refused: true }) };
+    return { outcome: { kind: "stopped early", message, ...(error instanceof Refusal && { refused: true }) } };
   }
   const dropped = reviews.droppedFix === undefined ? "" : `\nA fix was dropped: ${reviews.droppedFix}`;
-  const state = `${why ?? "Ready for review."}${dropped}`;
+  const waits = notMerged === undefined ? "" : ` Not merged: ${notMerged}`;
+  const state = `${why ?? "Ready for review."}${waits}${dropped}`;
   const message = `${url}\n${state}\nVerdict: pass. ${attempt.report}`;
-  return { kind: "pull request", message, entry: { kind: "pull requests", pulls: [{ url, draft: why !== null }] } };
+  const outcome: Outcome = { kind: "pull request", message, entry: { kind: "pull requests", pulls: [{ url, draft: why !== null }] } };
+  return { outcome, opened: { number: numberIn(url), url } };
 }
 
 interface KeepInput extends Pick<PullRequestInput, "tracker" | "keptNotes" | "log"> {
@@ -83,22 +91,25 @@ async function keepingNotes(
   }
   const url = await openIt();
   try {
-    const number = /\/pull\/(\d+)$/.exec(url)?.[1];
-    if (number === undefined) throw new Error(`There is no pull request number in ${url}.`);
-    keptNotes.save(tip, { branch, after, pullRequest: Number(number), notes });
+    const number = numberIn(url);
+    if (Number.isNaN(number)) throw new Error(`There is no pull request number in ${url}.`);
+    keptNotes.save(tip, { branch, after, pullRequest: number, notes });
   } catch (error) {
     logTrouble(log, error);
   }
   return url;
 }
 
-/** Opens a pull request. If that seems to fail, GitHub is asked whether it did. */
-async function open(tracker: Tracker, pullRequest: NewPullRequest): Promise<string> {
+/** The number of the pull request at this URL. It isn't one if GitHub ever names them differently. */
+const numberIn = (url: string) => Number(/\/pull\/(\d+)$/.exec(url)?.[1]);
+
+/** Opens a pull request for this commit. If that seems to fail, GitHub is asked whether it did. */
+async function open(tracker: Tracker, pullRequest: NewPullRequest, tip: string): Promise<string> {
   try {
     return await tracker.openPullRequest(pullRequest);
   } catch (error) {
     const existing = await tracker.listOpenPullRequests().catch(() => []);
-    const opened = existing.find(({ branch }) => branch === pullRequest.branch);
+    const opened = existing.find(({ branch, commit }) => branch === pullRequest.branch && commit === tip);
     if (opened) return opened.url;
     throw error;
   }
@@ -111,7 +122,7 @@ async function subjects(programs: Programs, clone: string, base: string, tip: st
 }
 
 /** Why the pull request is a draft, or null if it is ready for review. */
-function whyDraft({ findings, missing }: Reviews): string | null {
+export function whyDraft({ findings, missing }: Reviews): string | null {
   const open = findings.filter(({ level }) => level === "must fix").length;
   const reasons = [
     ...(open > 0 ? [`${String(open)} ${open === 1 ? "finding" : "findings"} must be fixed`] : []),
