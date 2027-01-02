@@ -14,7 +14,7 @@ type SpecTicket = TrackedSpec["tickets"][number];
 /** What a ticket needs from the user. Each open ticket has exactly one. */
 export type Entry =
   | { kind: "pull requests"; pulls: { url: string; draft: boolean }[] }
-  /** The URL of its comment is missing if it couldn't be posted. */
+  /** The URL of its comment is missing if it wasn't posted. */
   | { kind: "question"; text: string; url?: string; approvalId: string }
   | { kind: "failure"; reason: string; url?: string; approvalId: string }
   | {
@@ -85,7 +85,7 @@ export class Summary {
     }
     const posted = await handedOver(tracker, acceptance);
     const known = this.entries.get(ticket.url);
-    // It may not have been possible to post it.
+    // It may not have been posted.
     const stillCounts = (known?.kind === "question" || known?.kind === "failure") && known.approvalId === approvalId;
     const onlyBlocked = !acceptance.accepted && acceptance.onlyBlocked;
     this.note(ticket, posted ?? (stillCounts ? known : { kind: "waiting", reason, onlyBlocked }));
@@ -129,7 +129,7 @@ export class Summary {
       pulls.filter((pull) => pull.draft === draft).map(({ url, name }) => `- ${url} (ticket ${name}): ${draft ? "draft" : "ready"}`);
     /** Where to look for something that was to be posted on a ticket. */
     const place = (name: string, ticketUrl: string, url?: string) =>
-      url === undefined ? `- ${ticketUrl} (ticket ${name}, could not be posted there)` : `- ${url} (ticket ${name})`;
+      url === undefined ? `- ${ticketUrl} (ticket ${name}, not posted there)` : `- ${url} (ticket ${name})`;
     const questions = all.flatMap(({ name, url, entry }) =>
       entry.kind === "question" ? [place(name, url, entry.url), ...quoted(entry.text)] : [],
     );

@@ -163,7 +163,11 @@ export async function workOn(input: WorkInput): Promise<Outcome> {
       if (!sbx.interrupted.aborted) return await ask(attempt, approvalId, kept);
       // Too late to stop the attempt, but in time to leave GitHub alone.
       const message = `${interruptedText} The agent has a question: ${attempt.question}\n${attempt.report}`;
-      return { kind: "stopped early", message: kept ? `${message}\n${postedLater}` : message };
+      return {
+        kind: "stopped early",
+        message: kept ? `${message}\n${postedLater}` : message,
+        entry: { kind: "question", text: attempt.question, approvalId },
+      };
     }
     if (attempt.kind === "out of quota") {
       // Said at once: the run may be interrupted during the wait, which comes before the next attempt.

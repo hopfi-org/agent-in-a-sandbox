@@ -65,7 +65,7 @@ Autopilot prints a summary each time it starts waiting for you, and when it ends
 5. pull requests that Autopilot merged since the command started
 6. how much of each quota window is used, as far as known
 
-At the end, Autopilot reads GitHub once more for this, without changing anything there. If it can't, the summary shows what was known last and says so. Questions and failures come from Autopilot's own comments on the tickets, so they are listed again after a restart.
+At the end, Autopilot reads GitHub once more for this, without changing anything there. If it can't, the summary shows what was known last and says so. Questions and failures come from Autopilot's own comments on the tickets, so they are listed again after a restart. A question that isn't on its ticket yet, for example because you interrupted the command, is listed at the end of that run too.
 
 The summary is also saved as a Markdown file next to the event log, under the same name but ending in `.md`. Its path is printed. Each run has one such file, which always holds the latest summary.
 
