@@ -93,12 +93,18 @@ async function makeReady(tracker: Tracker, number: number, fingerprint: string, 
     { what: `remove the label ${blockedLabel}`, run: () => tracker.removeLabel(number, blockedLabel) },
     { what: `apply the label ${readyLabel}`, run: () => tracker.addLabel(number, readyLabel) },
   ];
+  const failed = (index: number, error: Error) => {
+    const left = steps.slice(index).map(({ what }) => what);
+    return new Stop(`Ticket #${String(number)} isn't ready: ${error.message}\nStill to do: ${left.join(", then ")}.`);
+  };
+  /** Why applying the label seemed to fail. GitHub may have applied it all the same, and only its answer got lost. */
+  let unanswered: Error | undefined;
   for (const [index, step] of steps.entries()) {
     try {
       await step.run();
     } catch (error) {
-      const left = steps.slice(index).map(({ what }) => what);
-      throw new Stop(`Ticket #${String(number)} isn't ready: ${(error as Error).message}\nStill to do: ${left.join(", then ")}.`);
+      if (index < steps.length - 1) throw failed(index, error as Error);
+      unanswered = error as Error;
     }
   }
 
@@ -111,6 +117,7 @@ async function makeReady(tracker: Tracker, number: number, fingerprint: string, 
     if (now.tracked === null || (await fingerprintOf(tracker, now.tracked, own)) !== fingerprint) {
       wrong = `it changed while it was being made ready. ${changed(number)}`;
     } else if (obstacles.length > 0) wrong = `${obstacles.join("; ")}.`;
+    else if (unanswered && !now.tracked.labels.includes(readyLabel)) throw failed(steps.length - 1, unanswered);
     else if (!now.accepted && now.turnedDown !== undefined) {
       // GitHub's times are in whole seconds.
       throw new Stop(`Ticket #${String(number)} isn't ready yet: the label was applied in the same second as its pull request was closed. Run \`autopilot ready\` again.`);

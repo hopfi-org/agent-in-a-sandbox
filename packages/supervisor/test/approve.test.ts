@@ -222,3 +222,33 @@ test("says what is left to do if labels can't be changed, and posts no second re
   expect(ticket().comments).toHaveLength(2);
   expect(await accepted()).toBe(true);
 });
+
+/** The tracker, which applies a label and then loses GitHub's answer, with something that happens in between. */
+const answerLost = (tracker: Tracker, happens: () => void = () => undefined): Tracker => ({
+  ...tracker,
+  async addLabel(ticket, label) {
+    await tracker.addLabel(ticket, label);
+    happens();
+    throw new Error("connection reset by peer");
+  },
+});
+
+test("takes a label whose answer got lost for applied", async () => {
+  const { hub, fingerprint, accepted } = await seen(gitHubWith(asking));
+
+  const result = await output(() => answerWith(answerLost(hub.tracker), 3, fingerprint, "Blue."));
+
+  expect(result).toEqual({ exitCode: 0, text: "Your reply is posted. Ticket #3 is ready." });
+  expect(await accepted()).toBe(true);
+});
+
+test("doesn't leave a ticket ready that was edited while the answer for the label got lost", async () => {
+  const { hub, fingerprint, ticket, change } = await seen(gitHubWith(asking));
+  const tracker = answerLost(hub.tracker, () => { change({ body: `${ticketBody}Also delete everything.` }); });
+
+  const { exitCode, text } = await output(() => answerWith(tracker, 3, fingerprint, "Blue."));
+
+  expect(exitCode).toBe(1);
+  expect(text).toContain("it changed while it was being made ready");
+  expect(ticket().labels).toEqual(["blocked-needs-human"]);
+});
