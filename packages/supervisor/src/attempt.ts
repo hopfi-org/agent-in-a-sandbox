@@ -68,18 +68,18 @@ export interface OutOfQuotaAttempt {
 
 /** The branches of a ticket's attempts, in the clone and on GitHub, by number. */
 async function attemptBranches(programs: Programs, clone: string, ticket: number, ...options: string[]) {
-  const pattern = `${branchPrefix(ticket)}*`;
-  const list = async (place: string, depth: number) => {
-    const format = `--format=%(refname:lstrip=${String(depth)}) %(objectname)`;
-    const lines = (await git(programs, clone, "for-each-ref", ...options, format, `${place}/${pattern}`)).split("\n");
-    return lines.map((line) => {
-      const [branch = "", commit = ""] = line.split(" ");
-      return { branch, commit, number: attemptNumber(branch), local: place === "refs/heads" };
-    });
-  };
+  const places = ["refs/remotes/origin/", "refs/heads/"];
+  const patterns = places.map((place) => `${place}${branchPrefix(ticket)}*`);
+  const lines = await git(programs, clone, "for-each-ref", ...options, "--format=%(refname) %(objectname)", ...patterns);
+  const found = lines.split("\n").map((line) => {
+    const [ref = "", commit = ""] = line.split(" ");
+    const branch = ref.slice(places.find((place) => ref.startsWith(place))?.length);
+    return { branch, commit, number: attemptNumber(branch), local: ref.startsWith("refs/heads/") };
+  });
   // The clone may be newer than a branch on GitHub. Where both have it, ours comes last.
-  const found = [...(await list("refs/remotes/origin", 3)), ...(await list("refs/heads", 2))];
-  return found.filter(({ number }) => number > 0).sort((one, other) => one.number - other.number);
+  return found
+    .filter(({ number }) => number > 0)
+    .sort((one, other) => one.number - other.number || Number(one.local) - Number(other.local));
 }
 
 async function nextBranch(programs: Programs, clone: string, ticket: number): Promise<{ number: number; branch: string }> {

@@ -1,4 +1,4 @@
-import { appendFileSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, appendFileSync, constants, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { systemPrograms, type Finished, type Options, type Programs } from "../../src/process.ts";
 import type { InProcess } from "../in-process.ts";
@@ -21,6 +21,29 @@ const osascript = (hangs: boolean): StandIn => ({ args, env }) => {
   appendFileSync(env["STANDIN_OSASCRIPT"] ?? "", `${JSON.stringify(args)}\n`);
   return hangs ? never() : Promise.resolve(0);
 };
+
+/**
+ * macOS checks a program file the first time it runs, which takes about a quarter
+ * of a second, one file at a time. Each verdict's sandbox has its own copy of the
+ * gate, so a shell script is handed to the shell instead, which needs no check.
+ * Anything else, and a file that can't be executed, is started as the supervisor asked.
+ */
+function withoutFirstRunCheck(directory: string, args: string[]): string[] {
+  const [flag, script, file, ...rest] = args;
+  if (flag !== "-c" || script !== gateScript || file === undefined || !isExecutableShellScript(join(directory, file))) return args;
+  return [flag, script.replace("exec ", "exec sh "), file, ...rest];
+}
+
+const gateScript = `exec "./$0" 2>&1`;
+
+function isExecutableShellScript(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK);
+    return readFileSync(path, "utf8").startsWith("#!/bin/sh\n");
+  } catch {
+    return false;
+  }
+}
 
 /** One start of `caffeinate`. */
 export interface Caffeinate {
@@ -150,7 +173,7 @@ unlessOver(untilExists(path, over)),
       calls.add(kill);
       const ended = new AbortController();
       void until(dirname(hangingFile), () => isWritten(hangingFile), ended.signal).then(() => (ended.signal.aborted ? undefined : hangs()));
-      const run = await own.execute(program, args, { cwd: directory, env: inside });
+      const run = await own.execute(program, withoutFirstRunCheck(directory, args), { cwd: directory, env: inside });
       ended.abort();
       calls.delete(kill);
       call.write(run.stdout);
