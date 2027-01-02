@@ -5,7 +5,7 @@ import type { QuotaWindow } from "../src/quota.ts";
 import type { Parts, Step, StepResult } from "../src/runner.ts";
 import { fakeClock, fakeNotifier, fakeParts, fakeQuota, type fakeRunner } from "./fakes.ts";
 import type { Issue } from "./stand-ins/gh.ts";
-import { targetRepo } from "./target-repo.ts";
+import { git, targetRepo } from "./target-repo.ts";
 import { collaborator, gitHubWithSpec, outsider } from "./tickets.ts";
 
 type Answers = NonNullable<Parameters<typeof fakeRunner>[0]>;
@@ -120,6 +120,50 @@ test.each([
   expect(stdout).toContain("Stopped early (ticket #3)");
   expect(attemptsIn(repo.logs()[0])).toBe(2);
   expect(notifier.told).toHaveLength(2);
+});
+
+test.each<[string, (repo: ReturnType<typeof targetRepo>, step: Step) => StepResult]>([
+  ["the agent broke off", () => ({ ok: false, reason: "It crashed.", timedOut: false, outOfQuota: false })],
+  ["its work couldn't be fetched", (repo, { sandbox }) => {
+    git(repo.ownClone(), "remote", "set-url", `sandbox-${sandbox}`, "/nowhere");
+    return finished;
+  }],
+  ["its verdict couldn't be reached", (repo) => {
+    repo.scenario({ fail: ["create"] });
+    return finished;
+  }],
+])("notifies again when %s and the ticket was refused during the trouble", async (_case, secondAttempt) => {
+  const { repo, during, notifier, work } = setUp([3], { 3: {} });
+  during.push(
+    () => { repo.relabel({ author: collaborator, body: "Blue." }); },
+    // While it waits for the trouble to pass.
+    () => { unlabel(repo); },
+  );
+
+  const { stdout } = await work({
+    implementation: (step, count) => (count === 1 ? asking("Which colour?") : secondAttempt(repo, step)),
+  });
+
+  expect(stdout).toContain("Trouble (ticket #3)");
+  expect(attemptsIn(repo.logs()[0])).toBe(2);
+  expect(notifier.told).toHaveLength(2);
+});
+
+test("doesn't notify again when trouble kept the attempt from starting and the ticket was refused", async () => {
+  const { repo, during, notifier, work } = setUp([3], { 3: {} });
+  during.push(
+    () => {
+      repo.relabel({ author: collaborator, body: "Blue." });
+      repo.scenario({ fail: ["create"] });
+    },
+    () => { unlabel(repo); },
+  );
+
+  const { stdout } = await work({ implementation: asking("Which colour?") });
+
+  expect(stdout).toContain("Trouble (ticket #3)");
+  expect(attemptsIn(repo.logs()[0])).toBe(1);
+  expect(notifier.told).toHaveLength(1);
 });
 
 test("doesn't notify again after a ticket that was refused before any attempt", async () => {
