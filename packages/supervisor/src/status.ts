@@ -73,17 +73,17 @@ function waitingAsText(waiting: Waiting): string {
 }
 
 function runAsJson(record: RunRecord, now: Date) {
-  const { spec, ticket, repo, startedAt, step, log } = record;
+  const { spec, ticket, repo, startedAt, step, log, output = null } = record;
   const quota = windowsAt({ windows: () => windowsOf(record) }, now).map(({ name, used, resetTime }) => ({
     name,
     usedPercent: Math.round(used * 100),
     resetsAt: resetTime?.toISOString() ?? null,
   }));
-  return { spec, ticket, repo, startedAt, step, quota, log };
+  return { spec, ticket, repo, startedAt, step, quota, log, output };
 }
 
 function runAsText(record: RunRecord, now: Date): string {
-  const { spec, ticket, repo, startedAt, step, log } = record;
+  const { spec, ticket, repo, startedAt, step, log, output = null } = record;
   const time = (text: string) => shownTime(new Date(text));
   const quota = quotaUse({ windows: () => windowsOf(record) }, now);
   return [
@@ -97,5 +97,6 @@ function runAsText(record: RunRecord, now: Date): string {
     `Since: ${time(step.since)}`,
     ...(quota.length === 0 ? ["Quota: not known yet"] : quota.map((use) => `Quota: ${use}`)),
     `Event log: ${log}`,
+    ...(output === null ? [] : [`Output: ${output}`]),
   ].join("\n");
 }

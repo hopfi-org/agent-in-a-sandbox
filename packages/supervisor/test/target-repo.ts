@@ -13,7 +13,7 @@ import type { GitHub, Issue, PullRequest } from "./stand-ins/gh.ts";
 import { standInPrograms, type Caffeinate, type StandInPrograms } from "./stand-ins/in-process.ts";
 import type { Scenario } from "./stand-ins/sbx.ts";
 import { emptyDirectory } from "./autopilot.ts";
-import { fakeNotifier, fakeReader, type TestParts } from "./fakes.ts";
+import { fakeNotifier, fakeReader, noDetaching, type TestParts } from "./fakes.ts";
 import { InProcess, type Interrupter } from "./in-process.ts";
 import { atMost, reachLimit } from "./limits.ts";
 import { collaborator, gitHubWith } from "./tickets.ts";
@@ -208,6 +208,7 @@ export function targetRepo(
     return new InProcess({
       ...{ args, cwd: checkout, ...options, env: { ...env, ...options.env } },
       parts: (command): Parts => ({
+        startDetached: noDetaching,
         ...parts,
         programs: (latestPrograms = programsFor(command)),
         startAutopilot: (given, { cwd, home, interruption }) => {
@@ -257,13 +258,17 @@ export function targetRepo(
       return command.ended;
     },
     /** Starts the command as a process of its own, with the stand-ins as real programs. */
-    startProcess(args: string[] = ["run", "3"], nodeOptions: string[] = []) {
+    startProcess(args: string[] = ["run", "3"], nodeOptions: string[] = [], { ownGroup = false } = {}) {
       const program = (name: string, script = "program.ts") =>
         `#!/bin/sh\nexec "${process.execPath}" "${join(standIns, script)}" ${script === "program.ts" ? name : ""} "$@"\n`;
       for (const name of ["sbx", "gh", "caffeinate"]) writeFileSync(join(bin, name), program(name), { mode: 0o755 });
       writeFileSync(join(sandboxBin, "claude"), program("claude"), { mode: 0o755 });
       writeFileSync(join(sandboxBin, "timeout"), program("timeout", "timeout.ts"), { mode: 0o755 });
-      const child = spawn(process.execPath, [...nodeOptions, cli, ...args], { cwd: checkout, env: { ...env, NODE_COMPILE_CACHE: compiled } });
+      const child = spawn(process.execPath, [...nodeOptions, cli, ...args], {
+        ...{ cwd: checkout, env: { ...env, NODE_COMPILE_CACHE: compiled } },
+        // Then it leads a process group of its own, as the shell of a terminal would have it.
+        detached: ownGroup,
+      });
       const output = { stdout: "", stderr: "" };
       child.stdout.setEncoding("utf8").on("data", (chunk: string) => (output.stdout += chunk));
       child.stderr.setEncoding("utf8").on("data", (chunk: string) => (output.stderr += chunk));
@@ -280,6 +285,7 @@ export function targetRepo(
         return atMost(reachLimit, () => `It never printed "${text}": ${output.stdout}${output.stderr}`, printed);
       };
       return {
+        pid: child.pid ?? 0,
         kill: (signal: NodeJS.Signals) => child.kill(signal),
         ended,
         /** Resolves once it has printed this to the standard output. */

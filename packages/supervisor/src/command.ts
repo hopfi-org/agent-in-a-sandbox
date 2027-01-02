@@ -6,6 +6,7 @@ import { liveCheck } from "./live-check.ts";
 import { run } from "./run.ts";
 import type { Parts } from "./runner.ts";
 import { showStatus } from "./status.ts";
+import { stop } from "./stop.ts";
 import { watchStatus } from "./watch-status.ts";
 import { workThrough } from "./work-spec.ts";
 
@@ -15,7 +16,11 @@ const usage = `Usage: autopilot <command>
       --planning-model <model>        plan with this model, this run only
       --implementation-model <model>  implement with this model, this run only
       --review-model <model>          review with this model, this run only
+      --detach                        keep running after this terminal is closed
   work <spec>   work through the tickets of a spec until all are closed
+      --detach                        keep running after this terminal is closed
+  stop          stop the active run as Ctrl-C does
+      --now                           quit at once, without cleaning up
   live-check <repo>
                 check Autopilot against the real sbx, Claude and GitHub,
                 in a throwaway GitHub repo
@@ -39,19 +44,26 @@ export async function main(args: string[], parts: Parts): Promise<number> {
 async function carryOut(args: string[], parts: Parts): Promise<number> {
   if (args[0] === "run") {
     const asked = readRun(args.slice(1));
+    if (asked?.detach) return detach(args, `ticket-${String(asked.ticket)}`, parts);
     if (asked) return run(asked.ticket, process.cwd(), asked.overrides, parts);
+  }
+  if (args[0] === "work") {
+    const [target = "", ...rest] = args.slice(1).filter((arg) => arg !== "--detach");
+    if (isNumber(target) && rest.length === 0) {
+      if (args.includes("--detach")) return detach(args, `spec-${target}`, parts);
+      return workThrough(Number(target), process.cwd(), parts);
+    }
   }
 
   const [name, target, ...rest] = args;
-  if (name === "work" && target !== undefined && isNumber(target) && rest.length === 0) {
-    return workThrough(Number(target), process.cwd(), parts);
-  }
   if (name === "live-check" && target !== undefined && !target.startsWith("-") && rest.length === 0) return liveCheck(target, parts);
 
   if (name === "status") {
     const asked = readStatus(args.slice(1));
     if (asked) return asked.watch ? watchStatus(process.cwd(), parts) : showStatus(asked.json, process.cwd(), parts);
   }
+
+  if (name === "stop" && rest.length === 0 && (target === undefined || target === "--now")) return stop(target === "--now");
 
   const command = args.length === 1 ? args[0] : undefined;
 
@@ -69,6 +81,13 @@ async function carryOut(args: string[], parts: Parts): Promise<number> {
   return 1;
 }
 
+/** Starts the same command, without `--detach`, as a process of its own. */
+const detach = (args: string[], about: string, parts: Parts) =>
+  parts.startDetached(
+    args.filter((arg) => arg !== "--detach"),
+    { cwd: process.cwd(), about },
+  );
+
 /** Whether this can be the number of an issue on GitHub. */
 const isNumber = (text: string) => /^[1-9]\d*$/.test(text);
 
@@ -80,13 +99,13 @@ function readStatus(flags: string[]): { json: boolean; watch: boolean } | null {
 }
 
 /** What `run` was asked to do, or null if the arguments make no sense. */
-function readRun(args: string[]): { ticket: number; overrides: Overrides } | null {
+function readRun(args: string[]): { ticket: number; overrides: Overrides; detach: boolean } | null {
   const model = { type: "string" } as const;
   let parsed;
   try {
     parsed = parseArgs({
       args,
-      options: { "planning-model": model, "implementation-model": model, "review-model": model },
+      options: { "planning-model": model, "implementation-model": model, "review-model": model, detach: { type: "boolean" } },
       allowPositionals: true,
     });
   } catch {
@@ -97,11 +116,13 @@ function readRun(args: string[]): { ticket: number; overrides: Overrides } | nul
     "planning-model": planningModel,
     "implementation-model": implementationModel,
     "review-model": reviewModel,
+    detach = false,
   } = parsed.values;
   if (!isNumber(ticket) || rest.length > 0) return null;
   if ([planningModel, implementationModel, reviewModel].some((name) => name?.trim() === "")) return null;
   return {
     ticket: Number(ticket),
+    detach,
     overrides: {
       ...(planningModel !== undefined && { planningModel }),
       ...(implementationModel !== undefined && { implementationModel }),

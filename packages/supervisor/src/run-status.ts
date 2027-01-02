@@ -33,6 +33,10 @@ export interface RunRecord {
   /** The windows as last reported, also those whose reset has passed since. */
   quota: { name: string; used: number; resetTime?: string }[];
   log: string;
+  /** The process of the run, which `autopilot stop` signals. Releases up to 0.5.0 leave it out. */
+  pid?: number;
+  /** The file of what the run prints, if it was detached. Releases up to 0.5.0 leave it out. */
+  output?: string | null;
 }
 
 /** What the run is about. */
@@ -55,6 +59,7 @@ interface RunStatusInput extends Subject {
   clock: Clock;
   quota: Quota;
   log: string;
+  output?: string | undefined;
 }
 
 /**
@@ -69,10 +74,10 @@ export class RunStatus {
 
   constructor(input: RunStatusInput) {
     this.input = input;
-    const { spec = null, ticket = null, log } = input;
+    const { spec = null, ticket = null, log, output = null } = input;
     const now = input.clock.now().toISOString();
     const step = { name: "preparing", since: now, until: null } as const;
-    this.record = { format: 1, spec, ticket, repo: null, startedAt: now, step, quota: [], log };
+    this.record = { format: 1, spec, ticket, repo: null, startedAt: now, step, quota: [], log, pid: process.pid, output };
     // Written before it is locked, so that what an earlier run left is never taken for this one's.
     if (this.save()) {
       try {
@@ -140,7 +145,10 @@ export class RunStatus {
  */
 export function readRunStatus(home: string): { active: boolean; record: RunRecord | null } {
   if (!isLocked(runLock(home))) return { active: false, record: null };
-  return { active: true, record: isLocked(recordLock(home)) ? readRecord(recordFile(home)) : null };
+  const held = () => isLocked(runLock(home)) && isLocked(recordLock(home));
+  const record = held() ? readRecord(recordFile(home)) : null;
+  // Again: the run may have ended while its record was read, and `stop` signals the process that it names.
+  return { active: true, record: record && held() ? record : null };
 }
 
 function readRecord(path: string): RunRecord | null {
@@ -161,7 +169,7 @@ const isNumber = (value: unknown) => typeof value === "number";
 /** Whether this is a record of the format that is known here. A step name that isn't known is let through. */
 function isRecord(value: unknown): value is RunRecord {
   if (!isObject(value) || value["format"] !== 1) return false;
-  const { spec, ticket, repo, startedAt, step, quota, log } = value;
+  const { spec, ticket, repo, startedAt, step, quota, log, pid, output } = value;
   return (
     orNull(spec, isNumber) &&
     orNull(ticket, isNumber) &&
@@ -177,6 +185,9 @@ function isRecord(value: unknown): value is RunRecord {
       const { name, used, resetTime } = window;
       return isText(name) && isNumber(used) && (resetTime === undefined || isTime(resetTime));
     }) &&
-    isText(log)
+    isText(log) &&
+    // 0, 1 and negative numbers would signal far more than one run.
+    (pid === undefined || (Number.isInteger(pid) && (pid as number) > 1)) &&
+    (output === undefined || orNull(output, isText))
   );
 }

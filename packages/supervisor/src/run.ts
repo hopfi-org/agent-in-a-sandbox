@@ -135,6 +135,8 @@ export async function workOn(input: WorkInput): Promise<Outcome> {
     }
 
     const config = await configAt(base);
+    // Everything that the start depends on has been checked, so whoever detached the run needn't wait for a sandbox.
+    log.running?.();
     const limit = config.failedAttemptLimit;
     const failures = new Failures(fileFor(home, "failures", tracker, number));
     const counted = failures.under(approvalId);

@@ -37,6 +37,7 @@ interface Shown {
     step: { name: string; since: string; until: string | null };
     quota: { name: string; usedPercent: number; resetsAt: string | null }[];
     log: string;
+    output: string | null;
   } | null;
 }
 
@@ -158,6 +159,26 @@ test.each<[string, unknown, boolean]>([
   expect(await jsonIn(home)).toMatchObject({ active: false, run: null });
 });
 
+test("names the file of what a detached run prints", async () => {
+  const { home, end } = activeHome(record({ pid: 4242, output: "/logs/run.txt" }));
+
+  expect(await jsonIn(home)).toMatchObject({ run: { output: "/logs/run.txt" } });
+  expect(await statusIn(home)).toContain("Event log: /logs/run.jsonl\nOutput: /logs/run.txt\n");
+  end();
+});
+
+test.each<[string, unknown]>([
+  ["0", 0],
+  ["negative", -5],
+  ["no whole number", 1.5],
+  ["text", "4242"],
+])("takes a record whose process number is %s for unknown", async (_case, pid) => {
+  const { home, end } = activeHome({ ...record(), pid });
+
+  expect(await jsonIn(home)).toMatchObject({ active: true, run: null });
+  end();
+});
+
 test("shows every fact, with a window as unused once its reset has passed", async () => {
   const quota = [
     { name: "5-hour", used: 0.92, resetTime: "2030-05-01T14:00:00.000Z" },
@@ -180,6 +201,7 @@ test("shows every fact, with a window as unused once its reset has passed", asyn
         { name: "weekly", usedPercent: 0, resetsAt: null },
       ],
       log: "/logs/run.jsonl",
+      output: null,
     },
   });
   expect(await statusIn(home)).toBe(

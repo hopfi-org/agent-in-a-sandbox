@@ -1,5 +1,6 @@
 import type { Reader } from "./reader.ts";
 import type { Clock } from "./clock.ts";
+import type { Detached, StartDetached } from "./detach.ts";
 import type { EventLog } from "./event-log.ts";
 import type { Notifier } from "./notifier.ts";
 import type { Programs } from "./process.ts";
@@ -47,6 +48,10 @@ export interface Parts {
   programs: Programs;
   /** How the live check has Autopilot work on its ticket. */
   startAutopilot: StartAutopilot;
+  /** Starts a run as a process of its own. */
+  startDetached: StartDetached;
+  /** Set only inside such a process. */
+  detached?: Detached;
   /** Who reads what is printed, for a command that goes on as long as someone does. */
   reader: Reader;
 }
