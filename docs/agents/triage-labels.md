@@ -10,6 +10,10 @@ The skills speak in terms of five canonical triage roles. This file maps those r
 | `ready-for-human`          | `ready-for-human`    | Requires human implementation            |
 | `wontfix`                  | `wontfix`            | Will not be actioned                     |
 
+When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the corresponding label string from this table.
+
+Edit the "Label in our tracker" column to match whatever vocabulary you actually use.
+
 One more label is Autopilot's own:
 
 | Label                 | Meaning                                                 |
@@ -61,7 +65,3 @@ Both say why and change nothing if:
 If the ticket changes or GitHub fails after `answer` or `ready` has started to change things, the command says what was done and what is left to do. A ticket that was edited while it was being made ready loses `ready-for-agent` again. If `answer` posted your reply before it failed, run `show` again and repeat `answer` with the same reply: it isn't posted twice.
 
 Both exit with 0 when the ticket is ready, and with 1 otherwise. `show` exits with 0 if it could show the ticket.
-
-When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the corresponding label string from this table.
-
-Edit the "Label in our tracker" column to match whatever vocabulary you actually use.

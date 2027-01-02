@@ -4,7 +4,7 @@ import { findOrigin } from "./own-clone.ts";
 import type { Programs } from "./process.ts";
 import { findReady, type Ready } from "./ready.ts";
 import { handedOver } from "./summary.ts";
-import { attemptNumber, blockedLabel, lastReady, readyLabel } from "./ticket.ts";
+import { attemptNumber, blockedLabel, hasAllHeadings, lastReady, readyLabel } from "./ticket.ts";
 import type { Tracker } from "./tracker.ts";
 import { findUnapproved, type Unapproved } from "./unapproved.ts";
 
@@ -85,17 +85,22 @@ async function look(tracker: Tracker): Promise<Waiting> {
     .sort((one, other) => one.number - other.number);
 
   // With an open pull request, that is what waits. The ready label counts too: replacing it may have failed.
+  // Without either label, a question still waits: applying the label may have failed while it was being answered.
+  const labelled = (labels: string[]) => labels.includes(readyLabel) || labels.includes(blockedLabel);
   const candidates = (await tracker.listTickets("open"))
     .filter(({ number }) => !pullRequests.some(({ ticket }) => ticket === number))
-    .filter(({ labels }) => labels.includes(readyLabel) || labels.includes(blockedLabel))
+    // With all headings, `findUnapproved` reads the ticket anyway.
+    .filter(({ labels, body }) => labelled(labels) || hasAllHeadings(body))
     .sort((one, other) => one.number - other.number);
   const handed = await Promise.all(
-    candidates.map(async ({ number, url }) => {
+    candidates.map(async ({ number, url, labels }) => {
       const tracked = await tracker.readTicket(number);
       if (!tracked?.open) return undefined;
       const approval = lastReady(tracked);
       const entry = await handedOver(tracker, { tracked, ...(approval && { approvalId: approval.id }) });
-      return entry && { ticket: number, url, entry };
+      // A failure without either label is listed among those not yet approved.
+      if (!entry || (entry.kind !== "question" && !labelled(labels))) return undefined;
+      return { ticket: number, url, entry };
     }),
   );
 

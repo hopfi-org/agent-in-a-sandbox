@@ -159,3 +159,17 @@ test("`work --detach` returns while the run waits for the user, and `stop` ends 
 
   expect(readFileSync(String(output), "utf8")).toContain("Stopped early: The run was interrupted.");
 });
+
+test("`work --detach` says on its first line which trouble the run already waits out", async () => {
+  const repo = targetRepo({ github: { ...gitHubWithSpec([3], { 3: {} }), unreachable: true } });
+  cleanUp(repo);
+
+  const started = await repo.startProcess(["work", "30", "--detach"]).ended;
+
+  expect(started.exitCode, started.stderr).toBe(0);
+  expect(started.stdout.split("\n")[0]).toMatch(/^Trouble: .*error connecting to api\.github\.com.*Trying again in 1 minute\. The run goes on by itself\.$/);
+  expect(isLocked(runLockOf(repo))).toBe(true);
+
+  expect((await repo.startProcess(["stop"]).ended).exitCode).toBe(0);
+  await over(repo);
+});

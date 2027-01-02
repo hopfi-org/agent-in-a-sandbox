@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, onTestFinished, test } from "vitest";
 import { panelOf, type Place, type Row } from "../src/panel.ts";
 import type { Ready, Run, Status, Waiting } from "../src/status.ts";
 import type { Outcome } from "../src/view.ts";
@@ -240,4 +240,14 @@ test("a title with a command link is text", () => {
   expect(find(rows, "ready:ticket:6")?.label).toBe("#6: [x](command:quit) $\u200b(alert)");
   expect(find(rows, "ready:ticket:6")).not.toHaveProperty("open");
   expect(find(rows, "ready:models")?.description).toContain("$\u200b(bug)");
+});
+
+test("links are made without `URL.parse`, which the Node of the oldest VS Code lacks", () => {
+  const parse = Object.getOwnPropertyDescriptor(URL, "parse") ?? {};
+  Reflect.deleteProperty(URL, "parse");
+  onTestFinished(() => {
+    Object.defineProperty(URL, "parse", parse);
+  });
+
+  expect(find(rowsOf({ waiting }), "pull:101")).toMatchObject({ open: { kind: "web", url: pull.url } });
 });

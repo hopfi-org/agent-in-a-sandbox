@@ -10,15 +10,24 @@ import { autopilotCommand } from "./start-autopilot.ts";
 /** Tells a process that it is a detached run, and where its event log goes. */
 const logVariable = "AUTOPILOT_DETACHED_LOG";
 /** What the run sends to the command that started it. */
-const runningMessage = "running";
+interface Running {
+  running: true;
+  /** The line about the trouble that the run waits out, if it does. */
+  trouble?: string | undefined;
+}
+
+const isRunning = (message: unknown): message is Running => {
+  const { running, trouble } = (message ?? {}) as Partial<Running>;
+  return running === true && (trouble === undefined || typeof trouble === "string");
+};
 
 /** What a detached run knows about itself. */
 export interface Detached {
   log: string;
   /** The file that takes what it prints. */
   output: string;
-  /** Tells the command that started it that it is running. */
-  running: () => void;
+  /** Tells the command that started it that it is running, and which trouble it waits out. */
+  running: (trouble?: string) => void;
 }
 
 /** Starts the command as a process of its own, and returns the exit code once it is running or has ended. */
@@ -54,11 +63,13 @@ export const startDetached: StartDetached = async (args, { cwd, about }) => {
       resolve(1);
     });
     child.once("message", (message) => {
-      if (message !== runningMessage) return;
+      if (!isRunning(message)) return;
       child.off("close", over);
       child.disconnect();
       child.unref();
-      say(`The run goes on by itself.\nOutput: ${output}\nEvent log: ${log}\nSee it with \`autopilot status\`, stop it with \`autopilot stop\`.`);
+      // On the first line, which is all that the VS Code extension shows.
+      const trouble = message.trouble === undefined ? "" : `${message.trouble} `;
+      say(`${trouble}The run goes on by itself.\nOutput: ${output}\nEvent log: ${log}\nSee it with \`autopilot status\`, stop it with \`autopilot stop\`.`);
       resolve(0);
     });
   });
@@ -73,9 +84,9 @@ export function detachedRun(): Detached | undefined {
   return {
     log,
     output: outputFor(log),
-    running() {
+    running(trouble) {
       // The command that started it may be gone, which only this callback is told.
-      process.send?.(runningMessage, undefined, undefined, () => {
+      process.send?.({ running: true, trouble } satisfies Running, undefined, undefined, () => {
         if (process.connected) process.disconnect();
       });
     },

@@ -2,6 +2,7 @@ import { expect, test, vi } from "vitest";
 import { answerWith, fingerprintOf, printTicket, readyWith } from "../src/approve.ts";
 import { commentFor } from "../src/question.ts";
 import { handOverComment } from "../src/hand-over.ts";
+import { printable } from "../src/say.ts";
 import { acceptTicket } from "../src/ticket.ts";
 import type { Tracker } from "../src/tracker.ts";
 import { gitHubDirectly } from "./direct.ts";
@@ -88,11 +89,14 @@ test.each<[string, GitHub]>([
   ["a ticket that an outsider labelled", gitHubWith({ labeled: [{ label: "ready-for-agent", actor: outsider }] })],
 ])("ready approves %s", async (_case, github) => {
   const { hub, fingerprint, ticket, accepted } = await seen(github);
+  const approvals = () => ticket().labeled.filter(({ label }) => label === "ready-for-agent").length;
+  const before = approvals();
 
   const { exitCode, text } = await output(() => readyWith(hub.tracker, 3, fingerprint));
 
   expect({ exitCode, text }).toEqual({ exitCode: 0, text: "Ticket #3 is ready." });
   expect(ticket().labels).toEqual(["ready-for-agent"]);
+  expect(approvals()).toBe(before + 1);
   expect(await accepted()).toBe(true);
 });
 
@@ -172,6 +176,21 @@ test("shows what the fingerprint covers, and leaves out outsiders' comments", as
   expect(text).toContain("https://github.com/owner/repo/pull/101");
 });
 
+// INV-2
+test("show writes out the characters that turn the direction of text, and removes escape sequences", async () => {
+  // The last escape character has nothing but the turning character after it.
+  const hostile = (where: string) => `${where} \u202eturned \u001b[31mred \u001b\u202eboth`;
+  const written = (where: string) => `${where} [U+202E]turned red [U+202E]both`;
+  const { hub } = await seen(gitHubWith({ title: hostile("Title"), body: hostile("Body"), comments: [{ author: collaborator, body: hostile("Comment") }] }));
+
+  const { text } = await output(() => printTicket(hub.tracker, 3));
+
+  for (const where of ["Title", "Body", "Comment"]) expect(text).toContain(written(where));
+  expect(text).not.toContain("\u001b");
+  expect(text).not.toContain("\u202e");
+  expect(printable(hostile("Elsewhere"))).toBe("Elsewhere turned red both");
+});
+
 /** The tracker, with something that happens right after one of its calls. */
 const after = (tracker: Tracker, call: "comment" | "addLabel", happens: () => void): Tracker => ({
   ...tracker,
@@ -196,6 +215,85 @@ test.each(["comment", "addLabel"] as const)("doesn't leave a ticket ready that w
   expect(text).toContain("Your reply is posted");
   expect(text).toContain("changed");
   expect(ticket().labels).toEqual(["blocked-needs-human"]);
+});
+
+// GitHub records a new approval only for a label that wasn't there.
+test("answer approves anew a ticket with a question that still has the label", async () => {
+  const { hub, fingerprint, ticket, accepted } = await seen(gitHubWith({ comments: [question] }));
+  const before = ticket().labeled.length;
+
+  expect(await output(() => answerWith(hub.tracker, 3, fingerprint, "Blue."))).toMatchObject({ exitCode: 0 });
+
+  expect(ticket().labeled).toHaveLength(before + 1);
+  expect(await accepted()).toBe(true);
+});
+
+/** The tracker, which can't read the ticket once right after the label was applied. */
+const secondLookFails = (tracker: Tracker): Tracker => {
+  let failing = false;
+  return {
+    ...after(tracker, "addLabel", () => { failing = true; }),
+    readTicket(number) {
+      if (!failing) return tracker.readTicket(number);
+      failing = false;
+      return Promise.reject(new Error("connection reset by peer"));
+    },
+  };
+};
+
+/** The fingerprint that `show` would print now. */
+const shownNow = async (tracker: Tracker) => {
+  const tracked = await tracker.readTicket(3);
+  return tracked ? fingerprintOf(tracker, tracked) : "none";
+};
+
+test("answer can be repeated after a failed second look, and posts no second reply", async () => {
+  const { hub, fingerprint, ticket, accepted } = await seen(gitHubWith(asking));
+
+  const first = await output(() => answerWith(secondLookFails(hub.tracker), 3, fingerprint, "Blue."));
+
+  expect(first.exitCode).toBe(1);
+  expect(first.text).toContain("it couldn't be checked again");
+
+  const next = await shownNow(hub.tracker);
+  expect(await output(() => answerWith(hub.tracker, 3, next, "Blue."))).toEqual({ exitCode: 0, text: "Your reply is posted. Ticket #3 is ready." });
+  expect(ticket().comments).toHaveLength(2);
+  expect(await accepted()).toBe(true);
+});
+
+// INV-1
+test("a repeated answer still refuses the fingerprint from before an edit", async () => {
+  const { hub, fingerprint, change, accepted } = await seen(gitHubWith(asking));
+  const edit = after(hub.tracker, "addLabel", () => { change({ body: `${ticketBody}More.` }); });
+  await output(() => answerWith(edit, 3, fingerprint, "Blue."));
+  const state = hub.state();
+
+  const old = await output(() => answerWith(hub.tracker, 3, fingerprint, "Blue."));
+
+  expect(old.exitCode).toBe(1);
+  expect(old.text).toContain("it has changed since you read it");
+  expect(hub.state()).toEqual(state);
+
+  const next = await shownNow(hub.tracker);
+  expect(await output(() => answerWith(hub.tracker, 3, next, "Blue."))).toMatchObject({ exitCode: 0 });
+  expect(await accepted()).toBe(true);
+});
+
+/** As a try to answer leaves it: the label was applied and taken back, so the question is from an earlier approval. */
+const takenBack: Partial<Issue> = { ...asking, labeled: [1, 2].map(() => ({ label: "ready-for-agent", actor: collaborator })) };
+
+test.each<[string, GitHub]>([
+  ["that failed after its question", gitHubWith({ ...takenBack, comments: [question, failure] })],
+  ["whose pull request was rejected", { ...gitHubWith(takenBack), pullRequests: [{ ...rejectedPull, closedAt: "2026-03-01T00:00:00Z" }] }],
+])("answer changes nothing on a ticket %s", async (_case, github) => {
+  const { hub, fingerprint } = await seen(github);
+  const state = hub.state();
+
+  const { exitCode, text } = await output(() => answerWith(hub.tracker, 3, fingerprint, "Blue."));
+
+  expect(exitCode).toBe(1);
+  expect(text).toContain("it doesn't wait with a question");
+  expect(hub.state()).toEqual(state);
 });
 
 test("takes a reply whose answer got lost for posted, once", async () => {

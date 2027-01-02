@@ -5,8 +5,8 @@
 import { createHash } from "node:crypto";
 import { sameComment } from "./hand-over.ts";
 import type { Programs } from "./process.ts";
-import { complain, say } from "./say.ts";
-import { handedOver, type Entry } from "./summary.ts";
+import { complain, say, sayWrittenOut } from "./say.ts";
+import { handedOver, handedOverBefore, type Entry } from "./summary.ts";
 import { acceptTicket, blockedLabel, byCollaborators, readyLabel, type Acceptance } from "./ticket.ts";
 import type { TrackedComment, TrackedTicket, Tracker } from "./tracker.ts";
 import { trackerOf } from "./waiting.ts";
@@ -46,18 +46,18 @@ export async function printTicket(tracker: Tracker, number: number): Promise<num
   }
   const comments = await collaboratorComments(tracker, tracked);
   // First, so that nothing in the ticket's text can pass for it.
-  say(`Fingerprint: ${await fingerprintOf(tracker, tracked)}`);
-  say(`\n#${String(number)} ${tracked.title}`);
-  say(`State: ${stateOf(acceptance, await handedOver(tracker, acceptance))}`);
-  if (!acceptance.accepted && acceptance.obstacles.length > 0) say(`It can't be made ready: ${acceptance.obstacles.join("; ")}.`);
+  sayWrittenOut(`Fingerprint: ${await fingerprintOf(tracker, tracked)}`);
+  sayWrittenOut(`\n#${String(number)} ${tracked.title}`);
+  sayWrittenOut(`State: ${stateOf(acceptance, await handedOver(tracker, acceptance))}`);
+  if (!acceptance.accepted && acceptance.obstacles.length > 0) sayWrittenOut(`It can't be made ready: ${acceptance.obstacles.join("; ")}.`);
   const blockers = tracked.blockers.filter(({ open }) => open).map((blocker) => `#${String(blocker.number)}`);
-  if (blockers.length > 0) say(`Open blockers: ${blockers.join(", ")}`);
-  say(`\n${tracked.body}`);
-  for (const { author, body } of comments) say(`\n--- ${author} wrote ---\n\n${body}`);
+  if (blockers.length > 0) sayWrittenOut(`Open blockers: ${blockers.join(", ")}`);
+  sayWrittenOut(`\n${tracked.body}`);
+  for (const { author, body } of comments) sayWrittenOut(`\n--- ${author} wrote ---\n\n${body}`);
   const left = tracked.comments.length - comments.length;
-  if (left > 0) say(`\nComments by people without write access, which are left out: ${String(left)}`);
+  if (left > 0) sayWrittenOut(`\nComments by people without write access, which are left out: ${String(left)}`);
   if (!acceptance.accepted && acceptance.turnedDown !== undefined) {
-    say(`\nThe rejected pull request is ${acceptance.turnedDown}. The next attempt reads what collaborators said there, which is neither shown here nor part of the fingerprint.`);
+    sayWrittenOut(`\nThe rejected pull request is ${acceptance.turnedDown}. The next attempt reads what collaborators said there, which is neither shown here nor part of the fingerprint.`);
   }
   return 0;
 }
@@ -175,9 +175,12 @@ async function post(tracker: Tracker, number: number, reply: string, before: Tra
 export const answerWith = (tracker: Tracker, number: number, fingerprint: string, reply: string) =>
   told(async () => {
     if (reply.trim() === "") throw new Stop(`Ticket #${String(number)} is left as it is: the reply on standard input is empty.`);
-    const { tracked, me, refused, handed } = await check(tracker, number, fingerprint);
-    if (handed?.kind !== "question") throw refused("it doesn't wait with a question.");
-    const asked = tracked.comments.findIndex(({ url }) => url === handed.url);
+    const { acceptance, tracked, me, refused, handed } = await check(tracker, number, fingerprint);
+    // A try to answer that applied the label and took it back left the question under an earlier approval.
+    const takenBack = !handed && !tracked.labels.includes(readyLabel) && !acceptance.accepted && acceptance.turnedDown === undefined;
+    const question = takenBack ? await handedOverBefore(tracker, acceptance) : handed;
+    if (question?.kind !== "question") throw refused("it doesn't wait with a question.");
+    const asked = tracked.comments.findIndex(({ url }) => url === question.url);
     // A try that posted the reply and then failed left it after the question.
     const earlier = tracked.comments.slice(asked + 1).find(({ author, body }) => author === me && sameComment(body, reply));
     const own = earlier?.url ?? (await post(tracker, number, reply, tracked, me));

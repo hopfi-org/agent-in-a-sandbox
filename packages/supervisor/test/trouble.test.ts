@@ -530,3 +530,17 @@ test("`autopilot run` ends at once when the agent program breaks off", async () 
   expect(stdout).toMatch(/^Stopped early: /m);
   expect(clock.waits).toEqual([]);
 });
+
+test("tells a detached run's starter which trouble it waits out", async () => {
+  const told: (string | undefined)[] = [];
+  const { log } = testLog();
+  log.running = (trouble) => told.push(trouble);
+  const session = { log, sbx: { interrupted: new AbortController().signal }, parts: { clock: fakeClock(start) }, awake: { keep: () => {} } };
+  const printed = printing();
+  const outcomes: (Outcome | undefined)[] = [unreadable];
+
+  await keepTrying(() => Promise.resolve(outcomes.length > 0 ? outcomes.shift() : done), session, () => {});
+
+  expect(told).toEqual(["Trouble: GitHub could not be read: error connecting to api.github.com. Trying again in 1 minute."]);
+  expect(pausesIn(printed.stdout)).toEqual(told);
+});

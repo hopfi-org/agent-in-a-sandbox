@@ -13,7 +13,7 @@ export interface Unapproved {
 
 /**
  * The open tickets with all the headings and text by collaborators that aren't approved yet. A ticket that waits with a
- * question, or that is listed as failed, isn't among them. It changes nothing.
+ * question, also one that has lost both labels, or that is listed as failed, isn't among them. It changes nothing.
  */
 export async function findUnapproved(tracker: Tracker): Promise<Unapproved[]> {
   // The headings first, as the list has the text: most issues then needn't be read.

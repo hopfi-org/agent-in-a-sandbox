@@ -1,6 +1,8 @@
 // The HTML of the ticket view. Text from GitHub or from agents is only ever displayed (INV-8): all of it is escaped,
 // no link is made of it, and no script but the page's own runs.
 
+import { writtenOut } from "../../supervisor/src/say.ts";
+
 /** What the ticket view shows. */
 export type Page =
   | { kind: "empty" }
@@ -23,8 +25,7 @@ const entities: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;
 const escaped = (text: string) => text.replace(/[&<>"']/g, (character) => entities[character] ?? "");
 
 /** What turns the direction of text would have the user read something else than what is approved. */
-const visible = (text: string) =>
-  escaped(text.replace(/[\u202a-\u202e\u2066-\u2069]/g, (character) => `[U+${character.charCodeAt(0).toString(16).toUpperCase()}]`));
+const visible = (text: string) => escaped(writtenOut(text));
 
 const style = `
 .text { white-space: pre-wrap; overflow-wrap: anywhere; }

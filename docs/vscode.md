@@ -23,7 +23,7 @@ While no run is active, the item counts the pull requests to merge, drafts inclu
 A second item, marked `⚠`, appears only while something is wrong, also when no run is active. Its tooltip says what:
 
 - The `autopilot` command wasn't found, or it failed. A release without `status`, up to 0.4.0, fails so.
-- The command's version differs from the extension's. [Keep them in step](#keep-it-in-step).
+- The command's version differs from the extension's. [Keep them in step](#keep-it-in-step). After an upgrade, this shows only once the window is reloaded.
 
 Which repo is open comes from VS Code's own Git extension. With Git switched off, in a remote window or in a folder that isn't trusted, the repo of a run is always named.
 
@@ -37,7 +37,7 @@ Click a status bar item, or the Autopilot icon in the activity bar.
 | | Event log | The log |
 | Ready specs | While no run is active: the specs with a ready ticket, and how many are ready | The spec |
 | Ready tickets | While no run is active: the tickets that `autopilot run` would accept, those of specs included | The ticket |
-| Models, Merge policy | What a run started now would use | Nothing |
+| Models, Merge policy | What a new attempt would use. Work that already passed and is continued uses those of the commit it started from. | Nothing |
 | Pull requests to merge | Each with its ticket, and whether it is a `draft` | The pull request |
 | Open questions | The ticket and the question. The tooltip has the whole text. | The comment that asks |
 | Failed tickets | The ticket and the reason | The comment that tells it |
@@ -50,7 +50,7 @@ During a run, what waits is only in the panel. Text from GitHub or from agents i
 
 ## Start and stop runs
 
-**Start.** Each ready spec and ticket has a ▷ button. The list is [what `autopilot status` says is ready](status.md#what-is-ready), and can be 5 minutes old. So the button first asks again, and starts nothing if a run is active by now or the ticket or spec isn't ready any more. Then it shows the ticket or spec, the repo, the three models and the merge policy, and says whether Autopilot may merge. Only **Start** runs `autopilot run` or `autopilot work` with [`--detach`](work.md#leaving-it-running), in the window's folder. If the run can't start, a notification says why. The models and the merge policy are those of `main` on GitHub: a change there between the question and the start counts.
+**Start.** Each ready spec and ticket has a ▷ button. The list is [what `autopilot status` says is ready](status.md#what-is-ready), and can be 5 minutes old. So the button first asks again, and starts nothing if a run is active by now or the ticket or spec isn't ready any more. Then it shows the ticket or spec, the repo, the three models and the merge policy, and says whether Autopilot may merge. Only **Start** runs `autopilot run` or `autopilot work` with [`--detach`](work.md#leaving-it-running), in the window's folder. If the run can't start, a notification says why. The models and the merge policy are those of `main` on GitHub: a change there between the question and the start counts. Work that already passed and is continued uses those of the commit it started from instead.
 
 **Stop.** **Current run** has a stop button, which runs [`autopilot stop`](work.md#leaving-it-running) without asking. While the run is stopping, it has **Quit now** instead, which runs `autopilot stop --now`: the run quits without cleaning up. Neither is there for a run that can't be stopped from here, such as a live check. A run of another repo can be stopped from any window.
 
@@ -102,7 +102,7 @@ If your shell doesn't know `code`, run **Shell Command: Install 'code' command i
 
 ## Keep it in step
 
-The extension doesn't update by itself. After you [upgrade Autopilot](releases.md#install-or-upgrade), run the commands above with the new version.
+The extension doesn't update by itself. After you [upgrade Autopilot](releases.md#install-or-upgrade), run the commands above with the new version. The warning that the versions differ appears only once the window is reloaded: until then its watch is still the old command.
 
 After you [go back to an earlier version](releases.md#go-back-to-an-earlier-version), install the file that is already in that version's folder, and reload the windows:
 
@@ -110,6 +110,8 @@ After you [go back to an earlier version](releases.md#go-back-to-an-earlier-vers
 version=v$(autopilot --version)
 code --install-extension ~/.autopilot/releases/$version/autopilot.vsix --force
 ```
+
+If that folder has no `autopilot.vsix`, because it was never downloaded, run the commands under [Install](#install) instead: they download it for the installed version.
 
 Releases up to 0.4.0 have no extension. If you go back to one of them, remove it:
 

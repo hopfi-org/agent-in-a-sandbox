@@ -60,8 +60,8 @@ export async function inSession({ about, subject, started, parts, closing }: Ses
     // Only now that it holds the lock: one that is refused is never running.
     if (detached) {
       let told = false;
-      log.running = () => {
-        if (!told) detached.running();
+      log.running = (trouble) => {
+        if (!told) detached.running(trouble);
         told = true;
       };
     }

@@ -1,6 +1,6 @@
 # Fix
 
-Another agent did the ticket, and its work passed the gate. Reviewers then reported the numbered findings in the prompt as things that must be fixed. This is the only chance to resolve them before a human looks at the work. If your fix fails the gate, all of it is dropped.
+Another agent did the ticket, and its work passed the gate. Reviewers then reported the numbered findings in the prompt as things that must be fixed. There are up to three fix rounds before a human looks at the work, and the prompt says which one this is. If your fix fails the gate, all of it is dropped, and the round is used up. What is still open after a round goes to the next one, if there is one. But a finding that you give a reason for not fixing is set aside for a human, and no later round gets it.
 
 The work so far is every change in `<base>..HEAD`, where `<base>` is the base commit in the prompt. Your branch starts with it.
 
@@ -19,4 +19,4 @@ Return `answers`, a list with one answer for each finding:
 
 - `finding`: the finding's number.
 - `fixed`: `true` only if your commits resolve the finding completely.
-- `reason`: if it isn't fixed, why not. Reviewers who haven't seen your work, and then a human, weigh it against the finding. Make it stand on its own: in a few plain sentences, name the code or the part of the ticket that speaks against the finding, or what kept you from fixing it.
+- `reason`: if it isn't fixed, why not. A human weighs it against the finding. Make it stand on its own: in a few plain sentences, name the code or the part of the ticket that speaks against the finding, or what kept you from fixing it.

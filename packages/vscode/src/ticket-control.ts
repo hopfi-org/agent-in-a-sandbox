@@ -13,6 +13,8 @@ export interface TicketControl {
   receive(message: unknown): Promise<void>;
   /** Forgets the ticket and all replies. */
   clear(): void;
+  /** What the view shows now, with the reply as far as it is typed, for a view that is created anew. */
+  page(): Page;
 }
 
 interface Input {
@@ -29,6 +31,11 @@ interface Opened {
   ticket: number;
   folder: string;
   action: "answer" | "ready";
+  /**
+   * The number of the page that has the ticket now. What is typed there counts also while it is being sent, when
+   * `shown` is gone.
+   */
+  drawn?: number;
   /** The page on which it is shown, while its button may be used. */
   shown?: { page: number; fingerprint: string; text: string; notice: string | null };
 }
@@ -37,17 +44,25 @@ export function ticketControl({ command, dialogs, folder, render, refresh }: Inp
   let current: Opened | undefined;
   let pages = 0;
   let sending = false;
+  let last: Page = { kind: "empty" };
   /** What of each reply has been typed, by ticket. */
   const drafts = new Map<number, string>();
+
+  const put = (next: Page) => {
+    last = next;
+    render(next);
+  };
 
   function draw(opened: Opened, { fingerprint, text }: { fingerprint: string; text: string }, notice: string | null) {
     const page = ++pages;
     opened.shown = { page, fingerprint, text, notice };
-    render({ kind: "ticket", page, action: opened.action, text, notice, draft: drafts.get(opened.ticket) ?? "" });
+    opened.drawn = page;
+    put({ kind: "ticket", page, action: opened.action, text, notice, draft: drafts.get(opened.ticket) ?? "" });
   }
 
   const message = (text: string) => {
-    render({ kind: "message", text });
+    delete current?.drawn;
+    put({ kind: "message", text });
   };
 
   function display(opened: Opened, read: Shown, notice: string | null) {
@@ -101,16 +116,15 @@ export function ticketControl({ command, dialogs, folder, render, refresh }: Inp
     },
     async receive(posted) {
       const opened = current;
-      const shown = opened?.shown;
-      if (!opened || !shown || typeof posted !== "object" || posted === null) return;
+      if (!opened || typeof posted !== "object" || posted === null) return;
       const { page, action, reply, draft } = posted as Record<string, unknown>;
-      // From an earlier page, it would be about text that isn't shown any more.
-      if (page !== shown.page) return;
       if (typeof draft === "string") {
-        drafts.set(opened.ticket, draft);
+        if (page === opened.drawn) drafts.set(opened.ticket, draft);
         return;
       }
-      if (action !== opened.action) return;
+      const { shown } = opened;
+      // From an earlier page, it would be about text that isn't shown any more.
+      if (!shown || page !== shown.page || action !== opened.action) return;
       const input = action === "answer" && typeof reply === "string" ? reply : undefined;
       if (action === "answer" && (input === undefined || input.trim() === "")) return;
       if (folder() !== opened.folder) {
@@ -131,7 +145,10 @@ export function ticketControl({ command, dialogs, folder, render, refresh }: Inp
     clear() {
       current = undefined;
       drafts.clear();
-      render({ kind: "empty" });
+      put({ kind: "empty" });
+    },
+    page() {
+      return last.kind === "ticket" && current ? { ...last, draft: drafts.get(current.ticket) ?? "" } : last;
     },
   };
 }
