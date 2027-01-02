@@ -2,7 +2,7 @@
  * What the tests that call a module directly need in place of the world around
  * it. Nothing here starts a process.
  */
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { onTestFinished, vi } from "vitest";
 import { EventLog } from "../src/event-log.ts";
@@ -25,7 +25,6 @@ const done = (stdout = ""): Finished => ({ exitCode: 0, stdout, stderr: "" });
 /** An event log of its own, and what is in it. */
 export function testLog(directory = emptyDirectory()) {
   const log = new EventLog(join(directory, "logs/run.jsonl"));
-  mkdirSync(join(directory, "logs"), { recursive: true });
   const events = (type?: string) =>
     readFileSync(log.path, { encoding: "utf8", flag: "a+" })
       .split("\n")
@@ -110,8 +109,6 @@ export async function gitHubDirectly(github: GitHub = gitHubWith(), { commits = 
       change({ issues: { ...state().issues, [number]: { ...issue(number), ...changes } } });
     },
     pullRequests: () => state().pullRequests ?? [],
-    /** The names of the run's logs, to tell that they can't be written any more. */
-    logFiles: () => readdirSync(join(directory, "logs")),
   };
 }
 

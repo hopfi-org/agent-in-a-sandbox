@@ -1,4 +1,4 @@
-import { accessSync, appendFileSync, constants, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { systemPrograms, type Finished, type Options, type Programs } from "../../src/process.ts";
 import type { InProcess } from "../in-process.ts";
@@ -15,12 +15,6 @@ export interface StandInPrograms extends Programs {
   /** The directories of the sandboxes in which the agent or the gate is still running. */
   inSandboxes: () => string[];
 }
-
-/** `osascript`, which only keeps its arguments, and then ends or hangs. */
-const osascript = (hangs: boolean): StandIn => ({ args, env }) => {
-  appendFileSync(env["STANDIN_OSASCRIPT"] ?? "", `${JSON.stringify(args)}\n`);
-  return hangs ? never() : Promise.resolve(0);
-};
 
 /**
  * macOS checks a program file the first time it runs, which takes about a quarter
@@ -57,13 +51,13 @@ type InstalledCaffeinate = false | "fails" | Caffeinate[];
 
 /**
  * The programs of one command that runs in the test's own process. Git is real,
- * `sbx`, `gh`, `osascript` and `caffeinate` answer without a process,
- * and there are no others.
+ * `sbx`, `gh` and `caffeinate` answer without a process, and there are no
+ * others.
  */
 export function standInPrograms(
   command: InProcess,
   env: Record<string, string>,
-  installed: { sbx: boolean; gh: boolean; osascript: boolean | "hangs"; caffeinate: InstalledCaffeinate },
+  installed: { sbx: boolean; gh: boolean; caffeinate: InstalledCaffeinate },
 ): StandInPrograms {
   const real = systemPrograms();
   /** Ends each call that is going on. */
@@ -203,7 +197,6 @@ unlessOver(untilExists(path, over)),
   const standIns: Record<string, StandIn | false> = {
     sbx: installed.sbx && sbx(execInSandbox),
     gh: installed.gh && gh,
-    osascript: installed.osascript && osascript(installed.osascript === "hangs"),
   };
 
   async function answer(program: string, perform: StandIn, args: string[], { cwd, env: given, input = "", stop, onLine }: Options): Promise<Finished> {

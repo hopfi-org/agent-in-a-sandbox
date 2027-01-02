@@ -5,7 +5,7 @@ import { giveUp } from "../src/give-up.ts";
 import { postQuestion } from "../src/question.ts";
 import { KeptQuestionFile } from "../src/kept-question.ts";
 import type { QuotaWindow } from "../src/quota.ts";
-import type { Parts, Step, StepResult } from "../src/runner.ts";
+import type { Parts, StepResult } from "../src/runner.ts";
 import { say } from "../src/say.ts";
 import { Summary, type Entry } from "../src/summary.ts";
 import { acceptTicket } from "../src/ticket.ts";

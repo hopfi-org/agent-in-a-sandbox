@@ -6,8 +6,7 @@ import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, onTestFinished } from "vitest";
 import { claudeRunner } from "../src/claude.ts";
-import { systemClock, type Clock } from "../src/clock.ts";
-import { macNotifier, type Notifier } from "../src/notifier.ts";
+import { systemClock } from "../src/clock.ts";
 import type { Parts } from "../src/runner.ts";
 import type { AgentCall } from "./stand-ins/claude.ts";
 import type { GitHub, Issue, PullRequest } from "./stand-ins/gh.ts";
@@ -144,7 +143,6 @@ export function targetRepo(
   const bin = join(root, "bin");
   const gitHubStandIn = join(root, "gh-state");
   const sandboxBin = join(root, "sandbox-bin");
-  const osascriptCalls = join(root, "osascript-calls.jsonl");
   for (const directory of [standIn, gitHubStandIn, bin, sandboxBin]) mkdirSync(directory);
 
   // Only these programs are on the PATH, so that no real `sbx` can be reached.
@@ -160,7 +158,6 @@ export function targetRepo(
     STANDIN_GH: gitHubStandIn,
     STANDIN_REMOTE: remote,
     STANDIN_SANDBOX_BIN: sandboxBin,
-    STANDIN_OSASCRIPT: osascriptCalls,
     ...gitSettings,
   };
 
@@ -203,7 +200,6 @@ export function targetRepo(
   const caffeinates: Caffeinate[] = [];
   const installedCaffeinate = { works: caffeinates, missing: false, fails: "fails" } as const;
 
-  let osascript: boolean | "hangs" = false;
   /** Those of the command that was started last. */
   let latestPrograms: StandInPrograms | undefined;
 
@@ -226,7 +222,7 @@ export function targetRepo(
   }
 
   const programsFor = (command: InProcess) =>
-    standInPrograms(command, command.env, { sbx: sbxInstalled, gh: ghInstalled, osascript, caffeinate: installedCaffeinate[caffeinate] });
+    standInPrograms(command, command.env, { sbx: sbxInstalled, gh: ghInstalled, caffeinate: installedCaffeinate[caffeinate] });
 
   /** What the real command uses, except for notifications. */
   const standard = (): TestParts => ({ ...claudeRunner(), clock: systemClock, notifier: fakeNotifier() });
@@ -358,22 +354,10 @@ export function targetRepo(
     /** Every `sbx` call so far, as its list of arguments. */
     sbxCalls: () => lines(join(standIn, "calls.jsonl")).map((line) => JSON.parse(line) as string[]),
     sandboxes: () => (existsSync(join(standIn, "sandboxes")) ? readdirSync(join(standIn, "sandboxes")) : []),
-    /** Makes `osascript` a program that only keeps its arguments and then ends or hangs. Returns those of each call. */
-    installOsascript({ hangs = false } = {}) {
-      osascript = hangs ? "hangs" : true;
-      return () => lines(osascriptCalls).map((line) => JSON.parse(line) as string[]);
-    },
     /** Every start of `caffeinate` so far, by commands in the test's own process. */
     caffeinates,
     /** Whether something keeps the Mac awake now. */
     caffeinating: () => caffeinates.some(({ endedBy }) => endedBy === undefined),
-    /** Notifications of macOS, by the command that was started last. The time they may take is this clock's. */
-    macNotifier: (clock: Clock = systemClock): Notifier => ({
-      waiting(things) {
-        if (!latestPrograms) throw new Error("No command was started.");
-        return macNotifier(latestPrograms, clock).waiting(things);
-      },
-    }),
     /** The sandboxes in which the command that was started last has left the agent or the gate running. */
     stillRunning: () => latestPrograms?.inSandboxes() ?? [],
     /** Every call of Node by something on the PATH, as its arguments. */
