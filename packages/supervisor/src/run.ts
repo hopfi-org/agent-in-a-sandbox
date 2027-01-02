@@ -226,7 +226,7 @@ async function finishMerge({ session, number, origin, tracker, onAccepted }: Wor
 }
 
 interface RefusedInput {
-  session: Session;
+  session: { home: string; sbx: Pick<Sbx, "interrupted"> };
   tracker: Tracker;
   number: number;
   reason: string;
