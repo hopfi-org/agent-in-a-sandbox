@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { chmodSync, closeSync, mkdirSync, openSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
+import { runInNewContext } from "node:vm";
 import manifest from "../package.json" with { type: "json" };
 
 /** What `inspect` finds for the setting. */
@@ -35,6 +36,74 @@ interface Provider {
   onDidChangeTreeData: (listener: () => void) => void;
   getTreeItem: (element: unknown) => Omit<Node, "children">;
   getChildren: (element?: unknown) => unknown[];
+}
+
+interface WebviewProvider {
+  resolveWebviewView: (view: unknown) => void;
+}
+
+const unescaped = (text: string) =>
+  text.replace(/&(amp|lt|gt|quot|#39);/g, (_match, name: string) => ({ amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" })[name] ?? "");
+
+/** An element of a page, as far as the page's script uses one. */
+function element(value = "") {
+  const listeners = new Map<string, () => void>();
+  return {
+    value,
+    disabled: false,
+    addEventListener: (type: string, listener: () => void) => void listeners.set(type, listener),
+    fire: (type: string) => listeners.get(type)?.(),
+  };
+}
+
+/** A webview view, which runs the script of each page as a browser would, with as much of a document as it needs. */
+function fakeWebview(changed: () => void) {
+  let html = "";
+  let receive: (message: unknown) => void = () => undefined;
+  let elements: Partial<Record<string, ReturnType<typeof element>>> = {};
+  const webview = {
+    options: {} as unknown,
+    onDidReceiveMessage: (listener: (message: unknown) => void) => {
+      receive = listener;
+    },
+    get html() {
+      return html;
+    },
+    set html(next: string) {
+      html = next;
+      const draft = /<textarea id="reply"[^>]*>\n([\s\S]*?)<\/textarea>/.exec(html)?.[1];
+      const button = /<button id="act">/.test(html);
+      elements = { ...(draft !== undefined && { reply: element(unescaped(draft)) }), ...(button && { act: element() }) };
+      const script = /<script nonce="[^"]*">([\s\S]*?)<\/script>/.exec(html)?.[1];
+      if (script !== undefined) {
+        runInNewContext(script, {
+          document: { getElementById: (id: string) => elements[id] ?? null },
+          acquireVsCodeApi: () => ({ postMessage: (message: unknown) => { receive(JSON.parse(JSON.stringify(message))); } }),
+        });
+      }
+      changed();
+    },
+  };
+  return {
+    view: { webview, onDidDispose: () => undefined },
+    options: () => webview.options,
+    /** The text of the page, without the notice. */
+    text: () => unescaped(/<div class="text">([\s\S]*?)<\/div>/.exec(html)?.[1] ?? ""),
+    notice: () => unescaped(/<p class="notice">([\s\S]*?)<\/p>/.exec(html)?.[1] ?? ""),
+    html: () => html,
+    type(value: string) {
+      const reply = elements["reply"];
+      if (!reply) throw new Error("The page takes no reply.");
+      reply.value = value;
+      reply.fire("input");
+    },
+    /** As a click on the page's button does. */
+    click() {
+      const button = elements["act"];
+      if (!button) throw new Error("The page has no button.");
+      if (!button.disabled) button.fire("click");
+    },
+  };
 }
 
 /** What the window has open. */
@@ -90,7 +159,8 @@ export const readyStatus = report({
  * fake commands: `~/own`, `~/.local/bin/autopilot`, and `~/evil`, which leaves a file behind if it is run. Each first
  * says what is in the file `report` of its working directory, and then what the test says.
  *
- * Each writes its arguments into `~/calls`. Asked once for the status, it says what is in `~/status`. Anything else it
+ * Each writes its arguments into `~/calls`. Asked once for the status, it says what is in `~/status`, and asked to show a
+ * ticket, what is in `~/show`. Anything else it
  * answers with what `~/act` does, if that is there.
  */
 export function fakeVsCode(home: string, settings: Settings, open: Open = {}) {
@@ -99,6 +169,7 @@ export function fakeVsCode(home: string, settings: Settings, open: Open = {}) {
     `case "$*" in`,
     `  "status --json --watch") if [ -f report ]; then cat report; fi; exec cat "$HOME/lines" ;;`,
     `  "status --json") cat "$HOME/status" ;;`,
+    `  "show "*) cat "$HOME/show" ;;`,
     `  *) if [ -f "$HOME/act" ]; then . "$HOME/act"; else echo "Done."; fi ;;`,
     `esac`,
   ].join("\n");
@@ -118,6 +189,10 @@ export function fakeVsCode(home: string, settings: Settings, open: Open = {}) {
     for (const listener of listeners) listener();
   };
   let provider: Provider | undefined;
+  const ticket = fakeWebview(changed);
+  /** Resolves the ticket view, once, as VS Code does when it is first shown. */
+  let showTicketView: (() => void) | undefined;
+  let ticketViewId: string | undefined;
   let viewId: string | undefined;
   const commands = new Map<string, (...args: unknown[]) => unknown>();
   const executed: unknown[][] = [];
@@ -184,6 +259,10 @@ export function fakeVsCode(home: string, settings: Settings, open: Open = {}) {
       },
       executeCommand(...args: unknown[]) {
         executed.push(args);
+        if (args[0] === `${String(ticketViewId)}.focus`) {
+          showTicketView?.();
+          showTicketView = undefined;
+        }
         return Promise.resolve();
       },
     },
@@ -198,6 +277,13 @@ export function fakeVsCode(home: string, settings: Settings, open: Open = {}) {
         viewId = id;
         provider = options.treeDataProvider;
         provider.onDidChangeTreeData(changed);
+        return subscription();
+      },
+      registerWebviewViewProvider(id: string, webviews: WebviewProvider) {
+        ticketViewId = id;
+        showTicketView = () => {
+          webviews.resolveWebviewView(ticket.view);
+        };
         return subscription();
       },
       createStatusBarItem(id: string) {
@@ -271,6 +357,9 @@ export function fakeVsCode(home: string, settings: Settings, open: Open = {}) {
     until,
     /** Resolves once all these items are shown. */
     shown: (...ids: string[]) => until(() => ids.every((id) => item(id).visible)),
+    /** The ticket view. */
+    ticket,
+    ticketViewId: () => ticketViewId,
     /** The id of the panel's view. */
     viewId: () => viewId,
     /** All rows of the panel, as the tree view gets them. */

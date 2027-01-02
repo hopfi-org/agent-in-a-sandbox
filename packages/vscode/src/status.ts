@@ -45,8 +45,10 @@ export type Waiting =
       pullRequests: { number: number; url: string; ticket: number; draft: boolean }[];
       questions: { ticket: number; question: string; url: string }[];
       failures: { ticket: number; reason: string; url: string }[];
+      /** `rejected` is the URL of the ticket's rejected pull request. */
+      unapproved: { ticket: number; title: string; url: string; rejected: string | null }[];
     }
-  | { repo: null; error: string; pullRequests: null; questions: null; failures: null };
+  | { repo: null; error: string; pullRequests: null; questions: null; failures: null; unapproved: null };
 
 export interface Run {
   spec: number | null;
@@ -109,7 +111,7 @@ function parseList<T>(value: unknown, parse: (item: Record<string, unknown>) => 
 function parseWaiting(value: unknown): Waiting | undefined {
   if (!isObject(value)) return undefined;
   const { repo, error } = value;
-  if (typeof error === "string") return { repo: null, error, pullRequests: null, questions: null, failures: null };
+  if (typeof error === "string") return { repo: null, error, pullRequests: null, questions: null, failures: null, unapproved: null };
   if (error !== null || typeof repo !== "string") return undefined;
   const pullRequests = parseList(value["pullRequests"], ({ number, url, ticket, draft }) =>
     typeof number === "number" && typeof url === "string" && typeof ticket === "number" && typeof draft === "boolean"
@@ -122,7 +124,13 @@ function parseWaiting(value: unknown): Waiting | undefined {
   const failures = parseList(value["failures"], ({ ticket, reason, url }) =>
     typeof ticket === "number" && typeof reason === "string" && typeof url === "string" ? { ticket, reason, url } : undefined,
   );
-  return pullRequests && questions && failures && { repo, error: null, pullRequests, questions, failures };
+  // Releases before this field have none.
+  const unapproved = parseList(value["unapproved"] === undefined ? [] : value["unapproved"], ({ ticket, title, url, rejected }) =>
+    typeof ticket === "number" && typeof title === "string" && typeof url === "string" && (rejected === null || typeof rejected === "string")
+      ? { ticket, title, url, rejected }
+      : undefined,
+  );
+  return pullRequests && questions && failures && unapproved && { repo, error: null, pullRequests, questions, failures, unapproved };
 }
 
 function parseReady(value: unknown): Ready | undefined {

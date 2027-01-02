@@ -155,9 +155,10 @@ const waiting = {
     { ticket: 6, question: "Which size?", url: "https://github.com/owner/repo/issues/6#issuecomment-3" },
   ],
   failures: [{ ticket: 5, reason: "The gate failed.", url: "https://github.com/owner/repo/issues/5#issuecomment-2" }],
+  unapproved: [{ ticket: 8, title: "Make a thing", url: "https://github.com/owner/repo/issues/8", rejected: null }],
 } satisfies Waiting;
 const nothing: Waiting = { ...waiting, pullRequests: [], questions: [], failures: [] };
-const unread: Waiting = { repo: null, error: "GitHub is down.", pullRequests: null, questions: null, failures: null };
+const unread: Waiting = { repo: null, error: "GitHub is down.", pullRequests: null, questions: null, failures: null, unapproved: null };
 const mainOf = (value: Waiting | null) => viewOf({ status: { ...idle, waiting: value } }, now, window).main;
 
 test("when idle, the item counts what waits, with the warning colour, and repeats no question", () => {
@@ -187,6 +188,12 @@ test("an active run wins over what waits", () => {
   expect(viewOf({ status: status({}, { waiting }) }, now, window).main?.text).toBe("#104 · planning · 12 min · quota 49%");
 });
 
+test("an older command says nothing of what isn't approved", () => {
+  const older = { repo: "github.com/owner/repo", error: null, pullRequests: [], questions: [], failures: [] };
+
+  expect(parseStatus(JSON.stringify({ ...idle, waiting: older }))).toMatchObject({ waiting: { unapproved: [] } });
+});
+
 test.each([waiting, nothing, null, unread])("each form of what waits is read: %#", (value) => {
   expect(parseStatus(JSON.stringify({ ...idle, waiting: value }))).toEqual({ ...idle, waiting: value });
 });
@@ -205,6 +212,9 @@ test.each([
   { ...waiting, pullRequests: [{ number: 1, url: "x", ticket: 3 }] },
   { ...waiting, questions: [{ ticket: 4, url: "x" }] },
   { ...waiting, failures: [{ ticket: 5, reason: "r" }] },
+  { ...waiting, unapproved: null },
+  { ...waiting, unapproved: [{ ticket: 8, title: "t", url: "x" }] },
+  { ...waiting, unapproved: [{ ticket: 8, title: "t", url: "x", rejected: 1 }] },
 ])("what waits, as %j, makes the whole line no status", (value) => {
   expect(parseStatus(JSON.stringify({ ...idle, waiting: value }))).toBeNull();
 });

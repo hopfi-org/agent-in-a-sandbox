@@ -28,6 +28,8 @@ Autopilot itself opens tickets called "Review notes" with `needs-triage`. They c
 
 ## Answering and making ready
 
+The [VS Code extension](../vscode.md#answer-and-mark-ready) does this in its side panel, with these commands.
+
 Run these in the target repo, so that you don't have to edit labels:
 
 ```

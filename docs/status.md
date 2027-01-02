@@ -40,7 +40,8 @@ One object:
     "error": null,
     "pullRequests": [{ "number": 101, "url": "https://github.com/owner/repo/pull/101", "ticket": 3, "draft": false }],
     "questions": [{ "ticket": 4, "question": "Which colour?", "url": "https://github.com/owner/repo/issues/4#issuecomment-1" }],
-    "failures": [{ "ticket": 5, "reason": "The gate failed.", "url": "https://github.com/owner/repo/issues/5#issuecomment-2" }]
+    "failures": [{ "ticket": 5, "reason": "The gate failed.", "url": "https://github.com/owner/repo/issues/5#issuecomment-2" }],
+    "unapproved": [{ "ticket": 8, "title": "Another thing", "url": "https://github.com/owner/repo/issues/8", "rejected": null }]
   },
   "ready": {
     "repo": "github.com/owner/repo",
@@ -80,6 +81,7 @@ Times are ISO 8601 in UTC. Later releases may add fields and step names, so igno
 | `waiting.pullRequests` | array or null | Its `number`, `url`, the number of its `ticket` and whether it is a `draft`. |
 | `waiting.questions` | array or null | The number of the `ticket`, the `question` and the `url` of the comment that asks it. |
 | `waiting.failures` | array or null | The number of the `ticket`, the `reason` and the `url` of the comment that tells it. |
+| `waiting.unapproved` | array or null | The tickets [not yet approved](#what-waits-for-you): the number of the `ticket`, its `title` and `url`, and `rejected`, which is the URL of its rejected pull request or null. Releases up to 0.5.0 don't have this field. |
 | `ready` | object, null or missing | [What is ready](#what-is-ready). It is missing or null when `waiting` is. |
 | `ready.repo` | string or null | The repo of the current folder, as `host/owner/name`. |
 | `ready.error` | string or null | Why it isn't known: GitHub couldn't be read, or `autopilot.config.json` on `main` is missing or invalid. Then the other fields of `ready` are null. |
@@ -94,6 +96,8 @@ For the repo of the current folder, as its `origin` says:
 
 - The open pull requests of attempts, ready or draft, whatever spec they belong to.
 - The tickets that await an answer or failed for good. Such a ticket is open, has no open pull request of an attempt, has the label `blocked-needs-human` or `ready-for-agent`, and has Autopilot's comment under the current approval. As elsewhere, only comments that nobody but collaborators wrote or edited count.
+
+- With `--json` only, the tickets not yet approved: open, with all headings, a text that only collaborators wrote or edited, and without an open pull request of an attempt. A ticket that is ready, also one that only waits for its blockers, that waits with a question or is listed as failed isn't among them. One whose pull request was rejected is, until it is made ready again. Other labels, such as `wontfix` or `needs-info`, don't keep a ticket off this list.
 
 A question that couldn't be posted yet isn't listed. The next run posts it.
 

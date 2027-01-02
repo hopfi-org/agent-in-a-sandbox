@@ -1,6 +1,6 @@
 # Autopilot in VS Code
 
-An extension that shows the active run in the status bar, such as `#104 · planning · 12 min · quota 49%`, and what waits for you in the window's repo, such as `Autopilot: 1 PR to merge, 2 questions`. A click opens a side panel with both, from which you can [start and stop runs](#start-and-stop-runs). It starts and stops only when you say so, never changes labels, and tells you nothing unasked.
+An extension that shows the active run in the status bar, such as `#104 · planning · 12 min · quota 49%`, and what waits for you in the window's repo, such as `Autopilot: 1 PR to merge, 2 questions`. A click opens a side panel with both, from which you can [start and stop runs](#start-and-stop-runs), [answer questions and mark tickets ready](#answer-and-mark-ready). It starts runs and writes to GitHub only when you say so, and tells you nothing unasked.
 
 It learns everything from [`autopilot status --json --watch`](status.md#watching), which it keeps running in the window's folder. So it follows a run at once, and GitHub is read [as often as the watch reads it](status.md#watching). If the command ends, it is started again after 10 seconds, after 30 seconds while the window isn't focused.
 
@@ -41,6 +41,10 @@ Click a status bar item, or the Autopilot icon in the activity bar.
 | Pull requests to merge | Each with its ticket, and whether it is a `draft` | The pull request |
 | Open questions | The ticket and the question. The tooltip has the whole text. | The comment that asks |
 | Failed tickets | The ticket and the reason | The comment that tells it |
+| Rejected tickets | The tickets whose pull request was closed without being merged, and that haven't been made ready since | The pull request |
+| Not yet approved | The other tickets that [aren't approved yet](status.md#what-waits-for-you) | The ticket |
+
+The status bar counts neither rejected tickets nor those not yet approved.
 
 During a run, what waits is only in the panel. Text from GitHub or from agents is shown as it is: a link in it is no link.
 
@@ -52,9 +56,20 @@ During a run, what waits is only in the panel. Text from GitHub or from agents i
 
 A run goes on when you reload or close the window, and opening one starts nothing.
 
+## Answer and mark ready
+
+Each open question, failed or rejected ticket and ticket not yet approved has a **Read here** button (a book). It shows the ticket in the **Ticket** view below the panel, as [`autopilot show`](agents/triage-labels.md#answering-and-making-ready) prints it: title, state, text and collaborators' comments, all as plain text. Characters that turn the direction of text are written out, such as `[U+202E]`.
+
+- **A question:** type your reply below the ticket and press **Send**. This runs `autopilot answer`, which posts the reply and makes the ticket ready.
+- **Any other ticket:** press **Mark ready**. This runs `autopilot ready`.
+
+Only these two buttons write to GitHub. Both send the fingerprint of the text that you were shown. If the ticket changed since, it isn't approved: the view says why and shows the ticket as it is now, and you can press the button again once you have read it. A reply that you typed is kept until it is sent, but not when you reload the window.
+
+What was said on a rejected pull request is neither shown there nor part of the fingerprint, though the next agent reads it. Open the pull request with a click on the row. The extension has no merge button and can't edit tickets.
+
 ## Which folder counts
 
-What waits is that of the repo of the window's **first** folder. The repos of other folders aren't listed. The command is not run in the folder, nothing is said to wait and no run can be started, if:
+What waits is that of the repo of the window's **first** folder. The repos of other folders aren't listed. The command is not run in the folder, nothing is said to wait, no run can be started and no ticket can be read, if:
 
 - the folder isn't trusted, so that a repo you don't trust can't influence what runs,
 - the window is remote, or

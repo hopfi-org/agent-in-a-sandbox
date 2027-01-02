@@ -156,9 +156,7 @@ export async function acceptTicket(tracker: Tracker, number: number, log: Pick<E
     problems.push(`its pull request ${turnedDown.url} was closed without being merged, and ${readyLabel} hasn't been applied since`);
   }
   const sections = readSections(tracked.body);
-  for (const heading of headings) {
-    if (!sections.has(heading.toLowerCase())) obstacle(`it lacks the heading "${heading}"`);
-  }
+  for (const heading of missingHeadings(sections)) obstacle(`it lacks the heading "${heading}"`);
 
   if (problems.length > 0 || !lastLabelled) {
     return refuse(problems.join("; "), {
@@ -201,6 +199,11 @@ export async function acceptTicket(tracker: Tracker, number: number, log: Pick<E
   const ticket = { number, body: tracked.body, comments, ...(rejection && { rejected: rejection }), allowedProtectedPaths };
   return { ...looked, accepted: true, title: tracked.title, ticket, spec, approvalId: lastLabelled.id };
 }
+
+const missingHeadings = (sections: Map<string, string[]>) => headings.filter((heading) => !sections.has(heading.toLowerCase()));
+
+/** Whether the text has every heading that a ticket needs. */
+export const hasAllHeadings = (body: string) => missingHeadings(readSections(body)).length === 0;
 
 /**
  * The lines under each heading of a Markdown text. Code blocks and comments are
