@@ -304,7 +304,7 @@ test("runs the gate of a fix once more after a network error, and uses the fix",
 });
 
 test("gives no later round a finding with a reason for not fixing it, and stays a draft", async () => {
-  const result = await run({ reviews: { Spec: [[mustFix, another]] }, fix: finished([disputed, { finding: 2, fixed: true }]) });
+  const result = await run({ reviews: { Spec: [[mustFix, another]] }, fix: finished([disputed, { finding: 2, fixed: true, reason: "Done anyway." }]) });
 
   expect(named(result, "fix")).toHaveLength(1);
   // The reviewers are told of it, but aren't asked.
