@@ -207,5 +207,30 @@ test("gives the place of every comment on the code, also of outdated ones and th
     expect(prompt).toContain("wrote at `a.ts:5`\n\nCurrent.");
     expect(prompt).toContain("wrote at `b.ts:7`\n\nOutdated.");
     expect(prompt).toContain("wrote at `c.ts`\n\nWhole file.");
+    expect(prompt).toContain("Line numbers refer to the files on that branch.");
+    expect(prompt).not.toContain("before the change");
+  }
+});
+
+test("says that a comment on a deleted line is about the file before the change", async () => {
+  const said = (body: string) => [{ author: collaborator, body }];
+  const repo = repoWith(
+    turnedDown({
+      threads: [
+        { path: "a.ts", line: 5, diffSide: "LEFT", comments: said("Deleted.") },
+        { path: "b.ts", originalLine: 7, diffSide: "LEFT", comments: said("Deleted and outdated.") },
+        { path: "c.ts", line: 5, diffSide: "RIGHT", comments: said("Added.") },
+        { path: "d.ts", diffSide: "LEFT", comments: said("Whole file.") },
+      ],
+    }),
+  );
+  repo.relabel();
+
+  for (const prompt of await prompts(repo)) {
+    expect(prompt).toContain("wrote at `a.ts:5` in the file before the change\n\nDeleted.");
+    expect(prompt).toContain("wrote at `b.ts:7` in the file before the change\n\nDeleted and outdated.");
+    expect(prompt).toContain("wrote at `c.ts:5`\n\nAdded.");
+    expect(prompt).toContain("wrote at `d.ts`\n\nWhole file.");
+    expect(prompt).toContain("on that branch, except where a comment says that it is about the file before the change");
   }
 });

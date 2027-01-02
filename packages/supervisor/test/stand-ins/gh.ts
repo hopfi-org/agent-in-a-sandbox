@@ -59,8 +59,17 @@ export interface PullRequest {
   comments?: Comment[];
   /** One that is pending is a draft that only its author sees. */
   reviews?: (Comment & { pending?: boolean })[];
-  /** Comments on lines or, without any line, on a whole file. An outdated one has only its original line. */
-  threads?: { path: string; line?: number; originalLine?: number; comments: (Comment & { pending?: boolean })[] }[];
+  /**
+   * Comments on lines or, without any line, on a whole file. An outdated one has only its original line.
+   * The side is `LEFT` for a deleted line, and `RIGHT` unless given.
+   */
+  threads?: {
+    path: string;
+    line?: number;
+    originalLine?: number;
+    diffSide?: "LEFT" | "RIGHT";
+    comments: (Comment & { pending?: boolean })[];
+  }[];
 }
 
 export interface GitHub {
@@ -247,10 +256,11 @@ export const gh = standIn(async (call) => {
     const connections: Record<string, unknown[]> = {
       comments: (pull.comments ?? []).map(written("issuecomment")),
       reviews: (pull.reviews ?? []).map(written("review")),
-      reviewThreads: (pull.threads ?? []).map(({ path, line, originalLine, comments }, index) => ({
+      reviewThreads: (pull.threads ?? []).map(({ path, line, originalLine, diffSide, comments }, index) => ({
         path,
         line: line ?? null,
         originalLine: originalLine ?? line ?? null,
+        ...(field("query")?.includes("diffSide") && { diffSide: diffSide ?? "RIGHT" }),
         comments: onePage(comments.map(written(`thread-${String(index + 1)}`))),
       })),
     };
