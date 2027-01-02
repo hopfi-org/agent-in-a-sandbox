@@ -320,3 +320,27 @@ test("opening a ticket only reads it, and reloading the window then writes nothi
 
   expect(calls(root).slice(before)).toEqual(["status --json --watch"]);
 });
+
+test("a reply that is being typed is still there when the ticket view is created anew", async () => {
+  const { vscode } = await withReadableTickets();
+  await vscode.press("question:4");
+  vscode.ticket.type("Half a reply");
+
+  vscode.recreateTicketView();
+
+  expect(vscode.ticket.reply()).toBe("Half a reply");
+});
+
+test("after the window's folder changes, the ticket view is empty and the rows are those of the new folder", async () => {
+  const { vscode } = await withReadableTickets();
+  await vscode.press("unapproved:8");
+  const other = emptyDirectory();
+  writeFileSync(join(other, "report"), `${idle("Which size?")}\n`);
+
+  vscode.openFolder(other);
+  await vscode.until(() => vscode.row("question:4")?.label === "#4: Which size?");
+
+  expect(vscode.row("unapproved:8")).toBeUndefined();
+  expect(vscode.ticket.html()).toContain("on a ticket in the panel shows it here");
+  expect(vscode.ticket.html()).not.toContain("Make a thing");
+});

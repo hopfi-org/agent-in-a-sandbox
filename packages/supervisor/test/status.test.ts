@@ -535,9 +535,15 @@ test.each<[string, Parameters<typeof readyIssue>[0]]>([
     { comments: [asking("Which colour?")], labeled: [1, 2].map(() => ({ label: "ready-for-agent", actor: collaborator })) },
   ],
   ["a closed ticket", { ...blocked, state: "CLOSED", comments: [asking("Which colour?")] }],
-  ["a ticket with neither label", { labels: [], comments: [asking("Which colour?")] }],
 ])("leaves out %s", async (_case, changes) => {
   expect(await waitingOn(gitHubWith(changes))).toMatchObject({ error: null, questions: [], failures: [] });
+});
+
+// Applying the label may have failed while it was being answered.
+test("lists a question on a ticket that has neither label, and not as unapproved", async () => {
+  const github = gitHubWith({ labels: [], comments: [asking("Which colour?")] });
+
+  expect(await waitingOn(github)).toMatchObject({ questions: [{ ticket: 3, question: "Which colour?" }], failures: [], unapproved: [] });
 });
 
 const unapproved = (rejected: string | null = null) => [{ ticket: 3, title: "Make a thing", url: issueUrl(3), rejected }];

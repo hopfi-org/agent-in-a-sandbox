@@ -10,7 +10,10 @@ export interface HandOverInput {
 }
 
 /** Doesn't show on GitHub. It tells this comment from one that reads the same. */
-export const markFor = (approvalId: string) => `<!-- Autopilot, for ${approvalId} -->`;
+export const markFor = (approvalId: string) => `${anyMark}${approvalId} -->`;
+
+/** How such a mark starts, whatever the approval. */
+export const anyMark = "<!-- Autopilot, for ";
 
 /** The whole comment that hands a ticket over with this text. */
 export const handOverComment = (text: string, approvalId: string) => `${text}\n${markFor(approvalId)}\n`;

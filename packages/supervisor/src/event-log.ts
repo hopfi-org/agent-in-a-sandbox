@@ -15,8 +15,11 @@ export class EventLog {
   readonly path: string;
   /** What `autopilot status` reads, if this is the log of a run that records that. */
   status?: RunStatus;
-  /** Called once the checks of the start are over, and again at whatever the run does after that. */
-  running?: () => void;
+  /**
+   * Called once the checks of the start are over, and again at whatever the run does after that. It is given the
+   * line about the trouble if the run is about to wait that out.
+   */
+  running?: (trouble?: string) => void;
 
   constructor(path: string) {
     this.path = path;
@@ -24,10 +27,10 @@ export class EventLog {
   }
 
   /** The run does something else now. It is no event of the log. */
-  enter(step: StepName, until?: Date): void {
+  enter(step: StepName, until?: Date, trouble?: string): void {
     this.status?.enter(step, until);
     // Any other step, or wait, comes after the checks.
-    if (step !== "preparing" && step !== "stopping") this.running?.();
+    if (step !== "preparing" && step !== "stopping") this.running?.(trouble);
   }
 
   record(type: string, details: object = {}): void {

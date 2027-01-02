@@ -191,7 +191,7 @@ function readAnswers(result: unknown): Answer[] | null {
 function fixPrompt(ticket: Ticket, base: string, findings: Numbered[], round: number, dropped: DroppedFix | undefined): string {
   return `Resolve the findings on the work done on the ticket below. First read ${agentFiles}/skills/fix/SKILL.md and follow it. ` +
     `The base commit is ${base}: the work so far is \`${base}..HEAD\`. ` +
-    `This is fix round ${String(round)} of ${String(maxRounds)}, which takes the place of what the skill says about this being the only chance. ` +
+    `This is fix round ${String(round)} of ${String(maxRounds)}. ` +
     `Commit your work before you return a result: what isn't committed is lost.
 
 ${ticketText(ticket)}${dropped ? droppedText(dropped) : ""}

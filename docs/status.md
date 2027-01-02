@@ -87,15 +87,15 @@ Times are ISO 8601 in UTC. Later releases may add fields and step names, so igno
 | `ready.error` | string or null | Why it isn't known: GitHub couldn't be read, or `autopilot.config.json` on `main` is missing or invalid. Then the other fields of `ready` are null. |
 | `ready.specs` | array or null | The specs that `autopilot work` can work on: their `number`, `title`, `url` and the numbers of their ready `tickets`. |
 | `ready.tickets` | array or null | The tickets that `autopilot run` would accept: their `number`, `title`, `url` and the number of their `spec`, or null. |
-| `ready.models` | object or null | The `planning`, `implementation` and `review` models that a run started now would use. |
-| `ready.mergePolicy` | string or null | `human` or `auto`: who would merge. |
+| `ready.models` | object or null | The `planning`, `implementation` and `review` models that a new attempt would use. Work that already passed and is continued uses those of the commit it started from. |
+| `ready.mergePolicy` | string or null | `human` or `auto`: who would merge a new attempt. Continued work goes by the commit it started from. |
 
 ## What waits for you
 
 For the repo of the current folder, as its `origin` says:
 
 - The open pull requests of attempts, ready or draft, whatever spec they belong to.
-- The tickets that await an answer or failed for good. Such a ticket is open, has no open pull request of an attempt, has the label `blocked-needs-human` or `ready-for-agent`, and has Autopilot's comment under the current approval. As elsewhere, only comments that nobody but collaborators wrote or edited count.
+- The tickets that await an answer or failed for good. Such a ticket is open, has no open pull request of an attempt, has the label `blocked-needs-human` or `ready-for-agent`, and has Autopilot's comment under the current approval. A question is also listed without either label if the ticket has all headings. As elsewhere, only comments that nobody but collaborators wrote or edited count.
 
 - With `--json` only, the tickets not yet approved: open, with all headings, a text that only collaborators wrote or edited, and without an open pull request of an attempt. A ticket that is ready, also one that only waits for its blockers, that waits with a question or is listed as failed isn't among them. One whose pull request was rejected is, until it is made ready again. Other labels, such as `wontfix` or `needs-info`, don't keep a ticket off this list.
 
@@ -110,7 +110,7 @@ For the repo of the current folder, as its `origin` says:
 - The tickets that `autopilot run` would accept now: open, made ready by someone with write access, not blocked, without an open pull request, and with all headings.
 - The specs with at least one such ticket. A spec in another repo isn't listed.
 
-The models and the merge policy are those of `autopilot.config.json` on `main` on GitHub, as a run reads it, and not those of your checkout. A `--planning-model` or similar of a run changes them for that run only. Listing changes nothing on GitHub.
+The models and the merge policy are those of `autopilot.config.json` on `main` on GitHub, as a run reads it for a new attempt, and not those of your checkout. Work that already passed and is continued uses those of the commit it started from. A `--planning-model` or similar of a run changes them for that run only. Listing changes nothing on GitHub.
 
 ## Watching
 

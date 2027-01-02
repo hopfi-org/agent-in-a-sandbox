@@ -38,7 +38,8 @@ const repoForm = /^([a-z0-9-]+(?:\.[a-z0-9-]+)*(?::\d+)?)\/(?!\.\.?(?:\/|$))[\w.
 /** The target of this page, if it is one on the repo's host. */
 function web(url: string, repo: string | null): { open?: Target } {
   const host = repoForm.exec(repo ?? "")?.[1];
-  const parsed = URL.parse(url);
+  // Not `URL.parse`, which the Node of the oldest VS Code that the manifest allows doesn't have.
+  const parsed = URL.canParse(url) ? new URL(url) : null;
   const safe = host !== undefined && parsed?.protocol === "https:" && parsed.username === "" && parsed.password === "" && parsed.host === host.toLowerCase();
   return safe ? { open: { kind: "web", url: parsed.href } } : {};
 }

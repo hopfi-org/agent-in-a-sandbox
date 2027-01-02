@@ -114,7 +114,7 @@ autopilot work <spec> --detach
 autopilot run <ticket> --detach
 ```
 
-With `--detach`, the run is a process of its own, which goes on when you close the terminal or reload the editor that started it. The command checks the setup, the GitHub login, the ticket or spec and the configuration on `main`, and returns once the run is going. If it can't start, for example because a login is missing or another run is active, the command says why and exits with an error. Ctrl-C while it is still checking only ends the wait: the run goes on.
+With `--detach`, the run is a process of its own, which goes on when you close the terminal or reload the editor that started it. The command checks the setup, the GitHub login, the ticket or spec and the configuration on `main`, and returns once the run is going. It also returns if the run is by then waiting out [trouble](#when-something-fails), such as GitHub being unreachable: the run goes on, and the first line that the command prints says what the trouble is. If it can't start, for example because a login is missing or another run is active, the command says why and exits with an error. Ctrl-C while it is still checking only ends the wait: the run goes on.
 
 What the run prints goes to a file next to its event log, with the same name but ending in `.txt`. The command and [`autopilot status`](status.md) name it. The model options of `run` work as usual.
 

@@ -248,3 +248,22 @@ test("clearing empties the view, forgets the replies and sends nothing for the o
   expect(page().draft).toBe("");
 });
 
+test.each(["sending", "reading the ticket again"])("what is typed while %s is kept if it fails", async (when) => {
+  const ran = later<Ran>();
+  const again = later<Shown>();
+  const { control, press, page } = await opened("question:4", [read(), again.promise], ran.promise);
+  const number = page().page;
+  const one = press("Blue.");
+  if (when === "reading the ticket again") {
+    ran.resolve({ ok: false, text: "GitHub is down." });
+    await ran.promise;
+  }
+
+  await control.receive({ page: number, draft: "Blue. Or green." });
+  expect(control.page()).toMatchObject({ draft: "Blue. Or green." });
+  ran.resolve({ ok: false, text: "GitHub is down." });
+  again.resolve(read());
+  await one;
+
+  expect(page()).toMatchObject({ notice: "GitHub is down.", draft: "Blue. Or green." });
+});

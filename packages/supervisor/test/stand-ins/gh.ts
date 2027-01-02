@@ -542,7 +542,10 @@ export const gh = standIn(async (call) => {
     };
     const added = field("labels[]");
     if (option("--method") === "POST" && added !== undefined && labels[2] === undefined) {
-      change({ labels: [...new Set([...issue.labels, added])], labeled: [...issue.labeled, { label: added, actor: me, at: new Date().toISOString() }] });
+      // GitHub records nothing for a label that is already there.
+      if (!issue.labels.includes(added)) {
+        change({ labels: [...issue.labels, added], labeled: [...issue.labeled, { label: added, actor: me, at: new Date().toISOString() }] });
+      }
     } else if (option("--method") === "DELETE" && labels[2] !== undefined) {
       if (!issue.labels.includes(labels[2])) fail("gh: Label does not exist (HTTP 404)");
       change({ labels: issue.labels.filter((name) => name !== labels[2]) });

@@ -1,12 +1,12 @@
 import type { Clock } from "./clock.ts";
 import { reasonIn } from "./give-up.ts";
-import { markFor } from "./hand-over.ts";
+import { anyMark, markFor } from "./hand-over.ts";
 import { oneLine } from "./outcome.ts";
 import { questionIn } from "./question.ts";
 import { quotaUse, type Quota } from "./quota.ts";
 import { complain, printable, say } from "./say.ts";
 import { byCollaborators, readyLabel, type Acceptance } from "./ticket.ts";
-import type { TrackedSpec, Tracker } from "./tracker.ts";
+import type { TrackedSpec, TrackedTicket, Tracker } from "./tracker.ts";
 import { writeWhole } from "./write-file.ts";
 
 type SpecTicket = TrackedSpec["tickets"][number];
@@ -24,12 +24,18 @@ export type Entry =
       onlyBlocked: boolean;
     };
 
-/** The question or the final failure that Autopilot's latest comment under the ticket's current approval tells of. */
-export async function handedOver(tracker: Tracker, { tracked, approvalId }: Pick<Acceptance, "tracked" | "approvalId">): Promise<Entry | undefined> {
-  if (tracked === null || approvalId === undefined) return undefined;
-  for (const comment of tracked.comments.toReversed()) {
+type Said = Extract<Entry, { kind: "question" | "failure" }>;
+
+/** The question or the final failure that the latest comment by collaborators with such a mark tells of. */
+async function latestSaid(
+  tracker: Tracker,
+  { comments }: Pick<TrackedTicket, "comments">,
+  marked: (body: string) => boolean,
+  approvalId: string,
+): Promise<Said | undefined> {
+  for (const comment of comments.toReversed()) {
     const { body, url } = comment;
-    if (!body.includes(markFor(approvalId))) continue;
+    if (!marked(body)) continue;
     const [text, reason] = [questionIn(body), reasonIn(body)];
     if (text === undefined && reason === undefined) continue;
     // Anyone can write a comment that looks like this.
@@ -38,6 +44,21 @@ export async function handedOver(tracker: Tracker, { tracked, approvalId }: Pick
     if (reason !== undefined) return { kind: "failure", reason, url, approvalId };
   }
   return undefined;
+}
+
+/** The question or the final failure that Autopilot's latest comment under the ticket's current approval tells of. */
+export async function handedOver(tracker: Tracker, { tracked, approvalId }: Pick<Acceptance, "tracked" | "approvalId">): Promise<Entry | undefined> {
+  if (tracked === null || approvalId === undefined) return undefined;
+  return latestSaid(tracker, tracked, (body) => body.includes(markFor(approvalId)), approvalId);
+}
+
+/**
+ * The same under any approval: applying the label makes a new one, also if the label is taken back at once. The
+ * entry's `approvalId` is the ticket's current one, not the one that the comment was posted under.
+ */
+export async function handedOverBefore(tracker: Tracker, { tracked, approvalId }: Pick<Acceptance, "tracked" | "approvalId">): Promise<Entry | undefined> {
+  if (tracked === null || approvalId === undefined) return undefined;
+  return latestSaid(tracker, tracked, (body) => body.includes(anyMark), approvalId);
 }
 
 /** What of an entry is listed for the user. */

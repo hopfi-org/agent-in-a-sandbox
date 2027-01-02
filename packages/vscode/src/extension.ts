@@ -80,12 +80,11 @@ const dialogs: Dialogs = {
   progress: (title, task) => Promise.resolve(vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title }, task)),
 };
 
-/** The view below the panel, in which a ticket is read. What is typed there reaches `receive`. */
-function ticketPages(receive: (message: unknown) => void) {
-  let page: Page = { kind: "empty" };
+/** The view below the panel, in which a ticket is read. What is typed there reaches `receive`. `page` is what it shows. */
+function ticketPages(receive: (message: unknown) => void, page: () => Page) {
   let shown: vscode.WebviewView | undefined;
   const draw = () => {
-    if (shown) shown.webview.html = pageHtml(page, randomBytes(16).toString("base64"));
+    if (shown) shown.webview.html = pageHtml(page(), randomBytes(16).toString("base64"));
   };
   const provider = vscode.window.registerWebviewViewProvider(
     ticketView,
@@ -107,10 +106,7 @@ function ticketPages(receive: (message: unknown) => void) {
   return {
     disposable: provider,
     /** The view may only be created later, and then shows the latest page. */
-    render(next: Page) {
-      page = next;
-      draw();
-    },
+    draw,
   };
 }
 
@@ -132,13 +128,16 @@ function panel(autopilot: Command, refresh: () => void) {
     else if (target) await vscode.commands.executeCommand("vscode.open", vscode.Uri.file(target.path));
   });
   const control = controls({ command: autopilot, dialogs, runAction: () => findRow(rows, "run")?.action });
-  const pages = ticketPages((message) => void tickets.receive(message));
+  const pages = ticketPages(
+    (message) => void tickets.receive(message),
+    () => tickets.page(),
+  );
   const tickets = ticketControl({
     command: autopilot,
     dialogs,
     folder: () => windowFolder(opened()).path,
-    render: (page) => {
-      pages.render(page);
+    render: () => {
+      pages.draw();
     },
     refresh,
   });

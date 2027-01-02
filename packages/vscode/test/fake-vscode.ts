@@ -60,6 +60,7 @@ function element(value = "") {
 function fakeWebview(changed: () => void) {
   let html = "";
   let receive: (message: unknown) => void = () => undefined;
+  let disposed: () => void = () => undefined;
   let elements: Partial<Record<string, ReturnType<typeof element>>> = {};
   const webview = {
     options: {} as unknown,
@@ -85,7 +86,20 @@ function fakeWebview(changed: () => void) {
     },
   };
   return {
-    view: { webview, onDidDispose: () => undefined },
+    view: {
+      webview,
+      onDidDispose: (listener: () => void) => {
+        disposed = listener;
+      },
+    },
+    /** As VS Code does before it creates the view anew. */
+    dispose() {
+      disposed();
+      html = "";
+      elements = {};
+    },
+    /** What the reply field holds. */
+    reply: () => elements["reply"]?.value,
     options: () => webview.options,
     /** The text of the page, without the notice. */
     text: () => unescaped(/<div class="text">([\s\S]*?)<\/div>/.exec(html)?.[1] ?? ""),
@@ -192,6 +206,9 @@ export function fakeVsCode(home: string, settings: Settings, open: Open = {}) {
   const ticket = fakeWebview(changed);
   /** Resolves the ticket view, once, as VS Code does when it is first shown. */
   let showTicketView: (() => void) | undefined;
+  /** Creates the ticket view, also anew. */
+  let resolveTicketView: () => void = () => undefined;
+  let openedFolder: () => void = () => undefined;
   let ticketViewId: string | undefined;
   let viewId: string | undefined;
   const commands = new Map<string, (...args: unknown[]) => unknown>();
@@ -281,9 +298,10 @@ export function fakeVsCode(home: string, settings: Settings, open: Open = {}) {
       },
       registerWebviewViewProvider(id: string, webviews: WebviewProvider) {
         ticketViewId = id;
-        showTicketView = () => {
+        resolveTicketView = () => {
           webviews.resolveWebviewView(ticket.view);
         };
+        showTicketView = resolveTicketView;
         return subscription();
       },
       createStatusBarItem(id: string) {
@@ -312,7 +330,10 @@ export function fakeVsCode(home: string, settings: Settings, open: Open = {}) {
       workspaceFolders: open.folder === undefined ? undefined : [{ uri: { scheme: "file", fsPath: open.folder } }],
       getConfiguration: () => ({ inspect: () => settings }),
       onDidChangeConfiguration: subscription,
-      onDidChangeWorkspaceFolders: subscription,
+      onDidChangeWorkspaceFolders(listener: () => void) {
+        openedFolder = listener;
+        return subscription();
+      },
       onDidGrantWorkspaceTrust(listener: () => void) {
         grant = listener;
         return subscription();
@@ -392,6 +413,16 @@ export function fakeVsCode(home: string, settings: Settings, open: Open = {}) {
     /** The command says one more line. */
     say: (line: string) => {
       writeSync(lines, `${line}\n`);
+    },
+    /** As VS Code does when it creates the ticket view anew. */
+    recreateTicketView() {
+      ticket.dispose();
+      resolveTicketView();
+    },
+    /** The window's folder changes to this one. */
+    openFolder(path: string) {
+      api.workspace.workspaceFolders = [{ uri: { scheme: "file", fsPath: path } }];
+      openedFolder();
     },
     trust() {
       api.workspace.isTrusted = true;

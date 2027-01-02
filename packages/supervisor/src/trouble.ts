@@ -91,14 +91,15 @@ export class Trouble {
     const { log, sbx, parts, awake } = this.session;
     const where = ticket === undefined ? "" : ` (ticket #${String(ticket)})`;
     const reason = oneLine(message).replace(/[^.!?]$/, "$&.");
-    say(`Trouble${where}: ${reason} Trying again in ${String(minutes)} ${minutes === 1 ? "minute" : "minutes"}.`);
+    const line = `Trouble${where}: ${reason} Trying again in ${String(minutes)} ${minutes === 1 ? "minute" : "minutes"}.`;
+    say(line);
     const until = new Date(parts.clock.now().getTime() + minutes * 60_000);
     try {
       log.record("trouble.waiting", { until, reason: message, ...about });
     } catch {
       // A full disk is trouble too, and it was printed.
     }
-    log.enter("waiting-after-trouble", until);
+    log.enter("waiting-after-trouble", until, line);
     // It may come right after a wait for the user.
     awake.keep();
     await parts.clock.waitUntil(until, sbx.interrupted);
