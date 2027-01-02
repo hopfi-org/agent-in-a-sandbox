@@ -1,8 +1,10 @@
 {
   "planningModel": "claude-opus-5-6",
-  "implementationModel": "claude-opus-5-6",
+  "implementationModel": "claude-sonnet-5-6",
+  "reviewModel": "claude-opus-5-6",
   "gate": "scripts/gate.sh",
   "mergePolicy": "auto",
+  "timeLimitMinutes": 120,
   "gateFiles": ["tsconfig.json", "eslint.config.js", "vitest.config.ts", ".npmrc"],
   "allowedHosts": ["registry.npmjs.org:443"],
   "protectedPaths": [
