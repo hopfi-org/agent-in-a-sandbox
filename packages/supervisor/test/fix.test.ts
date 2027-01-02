@@ -175,6 +175,8 @@ test("reviews again without a second gate run when the fix round commits nothing
   expect(gateRuns(result)).toEqual([]);
   expect(named(result, "review")).toHaveLength(6);
   expect(isReviewed(result).attempt.verdict.tip).toBe(commit);
+  // The finding that the agent disagrees with isn't reported again, so it is gone.
+  expect(isReviewed(result).reviews.findings).toEqual([]);
   expect(result.saved.at(-1)?.fix).toMatchObject({ verdict: { tip: commit } });
 });
 
