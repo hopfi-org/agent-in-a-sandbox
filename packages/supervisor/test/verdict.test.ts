@@ -168,9 +168,10 @@ async function judge({ commits = "1", diff = "M\0a.txt\0", links = "", fail = []
 }
 
 test("fails an attempt without commits, without a sandbox", async () => {
-  const { verdict, calls } = await judge({ commits: "0" });
+  const { verdict, calls, events } = await judge({ commits: "0" });
 
   expect(verdict).toMatchObject({ passed: false, reason: "The attempt has no commits." });
+  expect(events("verdict")).toMatchObject([{ passed: false, reason: "The attempt has no commits." }]);
   expect(calls).toEqual([]);
 });
 

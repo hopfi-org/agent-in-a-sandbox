@@ -41,7 +41,12 @@ type Scripted = Outcome | undefined | ((trouble: Trouble) => Outcome | undefined
 
 /** Takes these steps, and then ones that end the command, and waits out trouble in between. */
 async function trying(steps: Scripted[], { interruption = new AbortController(), during = () => {} } = {}) {
-  const clock = fakeClock(start, during);
+  /** How often the Mac had been kept awake when each wait began. */
+  const awakeAtWaits: number[] = [];
+  const clock = fakeClock(start, () => {
+    awakeAtWaits.push(awake);
+    during();
+  });
   const { log, events } = testLog();
   const printed = printing();
   let [troubles, awake] = [0, 0];
@@ -62,11 +67,11 @@ async function trying(steps: Scripted[], { interruption = new AbortController(),
       troubles++;
     },
   );
-  return { outcome, clock, events, printed, troubles, awake };
+  return { outcome, clock, events, printed, troubles, awake, awakeAtWaits };
 }
 
 test("waits twice as long after each trouble, and says so", async () => {
-  const { outcome, clock, printed, troubles, awake, events } = await trying([unreadable, unreadable, undefined, unreadable, unreadable]);
+  const { outcome, clock, printed, troubles, awakeAtWaits, events } = await trying([unreadable, unreadable, undefined, unreadable, unreadable]);
 
   expect(outcome).toEqual(done);
   expect(clock.waits).toEqual(["12:01", "12:03", "12:07", "12:15"].map(at));
@@ -75,7 +80,9 @@ test("waits twice as long after each trouble, and says so", async () => {
       (pause) => `Trouble: GitHub could not be read: error connecting to api.github.com. Trying again in ${pause}.`,
     ),
   );
-  expect([troubles, awake]).toEqual([4, 4]);
+  expect(troubles).toBe(4);
+  // Before each wait, as it may come right after one for the user.
+  expect(awakeAtWaits).toEqual([1, 2, 3, 4]);
   expect(events("trouble.waiting")).toHaveLength(4);
 });
 

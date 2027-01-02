@@ -31,7 +31,7 @@ async function chosen(subIssues: Issue["subIssues"], tickets: Record<number, Par
   summary.follow(hub.tracker, tracked.tickets);
   const session = { home: hub.directory, log: hub.log, sbx: { interrupted: new AbortController().signal } };
   const { next, waiting } = await choose(tracked, { session, tracker: hub.tracker, reported, summary });
-  return { hub, next: next?.number, waiting };
+  return { hub, next: next?.number, waiting, summary: summary.text() };
 }
 
 test("chooses the first ticket in the listed order that may be worked on, and says what those before it wait for", async () => {
@@ -44,10 +44,11 @@ test("chooses the first ticket in the listed order that may be worked on, and sa
 test("leaves tickets outside the spec alone, also one with the number of a ticket in another repo", async () => {
   const elsewhere = { number: 6, repo: "owner/other", state: "OPEN" } as const;
 
-  const { hub, next, waiting } = await chosen([elsewhere, 3], { 3: {}, 4: {}, 6: {} });
+  const { hub, next, waiting, summary } = await chosen([elsewhere, 3], { 3: {}, 4: {}, 6: {} });
 
   expect(next).toBe(3);
   expect(waiting).toEqual(["github.com/owner/other#6: it is in another repo"]);
+  expect(summary).toContain("- github.com/owner/other#6 (https://github.com/owner/other/issues/6): it is in another repo");
   expect([hub.issue(4), hub.issue(6)]).toEqual([readyIssue(), readyIssue()]);
 });
 
@@ -216,6 +217,18 @@ test("goes on with the next ticket when one is taken out of the spec during a wa
   expect(stdout).toContain("Stopped early (ticket #3): Ticket #3 was refused: it isn't a ticket of the spec.");
   expect(attempted(repo)).toEqual([4]);
   expect(repo.ticket()).toMatchObject({ labels: ["ready-for-agent"], comments: [] });
+});
+
+test("ends when the quota resets too late", async () => {
+  const late = { name: "daily", used: 1, resetTime: new Date("2030-05-04T12:00:00Z") };
+  const { repo, clock, work } = setUp([3, 4], { 3: {}, 4: {} }, {}, late);
+
+  const { exitCode, stdout } = await work();
+
+  expect(exitCode, stdout).toBe(12);
+  expect(results(stdout)).toEqual(["Stopped early (ticket #3)"]);
+  expect(attempted(repo)).toEqual([]);
+  expect(clock.waits).toEqual([]);
 });
 
 test("records the notes of the last pull request before it ends", async () => {
