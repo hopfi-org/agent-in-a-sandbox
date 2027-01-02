@@ -6,6 +6,7 @@ import { liveCheck } from "./live-check.ts";
 import { run } from "./run.ts";
 import type { Parts } from "./runner.ts";
 import { showStatus } from "./status.ts";
+import { watchStatus } from "./watch-status.ts";
 import { workThrough } from "./work-spec.ts";
 
 const usage = `Usage: autopilot <command>
@@ -18,8 +19,9 @@ const usage = `Usage: autopilot <command>
   live-check <repo>
                 check Autopilot against the real sbx, Claude and GitHub,
                 in a throwaway GitHub repo
-  status        show what Autopilot is doing right now
+  status        show what Autopilot is doing right now, and what waits for you here
       --json                          as one JSON object
+      --watch                         with --json: one line now and at each change
   --version     print the version
   config        check ${configFileName} here and print the settings in effect`;
 
@@ -46,8 +48,9 @@ async function carryOut(args: string[], parts: Parts): Promise<number> {
   }
   if (name === "live-check" && target !== undefined && !target.startsWith("-") && rest.length === 0) return liveCheck(target, parts);
 
-  if (name === "status" && (args.length === 1 || (args.length === 2 && target === "--json"))) {
-    return showStatus(args.length === 2, parts.clock);
+  if (name === "status") {
+    const asked = readStatus(args.slice(1));
+    if (asked) return asked.watch ? watchStatus(process.cwd(), parts) : showStatus(asked.json, process.cwd(), parts);
   }
 
   const command = args.length === 1 ? args[0] : undefined;
@@ -68,6 +71,13 @@ async function carryOut(args: string[], parts: Parts): Promise<number> {
 
 /** Whether this can be the number of an issue on GitHub. */
 const isNumber = (text: string) => /^[1-9]\d*$/.test(text);
+
+/** What `status` was asked to do, or null if the arguments make no sense. */
+function readStatus(flags: string[]): { json: boolean; watch: boolean } | null {
+  const [json, watch] = [flags.includes("--json"), flags.includes("--watch")];
+  if (flags.length !== Number(json) + Number(watch) || (watch && !json)) return null;
+  return { json, watch };
+}
 
 /** What `run` was asked to do, or null if the arguments make no sense. */
 function readRun(args: string[]): { ticket: number; overrides: Overrides } | null {

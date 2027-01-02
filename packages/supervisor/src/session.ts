@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
+import { utimesSync } from "node:fs";
 import { join } from "node:path";
 import { Awake } from "./awake.ts";
 import { EventLog } from "./event-log.ts";
@@ -105,6 +106,20 @@ export async function inSession({ about, subject, started, parts, closing }: Ses
   } finally {
     // Only now: as long as this process goes on, the run is active.
     for (const letGo of locks) letGo();
+    if (locks.length > 0) announceEnd(home);
+  }
+}
+
+/**
+ * Tells `status --watch` that the run is over. Letting go of a lock may be heard of before the lock is free,
+ * so the file is touched once it surely is.
+ */
+function announceEnd(home: string): void {
+  try {
+    const now = new Date();
+    utimesSync(runLock(home), now, now);
+  } catch {
+    // It finds out by itself a little later.
   }
 }
 

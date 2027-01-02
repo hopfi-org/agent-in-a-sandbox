@@ -4,6 +4,7 @@ import { systemClock } from "./clock.ts";
 import { main } from "./command.ts";
 import { macNotifier } from "./notifier.ts";
 import { systemPrograms } from "./process.ts";
+import { stdoutReader } from "./reader.ts";
 import { startAutopilot } from "./start-autopilot.ts";
 
 const programs = systemPrograms();
@@ -14,5 +15,6 @@ process.exitCode = await main(process.argv.slice(2), {
   clock: systemClock,
   notifier: macNotifier(programs, systemClock),
   programs,
+  reader: stdoutReader,
   startAutopilot,
 });

@@ -1,3 +1,4 @@
+import type { Reader } from "./reader.ts";
 import type { Clock } from "./clock.ts";
 import type { EventLog } from "./event-log.ts";
 import type { Notifier } from "./notifier.ts";
@@ -46,4 +47,6 @@ export interface Parts {
   programs: Programs;
   /** How the live check has Autopilot work on its ticket. */
   startAutopilot: StartAutopilot;
+  /** Who reads what is printed, for a command that goes on as long as someone does. */
+  reader: Reader;
 }

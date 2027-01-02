@@ -7,7 +7,7 @@ import { systemPrograms } from "../src/process.ts";
 import type { Reviews } from "../src/review.ts";
 import { emptyDirectory } from "./autopilot.ts";
 import { commit, fakeSbx, gitHubDirectly, mergeDirectly, passedWork, printing } from "./direct.ts";
-import { fakeClock, fakeNotifier, fakeParts, type fakeRunner, type TestParts } from "./fakes.ts";
+import { fakeClock, fakeNotifier, fakeReader, fakeParts, type fakeRunner, type TestParts } from "./fakes.ts";
 import type { GitHub, Issue } from "./stand-ins/gh.ts";
 import { git, targetRepo } from "./target-repo.ts";
 import { collaborator, gitHubWith, gitHubWithSpec, ticketBody } from "./tickets.ts";
@@ -319,7 +319,7 @@ esac`;
     { 3: { body }, 4: {} },
     { config: { ...auto, protectedPaths: ["safe/"] }, files: { "safe/a.txt": "old\n" }, scenario: { agent: { work } } },
   );
-  const again = () => repo.runHere({ ...claudeRunner(), clock, notifier: fakeNotifier() }, ["work", "30"]);
+  const again = () => repo.runHere({ ...claudeRunner(), clock, notifier: fakeNotifier(), reader: fakeReader() }, ["work", "30"]);
 
   const { stdout } = await again();
 

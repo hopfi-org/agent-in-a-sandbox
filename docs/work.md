@@ -4,7 +4,7 @@
 autopilot work <spec>
 ```
 
-Run this in the target repo, with the number of the spec's issue. [`autopilot status`](status.md) shows what it is doing right now. Autopilot works through the spec's tickets, which are its sub-issues on GitHub, until all of them are closed. It never touches other tickets. Who merges its pull requests is up to the [merge policy](#who-merges): you, unless you change that.
+Run this in the target repo, with the number of the spec's issue. [`autopilot status`](status.md) shows what it is doing right now, and also lists what waits for you. Autopilot works through the spec's tickets, which are its sub-issues on GitHub, until all of them are closed. It never touches other tickets. Who merges its pull requests is up to the [merge policy](#who-merges): you, unless you change that.
 
 ## What it does
 

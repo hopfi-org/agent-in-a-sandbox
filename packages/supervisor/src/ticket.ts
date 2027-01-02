@@ -24,6 +24,9 @@ function findTurnedDown(pulls: TrackedPullRequest[]): TrackedPullRequest | undef
   return latest && !latest.open && !latest.merged ? latest : undefined;
 }
 
+/** The last time the ticket was made ready, which is the approval that counts. */
+export const lastReady = ({ labelled }: TrackedTicket) => labelled.findLast((event) => event.label === readyLabel);
+
 /** Thrown when a ticket turns out to be one that may not be worked on. */
 export class Refusal extends Error {}
 
@@ -103,7 +106,7 @@ export async function acceptTicket(tracker: Tracker, number: number, log: EventL
   const pulls = ofTicket(await tracker.listPullRequests(), number).filter((pull) => pull.number !== ownPullRequest);
   const tracked = await tracker.readTicket(number);
   const open = pulls.filter((pull) => pull.open);
-  const lastLabelled = tracked?.labelled.findLast((event) => event.label === readyLabel);
+  const lastLabelled = tracked ? lastReady(tracked) : undefined;
   const looked: Looked = { tracked, openPullRequests: open, ...(lastLabelled && { approvalId: lastLabelled.id }) };
   if (tracked === null) {
     const reason = `There is no ticket #${String(number)}.`;

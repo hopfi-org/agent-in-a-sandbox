@@ -25,7 +25,7 @@ export type Entry =
     };
 
 /** The question or the final failure that Autopilot's latest comment under the ticket's current approval tells of. */
-async function handedOver(tracker: Tracker, { tracked, approvalId }: Acceptance): Promise<Entry | undefined> {
+export async function handedOver(tracker: Tracker, { tracked, approvalId }: Pick<Acceptance, "tracked" | "approvalId">): Promise<Entry | undefined> {
   if (tracked === null || approvalId === undefined) return undefined;
   for (const comment of tracked.comments.toReversed()) {
     const { body, url } = comment;
@@ -39,6 +39,43 @@ async function handedOver(tracker: Tracker, { tracked, approvalId }: Acceptance)
   }
   return undefined;
 }
+
+/** What of an entry is listed for the user. */
+export type Listed =
+  | Extract<Entry, { kind: "pull requests" | "waiting" }>
+  | Omit<Extract<Entry, { kind: "question" }>, "approvalId">
+  | Omit<Extract<Entry, { kind: "failure" }>, "approvalId">;
+
+type Section = [title: string, lines: string[], advice?: string];
+
+/** The sections on what the user can do. Each ticket is given with the name to print and its URL. */
+export function forTheUser(tickets: { name: string; url: string; entry: Listed }[]): Section[] {
+  const pulls = tickets.flatMap(({ name, entry }) =>
+    entry.kind === "pull requests" ? entry.pulls.map((pull) => ({ ...pull, name })) : [],
+  );
+  const pullLines = (draft: boolean) =>
+    pulls.filter((pull) => pull.draft === draft).map(({ url, name }) => `- ${url} (ticket ${name}): ${draft ? "draft" : "ready"}`);
+  /** Where to look for something that was to be posted on a ticket. */
+  const place = (name: string, ticketUrl: string, url?: string) =>
+    url === undefined ? `- ${ticketUrl} (ticket ${name}, not posted there)` : `- ${url} (ticket ${name})`;
+  const questions = tickets.flatMap(({ name, url, entry }) =>
+    entry.kind === "question" ? [place(name, url, entry.url), ...quoted(entry.text)] : [],
+  );
+  const failures = tickets.flatMap(({ name, url, entry }) =>
+    entry.kind === "failure" ? [`${place(name, url, entry.url)}: ${onOneLine(entry.reason)}`] : [],
+  );
+  return [
+    ["Pull requests to merge", [...pullLines(false), ...pullLines(true)]],
+    ["Open questions", questions, `Answer in a comment, then apply \`${readyLabel}\` again.`],
+    ["Failed for good", failures, `Change the ticket or add a comment, then apply \`${readyLabel}\` again.`],
+  ];
+}
+
+/** The parts of a text that show these sections, without the empty ones. */
+export const written = (sections: Section[]) =>
+  sections
+    .filter(([, lines]) => lines.length > 0)
+    .flatMap(([title, lines, advice]) => [`## ${title}`, ...(advice === undefined ? [] : [advice]), lines.join("\n")]);
 
 interface SummaryInput {
   spec: number;
@@ -118,28 +155,12 @@ export class Summary {
   text(warning?: string): string {
     const { spec, quota, clock } = this.input;
     const all = this.known();
-    const pulls = all.flatMap(({ name, entry }) =>
-      entry.kind === "pull requests" ? entry.pulls.map((pull) => ({ ...pull, name })) : [],
-    );
-    const pullLines = (draft: boolean) =>
-      pulls.filter((pull) => pull.draft === draft).map(({ url, name }) => `- ${url} (ticket ${name}): ${draft ? "draft" : "ready"}`);
-    /** Where to look for something that was to be posted on a ticket. */
-    const place = (name: string, ticketUrl: string, url?: string) =>
-      url === undefined ? `- ${ticketUrl} (ticket ${name}, not posted there)` : `- ${url} (ticket ${name})`;
-    const questions = all.flatMap(({ name, url, entry }) =>
-      entry.kind === "question" ? [place(name, url, entry.url), ...quoted(entry.text)] : [],
-    );
-    const failures = all.flatMap(({ name, url, entry }) =>
-      entry.kind === "failure" ? [`${place(name, url, entry.url)}: ${onOneLine(entry.reason)}`] : [],
-    );
     const waiting = all.flatMap(({ name, url, entry }) =>
       entry.kind === "waiting" ? [`- ${name} (${url}): ${onOneLine(entry.reason)}`] : [],
     );
 
-    const sections: [title: string, lines: string[], advice?: string][] = [
-      ["Pull requests to merge", [...pullLines(false), ...pullLines(true)]],
-      ["Open questions", questions, `Answer in a comment, then apply \`${readyLabel}\` again.`],
-      ["Failed for good", failures, `Change the ticket or add a comment, then apply \`${readyLabel}\` again.`],
+    const sections: Section[] = [
+      ...forTheUser(all),
       ["Waiting", waiting],
       ["Merged", [...this.merged].map(([url, number]) => `- ${url} (ticket #${String(number)})`)],
       ["Quota used", quotaUse(quota, clock.now()).map((use) => `- ${onOneLine(use)}`)],
@@ -149,9 +170,7 @@ export class Summary {
       ...(warning === undefined ? [] : [onOneLine(warning)]),
       // If GitHub couldn't be read, something may wait after all.
       ...(all.length === 0 && warning === undefined ? ["Nothing waits for you."] : []),
-      ...sections
-        .filter(([, lines]) => lines.length > 0)
-        .flatMap(([title, lines, advice]) => [`## ${title}`, ...(advice === undefined ? [] : [advice]), lines.join("\n")]),
+      ...written(sections),
     ];
     return printable(parts.join("\n\n"));
   }
