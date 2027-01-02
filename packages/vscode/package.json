@@ -1,7 +1,7 @@
 {
   "name": "autopilot-vscode",
   "displayName": "Autopilot",
-  "description": "Shows Autopilot's active run and what waits for you, and starts and stops runs.",
+  "description": "Shows Autopilot's active run and what waits for you, starts and stops runs, answers questions and marks tickets ready.",
   "version": "0.5.0",
   "publisher": "hopfi-org",
   "private": true,
@@ -40,6 +40,12 @@
           "id": "autopilot.panel",
           "name": "Autopilot",
           "icon": "media/autopilot.svg"
+        },
+        {
+          "type": "webview",
+          "id": "autopilot.ticket",
+          "name": "Ticket",
+          "icon": "media/autopilot.svg"
         }
       ]
     },
@@ -72,6 +78,12 @@
         "title": "Quit now",
         "category": "Autopilot",
         "icon": "$(close)"
+      },
+      {
+        "command": "autopilot.read",
+        "title": "Read here",
+        "category": "Autopilot",
+        "icon": "$(book)"
       }
     ],
     "menus": {
@@ -90,6 +102,11 @@
           "command": "autopilot.quitNow",
           "when": "view == autopilot.panel && viewItem == quit",
           "group": "inline"
+        },
+        {
+          "command": "autopilot.read",
+          "when": "view == autopilot.panel && viewItem == read",
+          "group": "inline"
         }
       ],
       "commandPalette": [
@@ -103,6 +120,10 @@
         },
         {
           "command": "autopilot.quitNow",
+          "when": "false"
+        },
+        {
+          "command": "autopilot.read",
           "when": "false"
         }
       ]

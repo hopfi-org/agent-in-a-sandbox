@@ -6,6 +6,7 @@ import { findReady, type Ready } from "./ready.ts";
 import { handedOver } from "./summary.ts";
 import { attemptNumber, blockedLabel, lastReady, readyLabel } from "./ticket.ts";
 import type { Tracker } from "./tracker.ts";
+import { findUnapproved, type Unapproved } from "./unapproved.ts";
 
 interface Handed {
   ticket: number;
@@ -21,8 +22,10 @@ export type Waiting =
       pullRequests: { number: number; url: string; ticket: number; draft: boolean }[];
       questions: (Handed & { question: string })[];
       failures: (Handed & { reason: string })[];
+      /** The tickets that the user can make ready and hasn't yet, apart from those among the failures. */
+      unapproved: Unapproved[];
     }
-  | { repo: null; error: string; pullRequests: null; questions: null; failures: null };
+  | { repo: null; error: string; pullRequests: null; questions: null; failures: null; unapproved: null };
 
 /** Whether the folder is in a Git repo, which may have something waiting. */
 export const isInRepo = (programs: Programs, folder: string): Promise<boolean> =>
@@ -34,7 +37,7 @@ export const isInRepo = (programs: Programs, folder: string): Promise<boolean> =
 /** Reads from GitHub what waits for the user in the repo of this folder, or undefined outside a repo. It changes nothing. */
 export async function lookForWaiting(programs: Programs, folder: string): Promise<Waiting | undefined> {
   if (!(await isInRepo(programs, folder))) return undefined;
-  return trackerOf(programs, folder).then(look).catch(unknownWaiting);
+  return trackerOf(programs, folder).then(readingOnce).then(look).catch(unknownWaiting);
 }
 
 /** The same, and what a run could work on there. Each is unknown by itself. */
@@ -51,7 +54,7 @@ export const trackerOf = async (programs: Programs, folder: string): Promise<Tra
 
 const unknownWaiting = (error: unknown): Waiting => ({
   ...{ repo: null, error: (error as Error).message },
-  ...{ pullRequests: null, questions: null, failures: null },
+  ...{ pullRequests: null, questions: null, failures: null, unapproved: null },
 });
 const unknownReady = (error: unknown): Ready => ({
   ...{ repo: null, error: (error as Error).message },
@@ -71,6 +74,7 @@ function readingOnce(tracker: Tracker): Tracker {
     listPullRequests: () => once("pulls", () => tracker.listPullRequests()),
     listTickets: (state) => once(`tickets ${state}`, () => tracker.listTickets(state)),
     readTicket: (number) => once(`ticket ${String(number)}`, () => tracker.readTicket(number)),
+    canWrite: (login) => once(`writer ${login}`, () => tracker.canWrite(login)),
   };
 }
 
@@ -106,5 +110,6 @@ async function look(tracker: Tracker): Promise<Waiting> {
     failures: found.flatMap(({ ticket, url, entry }) =>
       entry.kind === "failure" ? [{ ticket, reason: entry.reason, url: entry.url ?? url }] : [],
     ),
+    unapproved: await findUnapproved(tracker),
   };
 }

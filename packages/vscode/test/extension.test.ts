@@ -15,6 +15,7 @@ const waiting = (question = "Which colour?") => ({
   pullRequests: [{ number: 101, url: "https://github.com/owner/repo/pull/101", ticket: 3, draft: false }],
   questions: [{ ticket: 4, question, url: questionUrl }],
   failures: [],
+  unapproved: [],
 });
 const idle = (question?: string) => report({ active: false, run: null, waiting: waiting(question) });
 
@@ -219,4 +220,103 @@ test("closing the window while a run is being started doesn't end the command th
   closeSync(go);
 
   expect(existsSync(join(root, "started"))).toBe(true);
+});
+
+const [shownFirst, shownThen] = ["a".repeat(64), "b".repeat(64)];
+const shows = (root: string, fingerprint: string, text: string) => {
+  writeFileSync(join(root, "show"), `Fingerprint: ${fingerprint}\n${text}\n`);
+};
+const readable = report({
+  active: false,
+  run: null,
+  waiting: { ...waiting(), unapproved: [{ ticket: 8, title: "Make a thing", url: "https://github.com/owner/repo/issues/8", rejected: null }] },
+});
+
+/** A window with a question and a ticket that isn't approved, and what `show` says of them. */
+async function withReadableTickets(text = "#8 Make a thing") {
+  const window = await inFolder(readable);
+  shows(window.root, shownFirst, text);
+  await window.vscode.until(() => window.vscode.row("unapproved:8") !== undefined);
+  return window;
+}
+
+const asked = (root: string) => calls(root).filter((call) => !call.startsWith("status"));
+
+test("a question is read and answered in the ticket view", async () => {
+  const { vscode, root } = await withReadableTickets("#4 A thing\n\n--- collaborator wrote ---\n\nWhich colour?");
+  writeFileSync(join(root, "act"), `cat > "$HOME/reply"; echo 'Your reply is posted. Ticket #4 is ready.'\n`);
+
+  await vscode.press("question:4");
+  expect(vscode.executed).toEqual([["autopilot.ticket.focus"]]);
+  expect(vscode.ticket.text()).toContain("Which colour?");
+  vscode.ticket.type("Blue.\nOr green.");
+  vscode.ticket.click();
+  await vscode.until(() => vscode.ticket.text().includes("is ready"));
+
+  expect(asked(root)).toEqual(["show 4", `answer 4 --fingerprint ${shownFirst}`]);
+  expect(readFileSync(join(root, "reply"), "utf8")).toBe("Blue.\nOr green.");
+  // What waits is read again.
+  await vscode.until(() => calls(root).filter((call) => call === "status --json --watch").length === 2);
+});
+
+// INV-7
+test("a ticket is marked ready with the fingerprint of the text shown, and a changed one is shown anew", async () => {
+  const { vscode, root } = await withReadableTickets("Old text.");
+  writeFileSync(join(root, "act"), `echo 'It has changed since you read it.' >&2; exit 1\n`);
+  await vscode.press("unapproved:8");
+  shows(root, shownThen, "New text.");
+
+  vscode.ticket.click();
+  await vscode.until(() => vscode.ticket.notice() !== "");
+
+  expect(vscode.ticket.text()).toContain("New text.");
+  expect(vscode.ticket.notice()).toBe("It has changed since you read it.\nBelow is the ticket as it is now.");
+  expect(asked(root)).toEqual(["show 8", `ready 8 --fingerprint ${shownFirst}`, "show 8"]);
+
+  writeFileSync(join(root, "act"), "echo 'Ticket #8 is ready.'\n");
+  vscode.ticket.click();
+  await vscode.until(() => vscode.ticket.text() === "Ticket #8 is ready.");
+
+  expect(asked(root).at(-1)).toBe(`ready 8 --fingerprint ${shownThen}`);
+});
+
+// INV-8
+test("a ticket with HTML and command links is only text", async () => {
+  const text = `<a href="command:workbench.action.quit">x</a> [y](command:workbench.action.quit)`;
+  const { vscode } = await withReadableTickets(text);
+
+  await vscode.press("unapproved:8");
+
+  expect(vscode.ticket.text()).toContain(text);
+  expect(vscode.ticket.html()).not.toContain("<a ");
+  expect(vscode.ticket.options()).toEqual({ enableScripts: true, enableCommandUris: false, localResourceRoots: [] });
+  expect(vscode.executed).toEqual([["autopilot.ticket.focus"]]);
+});
+
+test("reading takes only the id of a row that can be read, and the ticket view is in the panel's container", async () => {
+  const { vscode, root } = await withReadableTickets();
+
+  await vscode.call("autopilot.read", "unapproved:9");
+  await vscode.call("autopilot.read", "pull:101");
+  await vscode.call("autopilot.read", { ticket: 8 });
+
+  expect([asked(root), vscode.executed]).toEqual([[], []]);
+  expect(manifest.contributes.views.autopilot[1]).toMatchObject({ id: vscode.ticketViewId(), type: "webview" });
+});
+
+// INV-6
+test("opening a ticket only reads it, and reloading the window then writes nothing", async () => {
+  const { vscode, root, activate, deactivate, folder } = await withReadableTickets();
+  await vscode.press("unapproved:8");
+  await vscode.press("question:4");
+  vscode.ticket.type("Half a reply");
+  expect(asked(root)).toEqual(["show 8", "show 4"]);
+  const before = calls(root).length;
+
+  deactivate();
+  writeFileSync(join(folder, "report"), `${readable}\n`);
+  activate();
+  await vscode.until(() => calls(root).length > before && vscode.row("unapproved:8") !== undefined);
+
+  expect(calls(root).slice(before)).toEqual(["status --json --watch"]);
 });

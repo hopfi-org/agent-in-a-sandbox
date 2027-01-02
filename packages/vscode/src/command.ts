@@ -44,6 +44,9 @@ export interface Ran {
   text: string;
 }
 
+/** A ticket as `autopilot show` prints it, without the first line, which has the fingerprint of it. Or why there is none. */
+export type Shown = { fingerprint: string; text: string } | { problem: string };
+
 export interface Command {
   /**
    * Runs `autopilot status --json --watch` in this folder, or the home folder if it is null, and tells each status.
@@ -53,11 +56,14 @@ export interface Command {
   watch(folder: string | null, tell: (outcome: Outcome) => void, stop: AbortSignal): Promise<void>;
   /** Runs `autopilot status --json` once in this folder. */
   ask(folder: string): Promise<Outcome>;
+  /** Runs `autopilot show` for this ticket once in this folder. */
+  show(ticket: number, folder: string): Promise<Shown>;
   /**
-   * Runs `autopilot` with these arguments in this folder, or in the home folder if it is null. A folder that is gone
-   * is a failure: elsewhere, another repo's run could be started. It is never ended from here.
+   * Runs `autopilot` with these arguments in this folder, or in the home folder if it is null, and gives it `input` on
+   * standard input. A folder that is gone is a failure: elsewhere, another repo's run could be started. It is never
+   * ended from here.
    */
-  run(args: string[], folder: string | null): Promise<Ran>;
+  run(args: string[], folder: string | null, input?: string): Promise<Ran>;
   /** Looks for the login shell's `PATH` again next time. */
   forget(): void;
 }
@@ -80,17 +86,19 @@ const marker = (number: number) => `__autopilot_${String(number)}__`;
 /** One `printenv` for each variable, as that of macOS takes only one name. This works in sh, zsh, bash and fish. */
 const printed = `echo ${marker(1)}; /usr/bin/printenv PATH; echo ${marker(2)}; /usr/bin/printenv AUTOPILOT_HOME; echo ${marker(3)}`;
 
-/** Runs a program without a shell and without input. `failed` is also true if it took longer than `longest`, which 0 leaves open. */
-function execute(program: string, args: string[], options: { cwd: string; env: Record<string, string>; longest?: number; maxBuffer?: number }) {
+/** Runs a program without a shell. `failed` is also true if it took longer than `longest`, which 0 leaves open. */
+function execute(program: string, args: string[], options: { cwd: string; env: Record<string, string>; input?: string; longest?: number; maxBuffer?: number }) {
   return new Promise<{ stdout: string; stderr: string; failed: boolean; missing: boolean }>((resolve) => {
-    const { longest = 0, ...rest } = options;
+    const { longest = 0, input, ...rest } = options;
     const done = (failure: { code?: unknown } | null, stdout: string, stderr: string) => {
       resolve({ stdout, stderr, failed: failure !== null, missing: failure?.code === "ENOENT" });
     };
     try {
       // Killed for good: an interactive shell ignores a request to end.
       const child = execFile(program, args, { ...rest, timeout: longest, killSignal: "SIGKILL", encoding: "utf8" }, done);
-      child.stdin?.end();
+      // A program may end without reading it. Unheard, that error would end VS Code's extension host.
+      child.stdin?.on("error", () => undefined);
+      child.stdin?.end(input);
     } catch {
       done({}, "", "");
     }
@@ -215,7 +223,7 @@ export function autopilotCommand(machine: Machine, setPath: () => string): Comma
   }
 
   /** Runs it once. After a failure, the login shell's `PATH` is looked up again. */
-  async function once(args: string[], cwd: string, longest?: number): Promise<{ stdout: string } | { problem: string }> {
+  async function once(args: string[], cwd: string, { longest, input }: { longest?: number; input?: string | undefined } = {}): Promise<{ stdout: string } | { problem: string }> {
     const found = await locate();
     if ("problem" in found) {
       environment = undefined;
@@ -223,7 +231,7 @@ export function autopilotCommand(machine: Machine, setPath: () => string): Comma
     }
     if (!isFolder(cwd)) return { problem: folderGone };
     const { stdout, stderr, failed, missing } = await execute(found.program, args, {
-      ...{ cwd, env: found.env, ...(longest !== undefined && { longest }) },
+      ...{ cwd, env: found.env, ...(longest !== undefined && { longest }), ...(input !== undefined && { input }) },
       // Beyond a limit, it would be killed, and the run may be going already.
       maxBuffer: Infinity,
     });
@@ -264,13 +272,21 @@ export function autopilotCommand(machine: Machine, setPath: () => string): Comma
       tell({ problem });
     },
     async ask(folder) {
-      const answer = await once(["status", "--json"], folder, longestStatus);
+      const answer = await once(["status", "--json"], folder, { longest: longestStatus });
       if ("problem" in answer) return answer;
       const status = parseStatus(answer.stdout);
       return status ? { status } : { problem: "`autopilot status --json` answered something that can't be read." };
     },
-    async run(args, folder) {
-      const answer = await once(args, folder ?? machine.home);
+    async show(ticket, folder) {
+      const answer = await once(["show", String(ticket)], folder, { longest: longestStatus });
+      if ("problem" in answer) return answer;
+      // Only at the very start: the ticket's text, which follows, may say anything.
+      const [line, fingerprint] = /^Fingerprint: ([0-9a-f]{64})\n/.exec(answer.stdout) ?? [];
+      if (line === undefined || fingerprint === undefined) return { problem: `\`autopilot show ${String(ticket)}\` answered something that can't be read.` };
+      return { fingerprint, text: answer.stdout.slice(line.length) };
+    },
+    async run(args, folder, input) {
+      const answer = await once(args, folder ?? machine.home, { input });
       if ("problem" in answer) return { ok: false, text: answer.problem };
       return { ok: true, text: answer.stdout.trim().split("\n")[0] ?? "" };
     },

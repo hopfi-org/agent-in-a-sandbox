@@ -112,10 +112,9 @@ The details are in the [spec](https://github.com/hopfi-org/agent-in-a-sandbox/is
 
 ### Stage 2: Autopilot in VS Code
 
-**Done when** the active run shows in the status bar of VS Code, and coloured when it waits for the user. A side panel and a count in the status bar show what waits in the open repo. The panel [starts and stops runs](vscode.md#start-and-stop-runs). The [extension](vscode.md) comes with each release, in the same version.
+**Done when** the active run shows in the status bar of VS Code, and coloured when it waits for the user. A side panel and a count in the status bar show what waits in the open repo. The panel [starts and stops runs](vscode.md#start-and-stop-runs), and [answers questions and marks tickets ready](vscode.md#answer-and-mark-ready). The [extension](vscode.md) comes with each release, in the same version.
 
 - It learns everything from `autopilot` commands and never reads Autopilot's files ([why it runs no server](adr/0002-supervisor-runs-on-the-host.md)).
-- Open: answering questions in VS Code.
 
 ### Stage 3: formal verification of the supervisor
 

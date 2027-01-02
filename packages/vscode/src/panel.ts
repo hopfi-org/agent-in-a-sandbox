@@ -21,7 +21,7 @@ export interface Row {
 }
 
 /** What a button on a row does. */
-export type Action = "start" | "stop" | "quit";
+export type Action = "start" | "stop" | "quit" | "read";
 
 /** Whether the command runs in the window's folder, and if not, why. */
 export type Place = "folder" | "none" | "untrusted" | "remote";
@@ -88,6 +88,9 @@ function ticketRow(kind: string, ticket: number, text: string, url: string, repo
   return row(`${kind}:${String(ticket)}`, `#${String(ticket)}: ${plain(text)}`, { tooltip: plainLines(text), ...web(url, repo) });
 }
 
+/** A row whose ticket can be read in the panel, to answer it or to make it ready. */
+const readable = (...of: Parameters<typeof ticketRow>): Row => ({ ...ticketRow(...of), action: "read" });
+
 const group = (id: string, label: string, children: Row[]): Row[] =>
   children.length === 0 ? [] : [row(id, label, { description: String(children.length), children })];
 
@@ -96,7 +99,7 @@ function waitingRows(waiting: Waiting | null | undefined, place: Place): Row[] {
   if (waiting === undefined) return [note("waiting:norepo", "This folder is in no Git repo.")];
   if (waiting === null) return [note("waiting:looking", "Looking at GitHub…")];
   if (waiting.error !== null) return [note("waiting:error", `GitHub couldn't be read: ${waiting.error}`)];
-  const { repo, pullRequests, questions, failures } = waiting;
+  const { repo, pullRequests, questions, failures, unapproved } = waiting;
   const rows = [
     ...group(
       "pulls",
@@ -105,8 +108,18 @@ function waitingRows(waiting: Waiting | null | undefined, place: Place): Row[] {
         row(`pull:${String(number)}`, `#${String(number)}`, { description: `ticket #${String(ticket)} · ${draft ? "draft" : "ready"}`, ...web(url, repo) }),
       ),
     ),
-    ...group("questions", "Open questions", questions.map(({ ticket, question, url }) => ticketRow("question", ticket, question, url, repo))),
-    ...group("failures", "Failed tickets", failures.map(({ ticket, reason, url }) => ticketRow("failure", ticket, reason, url, repo))),
+    ...group("questions", "Open questions", questions.map(({ ticket, question, url }) => readable("question", ticket, question, url, repo))),
+    ...group("failures", "Failed tickets", failures.map(({ ticket, reason, url }) => readable("failure", ticket, reason, url, repo))),
+    ...group(
+      "rejected",
+      "Rejected tickets",
+      unapproved.flatMap(({ ticket, title, rejected }) => (rejected === null ? [] : [readable("rejected", ticket, title, rejected, repo)])),
+    ),
+    ...group(
+      "unapproved",
+      "Not yet approved",
+      unapproved.flatMap(({ ticket, title, url, rejected }) => (rejected === null ? [readable("unapproved", ticket, title, url, repo)] : [])),
+    ),
   ];
   return rows.length > 0 ? rows : [note("waiting:nothing", `Nothing waits for you in ${shortRepo(repo)}.`)];
 }

@@ -32,3 +32,9 @@ You need the [installed extension](vscode.md#install), or one [built from a chec
 | 24 | During a run, press the stop button, then **Quit now**. | Neither asks. **Quit now** appears only once the step is `stopping`. The run ends. |
 | 25 | Start a [live check](live-check.md) in a terminal. | **Current run** has no button. |
 | 26 | Give a ready ticket the title `[click](command:workbench.action.quit) $(alert)`, and start it. | The row, the dialog and the notification show the text, with no link and no icon. |
+| 27 | Let a question wait. Press **Read here** on it, type a reply of several lines and press **Send**. | The Ticket view opens with the ticket and the question. Afterwards it says that the reply is posted, the comment on GitHub has the same lines, and the question leaves the panel. |
+| 28 | Read a new ticket, a failed one and a rejected one, and press **Mark ready** on each. | Each gets `ready-for-agent` and leaves its group. |
+| 29 | Read a ticket, edit its text on GitHub, then press **Mark ready**. Press it once more after reading. | The first press changes no label: the view says that the ticket changed and shows the new text. The second makes it ready. |
+| 30 | Read a question and a ticket that hold `<a href="command:workbench.action.quit">x</a>` and `[y](command:workbench.action.quit)`. | Both are shown as they are written. Nothing is a link, and VS Code doesn't quit. |
+| 31 | Type a reply, collapse the Ticket view or switch to the Explorer, and come back. | The reply is still there. |
+| 32 | Reload the window with a ticket open in the view. | The view is empty, and nothing on GitHub has changed. |

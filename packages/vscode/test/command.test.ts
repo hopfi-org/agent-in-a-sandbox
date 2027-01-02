@@ -172,7 +172,7 @@ async function watched(lines: string[], folder: string | null = null) {
 
 const line = (version: string, more: object = {}) => JSON.stringify({ version, active: false, run: null, ...more });
 const question = { ticket: 4, question: "one\u2028two", url: "https://github.com/owner/repo/issues/4" };
-const waiting = { repo: "github.com/owner/repo", error: null, pullRequests: [], questions: [question], failures: [] };
+const waiting = { repo: "github.com/owner/repo", error: null, pullRequests: [], questions: [question], failures: [], unapproved: [] };
 const stoppedProblem = { problem: expect.stringContaining("stopped") as string };
 
 test("each line is told, also one that comes in pieces, starts with spaces or holds a U+2028", async () => {
@@ -316,4 +316,40 @@ test("in the home folder nothing is said to be ready", async () => {
   const { said } = await watched([`echo '${line("1.0.0", { ready })}'`]);
 
   expect(said[0]).toStrictEqual(answer("1.0.0"));
+});
+
+test("a reply arrives on standard input as it was typed", async () => {
+  const pc = machine();
+  script(join(pc.root, "known/autopilot"), `cat > "$HOME/input"`, "echo Done.");
+  const reply = "Blue.\n\n  $HOME `x` \"y\" — ünï\n";
+
+  await expect(autopilotCommand(pc, () => "").run(["answer", "4"], null, reply)).resolves.toEqual({ ok: true, text: "Done." });
+
+  expect(readFileSync(join(pc.home, "input"), "utf8")).toBe(reply);
+});
+
+test("a command that ends without reading its input does no harm", async () => {
+  const pc = machine();
+  script(join(pc.root, "known/autopilot"), "echo 'No.' >&2", "exit 1");
+
+  // More than a pipe takes, so that writing it fails.
+  await expect(autopilotCommand(pc, () => "").run(["answer", "4"], null, "x".repeat(4_000_000))).resolves.toEqual({ ok: false, text: "No." });
+});
+
+test("a ticket is shown with the fingerprint of the first line, and no other one", async () => {
+  const pc = machine();
+  const folder = emptyDirectory();
+  const [first, other] = ["a".repeat(64), "b".repeat(64)];
+  const text = `\n#6 Make a thing\nState: not ready\n\nFingerprint: ${other}\n`;
+  writeFileSync(join(pc.home, "shown"), `Fingerprint: ${first}\n${text}`);
+  script(join(pc.root, "known/autopilot"), `echo "$@" > "$HOME/args"`, `cat "$HOME/shown"`);
+  const command = autopilotCommand(pc, () => "");
+
+  await expect(command.show(6, folder)).resolves.toEqual({ fingerprint: first, text });
+
+  expect(read(join(pc.home, "args"))).toBe("show 6");
+  writeFileSync(join(pc.home, "shown"), `#6\nFingerprint: ${other}\n`);
+  await expect(command.show(6, folder)).resolves.toEqual({ problem: expect.stringContaining("can't be read") as string });
+  script(join(pc.root, "known/autopilot"), "echo 'There is no ticket #6.' >&2", "exit 1");
+  await expect(command.show(6, folder)).resolves.toEqual({ problem: "There is no ticket #6." });
 });

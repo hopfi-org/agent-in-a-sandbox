@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import * as vscode from "vscode";
@@ -8,6 +9,8 @@ import { controls, type Dialogs } from "./control.ts";
 import { follow } from "./follow.ts";
 import { panelOf, type Row } from "./panel.ts";
 import { repoOf } from "./remotes.ts";
+import { ticketControl } from "./ticket-control.ts";
+import { pageHtml, type Page } from "./ticket-page.ts";
 import { viewOf, type Item, type Outcome } from "./view.ts";
 
 // The only file that uses VS Code's API. What there is to decide is decided elsewhere, apart from the two things about
@@ -19,12 +22,13 @@ interface GitExtension {
 }
 
 const setting = "autopilot.path";
-/** VS Code provides the command that ends in `.focus` for the view. */
+/** VS Code provides the commands that end in `.focus` for the views. */
 const view = "autopilot.panel";
+const ticketView = "autopilot.ticket";
 /** Not contributed, so that only a row of the panel offers it. */
 const open = "autopilot.open";
 /** The buttons on the rows, each shown on a row with that action. */
-const buttons = { start: "autopilot.start", stop: "autopilot.stop", quit: "autopilot.quitNow" };
+const buttons = { start: "autopilot.start", stop: "autopilot.stop", quit: "autopilot.quitNow", read: "autopilot.read" };
 
 /**
  * The path that the user has set. Only the user's own or the machine's value counts, never a workspace's or a folder's.
@@ -76,8 +80,42 @@ const dialogs: Dialogs = {
   progress: (title, task) => Promise.resolve(vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title }, task)),
 };
 
-/** The side panel. */
-function panel(autopilot: Command) {
+/** The view below the panel, in which a ticket is read. What is typed there reaches `receive`. */
+function ticketPages(receive: (message: unknown) => void) {
+  let page: Page = { kind: "empty" };
+  let shown: vscode.WebviewView | undefined;
+  const draw = () => {
+    if (shown) shown.webview.html = pageHtml(page, randomBytes(16).toString("base64"));
+  };
+  const provider = vscode.window.registerWebviewViewProvider(
+    ticketView,
+    {
+      resolveWebviewView(resolved) {
+        shown = resolved;
+        // No `command:` link works in it, and it can load no file (INV-8).
+        resolved.webview.options = { enableScripts: true, enableCommandUris: false, localResourceRoots: [] };
+        resolved.webview.onDidReceiveMessage(receive);
+        resolved.onDidDispose(() => {
+          shown = undefined;
+        });
+        draw();
+      },
+    },
+    // So that a reply being typed survives while the view is hidden.
+    { webviewOptions: { retainContextWhenHidden: true } },
+  );
+  return {
+    disposable: provider,
+    /** The view may only be created later, and then shows the latest page. */
+    render(next: Page) {
+      page = next;
+      draw();
+    },
+  };
+}
+
+/** The side panel. `refresh` has what it shows read again. */
+function panel(autopilot: Command, refresh: () => void) {
   let rows: Row[] = [];
   const changed = new vscode.EventEmitter<undefined>();
   const tree = vscode.window.createTreeView<Row>(view, {
@@ -94,6 +132,16 @@ function panel(autopilot: Command) {
     else if (target) await vscode.commands.executeCommand("vscode.open", vscode.Uri.file(target.path));
   });
   const control = controls({ command: autopilot, dialogs, runAction: () => findRow(rows, "run")?.action });
+  const pages = ticketPages((message) => void tickets.receive(message));
+  const tickets = ticketControl({
+    command: autopilot,
+    dialogs,
+    folder: () => windowFolder(opened()).path,
+    render: (page) => {
+      pages.render(page);
+    },
+    refresh,
+  });
   // A button gives the row itself. Only its id is taken, and what it is now is looked up.
   const idOf = (given: unknown): unknown => (typeof given === "object" && given !== null && "id" in given ? given.id : given);
   const actions = [
@@ -103,9 +151,21 @@ function panel(autopilot: Command) {
     }),
     vscode.commands.registerCommand(buttons.stop, () => control.stop()),
     vscode.commands.registerCommand(buttons.quit, () => control.quit()),
+    vscode.commands.registerCommand(buttons.read, async (given: unknown) => {
+      const found = findRow(rows, idOf(given));
+      if (found?.action !== "read") return;
+      // Not waited for before the view is there: reading takes a while.
+      const read = tickets.open(found.id);
+      await vscode.commands.executeCommand(`${ticketView}.focus`);
+      await read;
+    }),
   ];
   return {
-    disposables: [tree, command, ...actions, changed],
+    disposables: [tree, command, ...actions, changed, pages.disposable],
+    /** Another folder may be another repo. */
+    forget() {
+      tickets.clear();
+    },
     show(next: Row[]) {
       // Only if they differ, so that drawing again doesn't disturb the tree.
       if (JSON.stringify(next) === JSON.stringify(rows)) return;
@@ -157,7 +217,9 @@ export function activate(context: vscode.ExtensionContext): void {
     },
     setPath,
   );
-  const sidePanel = panel(command);
+  const sidePanel = panel(command, () => {
+    follower.restart();
+  });
   const show = (outcome: Outcome) => {
     const now = systemClock.now();
     const shown = viewOf(outcome, now, { repos: openRepos(git), version: packageJson.version });
@@ -182,7 +244,10 @@ export function activate(context: vscode.ExtensionContext): void {
     ...sidePanel.disposables,
     follower,
     vscode.workspace.onDidGrantWorkspaceTrust(restart),
-    vscode.workspace.onDidChangeWorkspaceFolders(restart),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      sidePanel.forget();
+      restart();
+    }),
     vscode.window.onDidChangeWindowState((state) => {
       const gained = state.focused && !focused;
       ({ focused } = state);

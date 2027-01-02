@@ -50,7 +50,7 @@ If tickets are open but none can be worked on, Autopilot prints a [summary](#wha
 - answered a question and applied `ready-for-agent` again
 - applied `ready-for-agent` again after a failure or a rejected pull request
 
-[`autopilot answer` and `autopilot ready`](agents/triage-labels.md#answering-and-making-ready) do both without editing labels.
+[`autopilot answer` and `autopilot ready`](agents/triage-labels.md#answering-and-making-ready) do both without editing labels, as does the [VS Code panel](vscode.md#answer-and-mark-ready).
 
 It also waits for the quota, as `autopilot run` does. Only one of the two commands can run at a time, also during a wait.
 

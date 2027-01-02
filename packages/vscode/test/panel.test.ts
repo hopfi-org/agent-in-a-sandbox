@@ -26,8 +26,11 @@ const waiting = {
   pullRequests: [pull, { ...pull, number: 102, url: "https://github.com/owner/repo/pull/102", ticket: 7, draft: true }],
   questions: [question],
   failures: [failure],
+  unapproved: [],
 } satisfies Waiting;
 const nothing: Waiting = { ...waiting, pullRequests: [], questions: [], failures: [] };
+const fresh = { ticket: 8, title: "Make a thing", url: "https://github.com/owner/repo/issues/8", rejected: null };
+const turnedDown = { ...fresh, ticket: 9, url: "https://github.com/owner/repo/issues/9", rejected: "https://github.com/owner/repo/pull/90" };
 const idle: Status = { version: "0.5.0", active: false, run: null };
 
 const rowsOf = (status: Partial<Status>, place: Place = "folder") => panelOf({ status: { ...idle, ...status } }, now, place);
@@ -64,6 +67,19 @@ test("what waits is listed in groups with counts, and links to GitHub", () => {
   expect(find(rows, "failure:5")).toMatchObject({ label: "#5: The gate failed.", open: { kind: "web", url: failure.url } });
 });
 
+test("rejected tickets and those not yet approved have groups of their own, also during a run", () => {
+  const shown = { ...nothing, unapproved: [fresh, turnedDown] };
+  for (const rows of [rowsOf({ waiting: shown }), rowsOf({ active: true, run, waiting: shown })]) {
+    expect(rows.slice(1).map(({ label, description }) => `${label} ${String(description)}`)).toEqual(["Rejected tickets 1", "Not yet approved 1"]);
+    expect(find(rows, "unapproved:8")).toMatchObject({ label: "#8: Make a thing", open: { kind: "web", url: fresh.url } });
+    expect(find(rows, "rejected:9")).toMatchObject({ label: "#9: Make a thing", open: { kind: "web", url: turnedDown.rejected } });
+  }
+});
+
+test("questions and the tickets that can be made ready can be read here", () => {
+  expect(actions(rowsOf({ waiting: { ...waiting, unapproved: [fresh, turnedDown] } }))).toEqual(["question:4 read", "failure:5 read", "rejected:9 read", "unapproved:8 read"]);
+});
+
 test("an empty group is left out", () => {
   expect(labels(rowsOf({ waiting: { ...nothing, questions: [question] } })).slice(1)).toEqual(["Open questions"]);
 });
@@ -78,7 +94,7 @@ test("ids are unique and stay the same", () => {
 test.each([
   ["GitHub hasn't been read", { waiting: null }, "Looking at GitHub…"],
   ["nothing waits", { waiting: nothing }, "Nothing waits for you in owner/repo."],
-  ["GitHub can't be read", { waiting: { repo: null, error: "It is down.", pullRequests: null, questions: null, failures: null } }, "GitHub couldn't be read: It is down."],
+  ["GitHub can't be read", { waiting: { repo: null, error: "It is down.", pullRequests: null, questions: null, failures: null, unapproved: null } }, "GitHub couldn't be read: It is down."],
   ["there is no repo", {}, "This folder is in no Git repo."],
 ])("if %s, one row says it", (_case, status, label) => {
   expect(labels(rowsOf(status)).slice(1)).toEqual([label]);
@@ -143,7 +159,8 @@ test("no text from the command makes an icon or a new line", () => {
   const rows = [
     ...rowsOf({ active: true, run: { ...run, repo: bad, step: { ...run.step, name: bad }, quota: [{ name: bad, usedPercent: 1, resetsAt: null }], log: `/${bad}` }, waiting: { ...waiting, repo: bad, failures: [{ ...failure, reason: bad }] } }),
     ...rowsOf({ waiting: { ...nothing, repo: bad } }),
-    ...rowsOf({ waiting: { repo: null, error: bad, pullRequests: null, questions: null, failures: null } }),
+    ...rowsOf({ waiting: { repo: null, error: bad, pullRequests: null, questions: null, failures: null, unapproved: null } }),
+    ...rowsOf({ waiting: { ...nothing, unapproved: [{ ...fresh, title: bad }, { ...turnedDown, title: bad }] } }),
   ];
   for (const { label, description = "", tooltip } of flat(rows)) {
     expect(`${label}${description}`).not.toMatch(/\$\(|[\n\u202e]/);
@@ -192,7 +209,7 @@ test.each<[string, Ready | null | undefined, string[]]>([
 });
 
 test("that GitHub can't be read is said only once", () => {
-  const waiting: Waiting = { repo: null, error: "It is down.", pullRequests: null, questions: null, failures: null };
+  const waiting: Waiting = { repo: null, error: "It is down.", pullRequests: null, questions: null, failures: null, unapproved: null };
 
   expect(labels(rowsOf({ waiting, ready: { ...unready, error: "It is down." } })).slice(1)).toEqual(["GitHub couldn't be read: It is down."]);
 });

@@ -486,6 +486,7 @@ const waitingGitHub = (): GitHub => ({
   pullRequests: [pull(ownBranch(3)), pull(ownBranch(6), { draft: true })],
 });
 
+const issueUrl = (number: number) => `https://github.com/owner/repo/issues/${String(number)}`;
 const pullUrl = (number: number) => `https://github.com/owner/repo/pull/${String(number)}`;
 const commentUrl = (ticket: number) => `https://github.com/owner/repo/issues/${String(ticket)}#issuecomment-1`;
 const allThree = {
@@ -497,6 +498,7 @@ const allThree = {
   ],
   questions: [{ ticket: 4, question: "Which colour?", url: commentUrl(4) }],
   failures: [{ ticket: 5, reason: "The gate failed.", url: commentUrl(5) }],
+  unapproved: [],
 };
 
 /** What waits and what is ready according to GitHub like this, with this configuration on `main`. */
@@ -536,6 +538,39 @@ test.each<[string, Parameters<typeof readyIssue>[0]]>([
   ["a ticket with neither label", { labels: [], comments: [asking("Which colour?")] }],
 ])("leaves out %s", async (_case, changes) => {
   expect(await waitingOn(gitHubWith(changes))).toMatchObject({ error: null, questions: [], failures: [] });
+});
+
+const unapproved = (rejected: string | null = null) => [{ ticket: 3, title: "Make a thing", url: issueUrl(3), rejected }];
+const rejectedPull = { ...gitHubWith(), pullRequests: [pull(ownBranch(3), { open: false, closedAt: "2026-03-01T00:00:00Z" })] };
+
+test.each<[string, GitHub, string | null]>([
+  ["a new ticket", gitHubWith({ labels: [], labeled: [] }), null],
+  ["a new ticket with open blockers", gitHubWith({ labels: [], labeled: [], blockedBy: [{ number: 9, state: "OPEN" }] }), null],
+  ["a ticket that an outsider labelled", gitHubWith({ labeled: [{ label: "ready-for-agent", actor: outsider }] }), null],
+  ["a failed ticket that lost its labels", gitHubWith({ labels: [], comments: [gaveUp("The gate failed.")] }), null],
+  ["a ticket whose pull request was rejected", rejectedPull, pullUrl(101)],
+])("lists %s as not yet approved", async (_case, github, rejected) => {
+  expect(await waitingOn(github)).toMatchObject({ unapproved: unapproved(rejected), questions: [], failures: [] });
+});
+
+test.each<[string, GitHub]>([
+  ["that lacks a heading", gitHubWith({ labels: [], body: "A thing." })],
+  ["that an outsider wrote", gitHubWith({ labels: [], author: outsider })],
+  ["that an outsider edited", gitHubWith({ labels: [], editors: [outsider] })],
+  ["that is closed", gitHubWith({ labels: [], state: "CLOSED" })],
+  ["with an open pull request", { ...gitHubWith({ labels: [] }), pullRequests: [pull(ownBranch(3))] }],
+  ["that is ready", gitHubWith()],
+  ["that is ready but blocked", gitHubWith({ blockedBy: [{ number: 9, state: "OPEN" }] })],
+  ["that waits with a question", gitHubWith({ ...blocked, comments: [asking("Which colour?")] })],
+  ["that failed", gitHubWith({ ...blocked, comments: [gaveUp("The gate failed.")] })],
+])("lists no ticket %s as not yet approved", async (_case, github) => {
+  expect(await waitingOn(github)).toMatchObject({ error: null, unapproved: [] });
+});
+
+test("lists the tickets that aren't approved in the order of their numbers", async () => {
+  const fresh = readyIssue({ labels: [], labeled: [] });
+
+  expect(await waitingOn({ ...gitHubWith(), issues: { 12: fresh, 7: fresh } })).toMatchObject({ unapproved: [{ ticket: 7 }, { ticket: 12 }] });
 });
 
 test("lists a ticket with an open pull request only as that, and one whose labels couldn't be replaced", async () => {
@@ -612,7 +647,6 @@ test("keeps the run's part when GitHub can't be reached, and says so", async () 
   expect(shown.waiting.error).toContain("error connecting to api.github.com");
 });
 
-const issueUrl = (number: number) => `https://github.com/owner/repo/issues/${String(number)}`;
 const models = { planning: "sonnet", implementation: "sonnet", review: "sonnet" };
 const noneReady = { repo: "github.com/owner/repo", error: null, specs: [], tickets: [], models, mergePolicy: "human" };
 /** What is ready with the ticket of `gitHubWith`. */
