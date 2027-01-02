@@ -14,7 +14,7 @@ import { RunStatus, stepNames, type RunRecord } from "../src/run-status.ts";
 import type { Step, StepResult } from "../src/runner.ts";
 import { Trouble } from "../src/trouble.ts";
 import { emptyDirectory } from "./autopilot.ts";
-import { claudeSaying, gitHubDirectly, printing, testLog } from "./direct.ts";
+import { claudeSaying, gitHubDirectly, printing, testLog, reviewed } from "./direct.ts";
 import { fakeClock, fakeParts, fakeQuota, fakeReader, fakeRunner, heldClock } from "./fakes.ts";
 import { InProcess } from "./in-process.ts";
 import { standInPrograms } from "./stand-ins/in-process.ts";
@@ -324,7 +324,7 @@ test("names the ticket, repo, step, start, quota and log of a run at each step o
   const fake = fakeRunner({
     planning: good(undefined),
     implementation: good({ status: "finished" }),
-    review: (_step: Step, count: number) => good({ findings: count === 1 ? [finding] : [] }),
+    review: (step: Step, count: number) => reviewed(step, count === 1 ? [finding] : []),
     fix: good({ answers: [{ finding: 1, fixed: true }] }),
   });
   const runner: typeof fake = {

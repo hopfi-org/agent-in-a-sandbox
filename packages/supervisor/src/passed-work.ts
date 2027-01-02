@@ -1,16 +1,32 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import type { PassedAttempt } from "./attempt.ts";
-import type { ReviewResults, Unresolved } from "./review.ts";
+import { foundBy, type ReviewResults, type Unresolved } from "./review.ts";
 import { complain } from "./say.ts";
 import type { Verdict } from "./verdict.ts";
 import { writeWhole } from "./write-file.ts";
 
-/** How a finished fix round ended. */
+/** How the fix of a finished round ended. */
 export type FinishedFix =
   /** Its work isn't used. The branch is where that is, if it could be fetched. */
-  | { dropped: string; branch?: string; /** What the author gave a reason for not fixing, if that is known. */ unresolved?: Unresolved[] }
+  | {
+      dropped: string;
+      branch?: string;
+      /** The end of what the gate printed, if that is why. */
+      gateOutput?: string;
+      /** What the author gave a reason for not fixing, if that is known. */
+      unresolved?: Unresolved[];
+    }
   /** Its work is used, and this is the passing verdict on it. */
   | { verdict: Verdict; unresolved: Unresolved[] };
+
+/** A fix round that has ended, and what the reviews after it say so far. */
+export interface FixRound {
+  fix: FinishedFix;
+  /** The reviews of this round's commits. Kept apart, so that no review counts for commits it hasn't seen. */
+  reviews: ReviewResults;
+  /** The numbers of the earlier findings that one of those reviews said are fixed. */
+  fixed: number[];
+}
 
 /** Work that passed, and what has been done with it so far: all that a later run needs to continue. */
 export interface PassedWork {
@@ -22,9 +38,8 @@ export interface PassedWork {
   attempt: PassedAttempt;
   /** The reviews of the attempt's commits. */
   first: ReviewResults;
-  fix?: FinishedFix;
-  /** The reviews of the fixed commits. Kept apart, so that no review counts for commits it hasn't seen. */
-  second: ReviewResults;
+  /** The fix rounds that have ended, in order. */
+  rounds: FixRound[];
   /** Only there while its pull request is to be merged without a human. */
   merge?: PendingMerge;
 }
@@ -40,8 +55,42 @@ export interface PendingMerge {
 }
 
 /** The commit that a pull request for this work would be opened for, as far as is known. */
-export const currentTip = ({ attempt, fix }: PassedWork): string =>
-  fix !== undefined && "verdict" in fix ? fix.verdict.tip : attempt.verdict.tip;
+export const currentTip = ({ attempt, rounds }: Pick<PassedWork, "attempt" | "rounds">): string =>
+  rounds.map(({ fix }) => fix).findLast((fix) => "verdict" in fix)?.verdict.tip ?? attempt.verdict.tip;
+
+/** Work as it was kept, also by a version that had one fix round: `fix` was that, and `second` the reviews after it. */
+type Kept = Omit<PassedWork, "rounds"> & { rounds?: FixRound[]; fix?: FinishedFix; second?: ReviewResults };
+
+/** Throws if what was kept can't be made into what this version continues. */
+function upToDate(kept: unknown): PassedWork {
+  const { fix, second, ...work } = kept as Kept;
+  // The file may hold anything.
+  const { attempt, first } = work as { attempt?: { verdict?: { tip?: unknown } }; first?: unknown };
+  const usable = typeof attempt?.verdict?.tip === "string" && typeof first === "object";
+  if (!usable) throw new Error("It isn't passed work.");
+  if (work.rounds !== undefined) {
+    if (!Array.isArray(work.rounds)) throw new Error("Its fix rounds aren't a list.");
+    return { ...work, rounds: work.rounds };
+  }
+  if (fix === undefined) return { ...work, rounds: [] };
+  if ("dropped" in fix) return { ...work, rounds: [{ fix, reviews: {}, fixed: [] }] };
+  if (!("verdict" in fix) || second === undefined) throw new Error("Its fix round can't be understood.");
+  const { standards, spec, checks } = second;
+  // Reviews after a round see only its changes. So unfinished ones, which looked at all of the work, are done anew.
+  if (standards === undefined || spec === undefined || checks === undefined) {
+    return { ...work, rounds: [{ fix, reviews: {}, fixed: [] }] };
+  }
+  // Finished, they replace the first ones: what they didn't report again is fixed.
+  const fixed = foundBy(work.first).filter(({ level }) => level === "must fix").map((_finding, index) => index + 1);
+  // A finding that repeats one with the author's reason is that one, which stays.
+  const reviews: ReviewResults = Object.fromEntries(
+    Object.entries(second).map(([review, result]) => [
+      review,
+      result === "missing" ? result : result.filter((finding) => finding.level === "note" || !("repeats" in finding)),
+    ]),
+  );
+  return { ...work, rounds: [{ fix, reviews, fixed }] };
+}
 
 /**
  * Where a ticket's passed work is kept on the host until its pull request is
@@ -50,7 +99,7 @@ export const currentTip = ({ attempt, fix }: PassedWork): string =>
  * the work at hand.
  */
 export class PassedWorkFile {
-  private readonly path: string;
+  readonly path: string;
 
   constructor(path: string) {
     this.path = path;
@@ -58,7 +107,7 @@ export class PassedWorkFile {
 
   read(): PassedWork | undefined {
     try {
-      return existsSync(this.path) ? (JSON.parse(readFileSync(this.path, "utf8")) as PassedWork) : undefined;
+      return existsSync(this.path) ? upToDate(JSON.parse(readFileSync(this.path, "utf8"))) : undefined;
     } catch (error) {
       complain(`Earlier work can't be continued, because ${this.path} can't be read: ${(error as Error).message}`);
       return undefined;

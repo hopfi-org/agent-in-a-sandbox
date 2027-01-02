@@ -3,9 +3,11 @@ import type { AttemptInput, PassedAttempt } from "./attempt.ts";
 import { git } from "./git.ts";
 import { interruptedText } from "./interruption.ts";
 import { agentFiles } from "./kit.ts";
+import { codeBlock } from "./markdown.ts";
 import type { Programs } from "./process.ts";
 import { passedWorkShare, pauseAfterUsedUp, type Pause } from "./quota.ts";
-import { findingText, type Finding } from "./review.ts";
+import { findingText } from "./review.ts";
+import { maxRounds, type DroppedFix, type Numbered } from "./rounds.ts";
 import type { Parts, StepResult } from "./runner.ts";
 import { allowHosts, createSandbox, removeSandbox, sandboxName } from "./sandbox.ts";
 import type { Ticket } from "./ticket.ts";
@@ -13,7 +15,7 @@ import { fetchWork, setIdentity } from "./work.ts";
 
 /** What the agent says about one finding. */
 export interface Answer {
-  /** The finding's number, counted from 1. */
+  /** The finding's number, which it keeps through all rounds. */
   finding: number;
   fixed: boolean;
   /** Why it isn't fixed, if the agent said so. */
@@ -59,7 +61,13 @@ const resultSchema = {
 interface FixInput extends AttemptInput {
   attempt: PassedAttempt;
   /** What must be fixed. */
-  findings: Finding[];
+  findings: Numbered[];
+  /** The commits that passed last, which the round starts from. */
+  from: string;
+  /** The round, counted from 1. */
+  round: number;
+  /** Why the round before was dropped, if it was. */
+  dropped?: DroppedFix | undefined;
   parts: Parts;
 }
 
@@ -68,7 +76,7 @@ interface FixInput extends AttemptInput {
  * the commits that passed. The sandbox is deleted only once there is nothing in
  * it that the host doesn't have.
  */
-export async function runFix({ ticket, clone, config, sbx, log, attempt, findings, parts }: FixInput): Promise<FixResult> {
+export async function runFix({ ticket, clone, config, sbx, log, attempt, findings, from, round, dropped, parts }: FixInput): Promise<FixResult> {
   const interrupted = () => sbx.interrupted.aborted;
   if (interrupted()) return { kind: "stopped", reason: interruptedText, kept: "" };
 
@@ -86,16 +94,16 @@ export async function runFix({ ticket, clone, config, sbx, log, attempt, finding
     created = true;
     sbx.interrupted.throwIfAborted();
     await allowHosts(sbx, log, sandbox, [...runner.hosts, ...config.allowedHosts]);
-    await sbx.callOrThrow(["exec", sandbox, "git", "checkout", "--quiet", "-b", branch, attempt.verdict.tip]);
+    await sbx.callOrThrow(["exec", sandbox, "git", "checkout", "--quiet", "-b", branch, from]);
     await setIdentity(sbx, sandbox);
 
-    log.record("fix.started", { branch, findings });
+    log.record("fix.started", { branch, round, findings });
     mayHoldWork = true;
     step = await runner.run({
       name: "fix",
       sandbox,
       model: config.implementationModel,
-      prompt: fixPrompt(ticket, attempt.base, findings),
+      prompt: fixPrompt(ticket, attempt.base, findings, round, dropped),
       resultSchema,
       seconds: config.timeLimitMinutes * 60,
     }, { sbx, log });
@@ -180,13 +188,25 @@ function readAnswers(result: unknown): Answer[] | null {
   });
 }
 
-const fixPrompt = (ticket: Ticket, base: string, findings: Finding[]) =>
-  `Resolve the findings on the work done on the ticket below. First read ${agentFiles}/skills/fix/SKILL.md and follow it. ` +
-  `The base commit is ${base}: the work so far is \`${base}..HEAD\`. ` +
-  `Commit your work before you return a result: what isn't committed is lost.
+function fixPrompt(ticket: Ticket, base: string, findings: Numbered[], round: number, dropped: DroppedFix | undefined): string {
+  return `Resolve the findings on the work done on the ticket below. First read ${agentFiles}/skills/fix/SKILL.md and follow it. ` +
+    `The base commit is ${base}: the work so far is \`${base}..HEAD\`. ` +
+    `This is fix round ${String(round)} of ${String(maxRounds)}, which takes the place of what the skill says about this being the only chance. ` +
+    `Commit your work before you return a result: what isn't committed is lost.
 
-${ticketText(ticket)}
+${ticketText(ticket)}${dropped ? droppedText(dropped) : ""}
 
 # The findings
 
-${findings.map((finding, index) => findingText(index + 1, finding)).join("\n\n")}`;
+${findings.map(({ number, finding }) => findingText(number, finding)).join("\n\n")}`;
+}
+
+function droppedText({ round, reason, gateOutput }: DroppedFix): string {
+  const output = gateOutput?.trim() ?? "";
+  const printed = output === "" ? "" : `\n\nThis is the end of what the gate printed:\n\n${codeBlock(output)}`;
+  return `
+
+# The fix that was dropped
+
+The work of fix round ${String(round)} was dropped, and your branch starts without it. Don't make the same mistake. The reason: ${reason}${printed}`;
+}

@@ -23,7 +23,7 @@ The setting `mergePolicy` in `autopilot.config.json` on `main` decides, for `aut
 
 Autopilot merges a pull request right after opening it, if all of this is true:
 
-- It isn't a draft: the gate passed on exactly its commits, and all three reviews of them finished without a finding that must be fixed.
+- It isn't a draft: the gate passed on exactly its commits, all reviews finished, and no finding that must be fixed is left.
 - It changes no protected path, not even one that its ticket allows.
 - It doesn't change the gate script, `autopilot.config.json` or any of the `gateFiles`. The gate runs with the versions from `main`, so it says nothing about the changed ones.
 - It holds everything that was on `main` when the work started, and `main` hasn't moved since. So what was tested is what `main` becomes.
@@ -71,9 +71,19 @@ The summary is also saved as a Markdown file next to the event log, under the sa
 
 When Autopilot starts waiting for you, macOS shows one notification with the number of things to do. The next one comes only after a ticket was worked on in between, also if that ticket was refused afterwards. Waiting for the quota or for trouble to pass sends none, and neither does the end of the command. If a notification can't be shown, the event log says why and the command goes on. See [Setting up](setup.md#5-allow-notifications) if none appear.
 
+## Reviews and fix rounds
+
+Work that passed is reviewed three times: coding standards, match with the spec, and weakened checks. While something must be fixed, an agent gets a fix round for it, up to three rounds. The gate runs on what it made, and the result is reviewed. Only the first reviews look at the whole work. Later ones say which of the earlier findings are still open, and add new ones only for what that round changed.
+
+A fix that fails the gate, changes a protected path or gets no verdict is dropped. It counts as a round, and the next one starts from the last commits that passed. A round that commits nothing counts too.
+
+The pull request says how many rounds there were and what is still open. It is a draft if a finding is still open after three rounds, if a review didn't finish, or if a fix agent gave a reason for not fixing a finding: that one is for you to decide.
+
 ## When something fails
 
-Trouble with the network, GitHub, `sbx` or the agent program doesn't end the command. Autopilot prints the reason, waits and tries again: after 1 minute at first, then after twice as long each time, up to 15 minutes. It reads everything again after each pause. Work that has already passed isn't done again; only its missing reviews, fix round, pull request or merge are.
+A gate that fails and names a network error, such as `ECONNRESET`, runs once more in a new sandbox, and the second run decides. This holds for attempts and fix rounds.
+
+Trouble with the network, GitHub, `sbx` or the agent program doesn't end the command. Autopilot prints the reason, waits and tries again: after 1 minute at first, then after twice as long each time, up to 15 minutes. It reads everything again after each pause. Work that has already passed isn't done again; only its missing reviews, fix rounds, pull request or merge are.
 
 A question that couldn't be posted on its ticket is kept and posted later, also after a restart, without a new attempt. If the ticket was changed or made ready again meanwhile, the question is dropped and the ticket gets a new attempt. A new comment from a collaborator counts as a change.
 

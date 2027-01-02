@@ -102,6 +102,8 @@ A question that couldn't be posted yet isn't listed. The next run posts it.
 | `waiting-for-user` | waiting for [something you have to do](work.md#what-it-waits-for) |
 | `stopping` | ending, after an interruption or once the outcome is known |
 
+With fix rounds, `fix-round`, `verdict` and `reviews` come up again for each one.
+
 ## Limits
 
 A run is active exactly while its process is alive, also after it was killed. Sometimes nothing is known about an active run. It then says so, and `--json` gives `"active": true` with `"run": null`:
