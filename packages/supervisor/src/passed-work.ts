@@ -25,6 +25,18 @@ export interface PassedWork {
   fix?: FinishedFix;
   /** The reviews of the fixed commits. Kept apart, so that no review counts for commits it hasn't seen. */
   second: ReviewResults;
+  /** Only there while its pull request is to be merged without a human. */
+  merge?: PendingMerge;
+}
+
+/** What a later run needs to finish a merge. It is kept from before the pull request opens until the merge is over. */
+export interface PendingMerge {
+  /** The ticket's title. */
+  title: string;
+  /** The highest number of any pull request from before ours was opened, or 0. */
+  after: number;
+  /** Ours. Missing if the run was stopped before it knew the number. */
+  pullRequest?: number;
 }
 
 /** The commit that a pull request for this work would be opened for, as far as is known. */
@@ -33,8 +45,9 @@ export const currentTip = ({ attempt, fix }: PassedWork): string =>
 
 /**
  * Where a ticket's passed work is kept on the host until its pull request is
- * open. Nothing here throws: trouble with the file must cost at most the
- * chance to continue, never the work at hand.
+ * open, or merged if Autopilot does that. Unless its name says so, nothing here
+ * throws: trouble with the file must cost at most the chance to continue, never
+ * the work at hand.
  */
 export class PassedWorkFile {
   private readonly path: string;
@@ -52,9 +65,26 @@ export class PassedWorkFile {
     }
   }
 
+  /** Whether it holds a merge to finish. A file that can't be read is left for `read` to report. */
+  hasMerge(): boolean {
+    try {
+      return existsSync(this.path) && (JSON.parse(readFileSync(this.path, "utf8")) as PassedWork).merge !== undefined;
+    } catch {
+      return false;
+    }
+  }
+
+  saveOrThrow(work: PassedWork): void {
+    writeWhole(this.path, JSON.stringify(work));
+  }
+
+  deleteOrThrow(): void {
+    rmSync(this.path, { force: true });
+  }
+
   save(work: PassedWork): void {
     try {
-      writeWhole(this.path, JSON.stringify(work));
+      this.saveOrThrow(work);
     } catch (error) {
       complain(`If this run is stopped, a later one may not continue its work: ${(error as Error).message}`);
     }
@@ -62,7 +92,7 @@ export class PassedWorkFile {
 
   delete(): void {
     try {
-      rmSync(this.path, { force: true });
+      this.deleteOrThrow();
     } catch (error) {
       complain(`${this.path} is no longer needed, but could not be deleted: ${(error as Error).message}`);
     }

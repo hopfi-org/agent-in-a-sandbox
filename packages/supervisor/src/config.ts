@@ -11,7 +11,8 @@ export interface Config {
   /** Files the gate reads its settings from. The verdict takes them from `main`. */
   gateFiles: string[];
   allowedHosts: string[];
-  mergePolicy: "human";
+  /** Who merges passing work. */
+  mergePolicy: "human" | "auto";
   timeLimitMinutes: number;
   failedAttemptLimit: number;
   /** From this share of any quota window, no attempt starts. */
@@ -57,7 +58,7 @@ const rules: Record<keyof Config, Rule> = {
   protectedPaths: pathList,
   gateFiles: pathList,
   allowedHosts: nonEmptyStringList,
-  mergePolicy: { expected: `"human"`, accepts: (value) => value === "human" },
+  mergePolicy: { expected: `"human" or "auto"`, accepts: (value) => value === "human" || value === "auto" },
   timeLimitMinutes: { expected: "a positive number", accepts: isPositive },
   failedAttemptLimit: {
     expected: "a positive whole number",

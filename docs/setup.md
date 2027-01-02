@@ -111,6 +111,23 @@ Nothing to set up here. Autopilot keeps the Mac awake while it works and while i
 
 **A closed lid still puts the Mac to sleep.** Leave it open when you want Autopilot to work.
 
+## 7. Let Autopilot merge, if you want
+
+By default, every pull request waits for you. With the merge policy `auto`, Autopilot [merges what passed everything](work.md#who-merges), so that it can work through a spec at night. A mistake that neither the tests nor the reviews notice then reaches `main` without anyone having looked, and later tickets build on it.
+
+Do this for each target repo in which you want it:
+
+1. List the gate script, its settings and whatever else only you should change in `protectedPaths`, such as `.github/`. Autopilot never merges changes to these.
+2. On GitHub, allow squash merging in the repo's settings. Your `gh` login needs write access.
+3. Check the rules for `main`. If they require a review or a CI check, GitHub refuses the merge, because Autopilot doesn't wait for either. Each pull request then stays open for you.
+4. Add this to `autopilot.config.json` and bring it to `main` through a pull request:
+
+   ```json
+   "mergePolicy": "auto"
+   ```
+
+Only the setting on `main` counts. To turn it off, set it to `human` there.
+
 ## Next
 
 Once Autopilot is [installed](releases.md), you can check the whole setup with a real ticket in a throwaway repo: run the [live check](live-check.md). To have Autopilot work through a whole spec, see [Working through a spec](work.md).

@@ -56,7 +56,7 @@ Each target repo has an `autopilot.config.json`. The user can override the model
 | Gate | The one script that must succeed | None, required |
 | Protected paths | What an attempt may not change | None |
 | Allowed hosts | Hosts a sandbox may reach besides those the runner needs | None |
-| Merge policy | Who merges: `human`, or `auto` for [Autopilot itself](adr/0011-autopilot-merges-what-passed-everything.md) (planned for v0.4.0) | `human` |
+| Merge policy | Who merges: `human`, or `auto` for [Autopilot itself](adr/0011-autopilot-merges-what-passed-everything.md) | `human` |
 | Time limit | Longest the agent may work in one attempt; each verdict's gate and the fix round may take as long again | 60 minutes |
 | Attempt limit | Failed attempts before a human is asked | 2 |
 | Quota limit (`quotaLimitPercent`) | Share of any quota window from which no new attempt starts, so that the user keeps the rest; reviews and fix rounds of work that passed still start | 90% |

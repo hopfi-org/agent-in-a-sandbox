@@ -21,6 +21,8 @@ export interface Outcome {
   unsettled?: true;
   /** The ticket it is about, if the command works on several. */
   ticket?: number;
+  /** The URL of the pull request that was merged, also if something after that is still to be done. */
+  merged?: string;
   /** What the summary says about the ticket from now on. */
   entry?: Entry;
 }

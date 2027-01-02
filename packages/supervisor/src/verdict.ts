@@ -20,6 +20,8 @@ export interface Verdict {
   changes: Change[];
   /** The changes to protected paths. In a pass, the ticket allows them all. */
   protectedChanges: Change[];
+  /** The changes to files that the gate took from the base commit, so that it didn't see the changes. */
+  replacedChanges: Change[];
   /** The verdict's sandbox, if it couldn't be deleted. */
   keptSandbox?: string;
 }
@@ -48,14 +50,16 @@ async function judge(input: VerdictInput): Promise<Verdict> {
   const { programs } = input.sbx;
   const tip = await git(programs, clone, "rev-parse", branch);
   if ((await git(programs, clone, "rev-list", "--count", `${base}..${tip}`)) === "0") {
-    return { passed: false, reason: "The attempt has no commits.", tip, changes: [], protectedChanges: [] };
+    return { passed: false, reason: "The attempt has no commits.", tip, changes: [], protectedChanges: [], replacedChanges: [] };
   }
 
   const links = await linksIn(programs, clone, base);
   const changes = await readChanges(programs, clone, base, tip);
   const protectedPaths = followLinks(config.protectedPaths, links);
   const protectedChanges = changes.filter(({ path }) => isUnder(path, protectedPaths));
-  const judged = { tip, changes, protectedChanges };
+  const fromMain = followLinks([config.gate, configFileName, ...config.gateFiles], links);
+  const replacedChanges = changes.filter(({ path }) => isUnder(path, fromMain));
+  const judged = { tip, changes, protectedChanges, replacedChanges };
   const forbidden = protectedChanges
     .map(({ path }) => path)
     .filter((path) => !isUnder(path, ticket.allowedProtectedPaths));
@@ -64,7 +68,6 @@ async function judge(input: VerdictInput): Promise<Verdict> {
     return { passed: false, reason, ...judged };
   }
 
-  const fromMain = followLinks([config.gate, configFileName, ...config.gateFiles], links);
   const { exitCode, timedOut, output, keptSandbox } = await runGate(input, tip, fromMain);
   const passed = exitCode === 0;
   const reason = timedOut

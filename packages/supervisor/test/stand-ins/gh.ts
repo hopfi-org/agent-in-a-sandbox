@@ -1,9 +1,10 @@
 /**
  * Stands in for GitHub's `gh`. It answers only the reads the supervisor and the
  * live check need, in the shapes that `gh` 2.83 and GitHub's APIs returned when
- * tried. The only writes it knows are opening a pull request, commenting on a
- * ticket, changing its labels, and opening and editing one, and for the live
- * check, closing a ticket or a pull request. Anything else fails.
+ * tried. The only writes it knows are opening and squash-merging a pull request,
+ * commenting on a ticket, changing its labels, and opening, editing and closing
+ * one, and for the live check, closing a ticket or a pull request. Anything else
+ * fails.
  */
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -44,7 +45,11 @@ export interface PullRequest {
   open: boolean;
   merged?: boolean;
   closedAt?: string;
+  /** What `main` was moved to when it was merged. */
+  mergeCommit?: string;
   head: string;
+  /** The last commit of its branch when it was closed. While it is open, the branch says that. */
+  commit?: string;
   /** The repo its branch is in; null if that is gone. */
   from: string | null;
   base: string;
@@ -68,6 +73,23 @@ export interface GitHub {
    * lost, or the supervisor is killed, or the event log can't be written any more.
    */
   trouble?: "refused" | "answer lost" | "killed" | "log broken" | undefined;
+  /** What goes wrong when a pull request is merged. */
+  merging?: {
+    /** GitHub answers with this message and doesn't merge. */
+    fails?: string;
+    /** It is merged, but then this happens. */
+    then?: "answer lost" | "killed";
+    /** Only the first time. */
+    once?: boolean;
+  } | undefined;
+  /** Someone else pushes a commit, once: right after a pull request was opened, or right before one is merged. */
+  pushedMeanwhile?: { when: "opened" | "merging"; to: "main" | "branch" };
+  /** GitHub hasn't found out yet whether a pull request can be merged. */
+  mergeableUnknown?: boolean;
+  /** GitHub closes the ticket of a merged pull request at once, and not only some time later. */
+  closesTickets?: boolean;
+  /** Closing a ticket fails. */
+  closingFails?: boolean;
   /** Every call takes long enough to be interrupted in it. */
   slow?: boolean;
   /** Label changes that fail. */
@@ -104,6 +126,24 @@ export const gh = standIn(async (call) => {
   appendFileSync(join(state, "calls.jsonl"), `${JSON.stringify(args)}\n`);
 
   const pullRequests = github.pullRequests ?? [];
+  const inRemote = async (...command: string[]) =>
+    (await need(call, "git", ["-C", env["STANDIN_REMOTE"] ?? "", "-c", "user.name=GitHub", "-c", "user.email=gh@localhost", ...command])).trim();
+  /** The last commit of each pull request, oldest first. Some tests make up one without a branch. */
+  async function tips(): Promise<string[]> {
+    if (pullRequests.length === 0) return [];
+    const refs = (await inRemote("for-each-ref", "--format=%(refname:lstrip=2) %(objectname)", "refs/heads")).split("\n");
+    const branches = new Map(refs.map((line) => line.split(" ") as [string, string]));
+    return pullRequests.map(({ open, commit, head }) => (open ? undefined : commit) ?? branches.get(head) ?? "0".repeat(40));
+  }
+  async function pushMeanwhile(when: "opened" | "merging", branch: string) {
+    if (github.pushedMeanwhile?.when !== when) return;
+    const ref = `refs/heads/${github.pushedMeanwhile.to === "main" ? "main" : branch}`;
+    const commit = await inRemote("commit-tree", `${ref}^{tree}`, "-p", ref, "-m", "Someone else's");
+    await inRemote("update-ref", ref, commit);
+    delete github.pushedMeanwhile;
+    save({});
+  }
+
   const pullRequestUrl = (index: number) => `https://${github.host ?? "github.com"}/owner/repo/pull/${String(101 + index)}`;
   const option = (name: string) => args[args.indexOf(name) + 1] ?? "";
 
@@ -117,7 +157,8 @@ export const gh = standIn(async (call) => {
   const fail = (message: string): never => failCall(call, 1, message);
 
   const save = (changes: Partial<GitHub>) => {
-    writeFileSync(file, JSON.stringify({ ...github, ...changes }));
+    Object.assign(github, changes);
+    writeFileSync(file, JSON.stringify(github));
   };
 
   /** The trouble that comes once something was made. */
@@ -141,6 +182,7 @@ export const gh = standIn(async (call) => {
   const isCall = (group: string, action: string, fields?: string) =>
     args[0] === group && args[1] === action && inRepo && (fields === undefined || option("--json") === fields);
   const pullRequestList = /^repos\/owner\/repo\/pulls\?state=(open|all)&per_page=100$/.exec(args.at(-1) ?? "");
+  const onePullRequest = /^repos\/owner\/repo\/pulls\/(\d+)(\/merge)?$/.exec(args.find((a) => a.startsWith("repos/")) ?? "");
   const permission = /^repos\/owner\/repo\/collaborators\/([^/]+)\/permission$/.exec(args.at(-1) ?? "");
   const issueList = /^repos\/owner\/repo\/issues\?state=(open|all)&per_page=100$/.exec(args.at(-1) ?? "");
   const issuePath = /^repos\/owner\/repo\/issues(?:\/(\d+))?$/.exec(args.find((a) => a.startsWith("repos/")) ?? "");
@@ -265,6 +307,7 @@ export const gh = standIn(async (call) => {
   } else if (args[0] === "api" && args.length === 4 && permission) {
     print({ permission: github.permissions[permission[1] ?? ""] ?? "read" });
   } else if (args[0] === "api" && args.includes("--slurp") && pullRequestList) {
+    const commits = await tips();
     const listed = pullRequests.flatMap((pull, index) => {
       if (!pull.open && pullRequestList[1] === "open") return [];
       const closed = pull.open ? null : (pull.closedAt ?? closedAt);
@@ -276,7 +319,7 @@ export const gh = standIn(async (call) => {
           closed_at: closed,
           merged_at: pull.merged ? closed : null,
           draft: pull.draft,
-          head: { ref: pull.head, repo: pull.from === null ? null : { full_name: pull.from } },
+          head: { ref: pull.head, sha: commits[index], repo: pull.from === null ? null : { full_name: pull.from } },
         },
       ];
     });
@@ -288,6 +331,41 @@ export const gh = standIn(async (call) => {
     }
     // One pull request per page, so that reading more than one page is exercised.
     print(listed.length === 0 ? [[]] : listed.map((pull) => [pull]));
+  } else if (args[0] === "api" && onePullRequest) {
+    const index = Number(onePullRequest[1]) - 101;
+    const pull = pullRequests[index] ?? fail("gh: Not Found (HTTP 404)");
+    if (onePullRequest[2] === undefined && args.length === 4) {
+      print({
+        ...{ number: 101 + index, html_url: pullRequestUrl(index), state: pull.open ? "open" : "closed", draft: pull.draft },
+        ...{ merged: pull.merged === true, merge_commit_sha: pull.mergeCommit ?? null, mergeable: github.mergeableUnknown ? null : true },
+        ...{ head: { ref: pull.head, sha: (await tips())[index] }, base: { ref: pull.base } },
+      });
+    } else if (onePullRequest[2] !== undefined && option("--method") === "PUT" && option("--input") === "-") {
+      const given = JSON.parse(call.input()) as { merge_method: string; sha: string; commit_title: string; commit_message: string };
+      await pushMeanwhile("merging", pull.head);
+      const { merging } = github;
+      if (merging?.once) delete github.merging;
+      save({});
+      if (merging?.fails !== undefined) fail(merging.fails);
+      if (given.merge_method !== "squash") fail("stand-in: only squash merges");
+      if (!pull.open || pull.draft) fail("gh: Pull Request is not mergeable (HTTP 405)");
+      const tip = await inRemote("rev-parse", `refs/heads/${pull.head}`);
+      if (given.sha !== tip) fail("gh: Head branch was modified. Review and try the merge again. (HTTP 409)");
+      const main = await inRemote("rev-parse", `refs/heads/${pull.base}`);
+      const tree = await inRemote("merge-tree", "--write-tree", main, tip);
+      const commit = await inRemote("commit-tree", tree, "-p", main, "-m", given.commit_title, "-m", given.commit_message);
+      await inRemote("update-ref", `refs/heads/${pull.base}`, commit, main);
+      const merged = { ...pull, open: false, merged: true, closedAt: new Date().toISOString(), commit: tip, mergeCommit: commit };
+      const ticket = Number(/^Closes #(\d+)$/m.exec(pull.body)?.[1]);
+      const issue = github.issues[ticket];
+      save({
+        pullRequests: pullRequests.map((other, i) => (i === index ? merged : other)),
+        ...(github.closesTickets && issue && { issues: { ...github.issues, [ticket]: { ...issue, state: "CLOSED" } } }),
+      });
+      if (merging?.then === "answer lost") fail("stand-in: connection reset");
+      if (merging?.then === "killed") await call.killSupervisor();
+      print({ sha: commit, merged: true, message: "Pull Request successfully merged" });
+    } else fail(`stand-in: unknown command ${args.join(" ")}`);
   } else if (args[0] === "api" && args.includes("--slurp") && issueList) {
     const issues = Object.entries(github.issues).map(([number, { state, title, body, author }]) => ({
       number: Number(number),
@@ -327,6 +405,12 @@ export const gh = standIn(async (call) => {
       save({ issues: { ...github.issues, [number]: { ...issue, body, editors: [...issue.editors, me] } } });
       await afterwards();
       print({ number });
+    } else if (option("--method") === "PATCH" && issuePath[1] !== undefined && Object.keys(given).join() === "state,state_reason") {
+      if (github.closingFails) fail("gh: stand-in: something went wrong (HTTP 502)");
+      const number = Number(issuePath[1]);
+      const issue = github.issues[number] ?? fail("gh: Not Found (HTTP 404)");
+      save({ issues: { ...github.issues, [number]: { ...issue, state: "CLOSED" } } });
+      print({ number });
     } else fail(`stand-in: unknown command ${args.join(" ")}`);
   } else if (args[0] === "pr" && args[1] === "create" && option("--repo") === `${host}/owner/repo` && option("--body-file") === "-") {
     if (github.trouble === "refused") fail("pull request create failed: GraphQL: stand-in refuses (createPullRequest)");
@@ -343,6 +427,7 @@ export const gh = standIn(async (call) => {
       body: call.input(),
     };
     save({ pullRequests: [...pullRequests, opened] });
+    await pushMeanwhile("opened", head);
     await afterwards();
     say(pullRequestUrl(pullRequests.length));
   } else if (isCall("label", "list", "name")) {
