@@ -77,6 +77,8 @@ export class RunStatus {
     if (this.save()) {
       try {
         this.unlock = acquireLock(recordLock(input.home));
+        // Again: `status --watch` may have looked before the record was this run's, and hears only of a change.
+        this.save();
       } catch {
         // The details stay unknown.
       }

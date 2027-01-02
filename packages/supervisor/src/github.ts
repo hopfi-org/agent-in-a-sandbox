@@ -8,7 +8,6 @@ import type {
   NewMerge,
   NewPullRequest,
   NewTicket,
-  OpenPullRequest,
   PullRequestComment,
   PullRequestState,
   TrackedComment,
@@ -175,6 +174,7 @@ interface ListedIssue {
   body: string | null;
   state: string;
   user: { login: string; type: string } | null;
+  labels: { name: string }[];
   pull_request?: object;
 }
 
@@ -211,7 +211,7 @@ function refusalOf({ stderr }: Finished): string | undefined {
 }
 
 /** GitHub, driven through the `gh` command-line tool, for the repo at `url`. */
-export async function githubTracker(url: string, log: EventLog, programs: Programs): Promise<Tracker> {
+export async function githubTracker(url: string, log: Pick<EventLog, "record">, programs: Programs): Promise<Tracker> {
   async function call(args: string[]): Promise<Finished> {
     const run = await programs.execute("gh", args);
     log.record("gh", { command: args.filter((a) => !a.startsWith("query=")), exitCode: run.exitCode });
@@ -350,7 +350,7 @@ export async function githubTracker(url: string, log: EventLog, programs: Progra
       }));
   }
 
-  const listOpenPullRequests = (): Promise<OpenPullRequest[]> => readPullRequests("open");
+  const listOpenPullRequests = () => readPullRequests("open");
   const listPullRequests = () => readPullRequests("all");
 
   /** All of one part of what was said on a pull request. */
@@ -435,9 +435,10 @@ export async function githubTracker(url: string, log: EventLog, programs: Progra
     return pages
       .flat()
       .filter((issue) => issue.pull_request === undefined)
-      .map(({ number, html_url, title, body, state, user }) => ({
+      .map(({ number, html_url, title, body, state, user, labels }) => ({
         ...{ number, url: html_url, title, body: body ?? "", open: state === "open" },
         author: user?.type === "User" ? user.login : null,
+        labels: labels.map((label) => label.name),
       }));
   }
 

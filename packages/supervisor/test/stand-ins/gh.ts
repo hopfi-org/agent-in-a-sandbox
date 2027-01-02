@@ -409,13 +409,14 @@ export const gh = standIn(async (call) => {
       print({ sha: commit, merged: true, message: "Pull Request successfully merged" });
     } else fail(`stand-in: unknown command ${args.join(" ")}`);
   } else if (args[0] === "api" && args.includes("--slurp") && issueList) {
-    const issues = Object.entries(github.issues).map(([number, { state, title, body, author }]) => ({
+    const issues = Object.entries(github.issues).map(([number, { state, title, body, author, labels }]) => ({
       number: Number(number),
       html_url: `https://${host}/owner/repo/issues/${number}`,
       state: state.toLowerCase(),
       title,
       body: body === "" ? null : body,
       user: author && { login: author.login, type: author.__typename },
+      labels: labels.map((name) => ({ name })),
     }));
     // To GitHub, every pull request is an issue too.
     const pulls = pullRequests.map(({ open, title, body }, index) => ({
@@ -425,6 +426,7 @@ export const gh = standIn(async (call) => {
       title,
       body,
       user: { login: me.login, type: me.__typename },
+      labels: [],
       pull_request: { html_url: pullRequestUrl(index) },
     }));
     const listed = [...issues, ...pulls].filter(({ state }) => issueList[1] === "all" || state === "open").reverse();

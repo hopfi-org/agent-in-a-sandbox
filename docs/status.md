@@ -3,15 +3,18 @@
 ```
 autopilot status
 autopilot status --json
+autopilot status --json --watch
 ```
 
-It shows the active run, if there is one: the ticket or spec, the repo, what it is doing and since when, how much of the quota is used and where the event log is. It works from any folder, needs no configuration, GitHub or `sbx`, and changes nothing.
+It shows the active run, if there is one: the ticket or spec, the repo, what it is doing and since when, how much of the quota is used and where the event log is. It works from any folder, needs no configuration or `sbx`, and changes nothing.
+
+In a Git repo, it also lists [what waits for you](#what-waits-for-you) there. Only that part needs GitHub.
 
 The [VS Code extension](vscode.md) shows the same in the status bar.
 
 Without `--json` it prints this for a person, with times in your time zone. Programs should use `--json`.
 
-The exit code is 0, whether a run is active or not. It is 1 if the command was typed wrong.
+The exit code is 0, whether a run is active or not, and also if GitHub can't be read. It is 1 if the command was typed wrong.
 
 ## JSON
 
@@ -29,6 +32,13 @@ One object:
     "step": { "name": "waiting-for-quota", "since": "2030-05-01T12:10:00.000Z", "until": "2030-05-01T14:00:00.000Z" },
     "quota": [{ "name": "5-hour", "usedPercent": 92, "resetsAt": "2030-05-01T14:00:00.000Z" }],
     "log": "/Users/you/.autopilot/logs/2030-05-01T12-00-00.000Z-spec-30-1a2b.jsonl"
+  },
+  "waiting": {
+    "repo": "github.com/owner/repo",
+    "error": null,
+    "pullRequests": [{ "number": 101, "url": "https://github.com/owner/repo/pull/101", "ticket": 3, "draft": false }],
+    "questions": [{ "ticket": 4, "question": "Which colour?", "url": "https://github.com/owner/repo/issues/4#issuecomment-1" }],
+    "failures": [{ "ticket": 5, "reason": "The gate failed.", "url": "https://github.com/owner/repo/issues/5#issuecomment-2" }]
   }
 }
 ```
@@ -52,6 +62,29 @@ Times are ISO 8601 in UTC. Later releases may add fields and step names, so igno
 | `run.quota[].usedPercent` | number | How much of it is used, in percent. 0 once its reset has passed. |
 | `run.quota[].resetsAt` | string or null | When it resets. Null if that isn't known, or has passed. |
 | `run.log` | string | The path of the run's event log. |
+| `waiting` | object, null or missing | [What waits for you](#what-waits-for-you). It is missing outside a Git repo, and null under `--watch` until GitHub has been looked at. |
+| `waiting.repo` | string or null | The repo of the current folder, as `host/owner/name`. It can differ from `run.repo`. |
+| `waiting.error` | string or null | Why GitHub couldn't be read. Then the other fields of `waiting` are null: nothing is known, which isn't the same as nothing waiting. |
+| `waiting.pullRequests` | array or null | Its `number`, `url`, the number of its `ticket` and whether it is a `draft`. |
+| `waiting.questions` | array or null | The number of the `ticket`, the `question` and the `url` of the comment that asks it. |
+| `waiting.failures` | array or null | The number of the `ticket`, the `reason` and the `url` of the comment that tells it. |
+
+## What waits for you
+
+For the repo of the current folder, as its `origin` says:
+
+- The open pull requests of attempts, ready or draft, whatever spec they belong to.
+- The tickets that await an answer or failed for good. Such a ticket is open, has no open pull request of an attempt, has the label `blocked-needs-human` or `ready-for-agent`, and has Autopilot's comment under the current approval. As elsewhere, only comments that nobody but collaborators wrote or edited count.
+
+A question that couldn't be posted yet isn't listed. The next run posts it.
+
+## Watching
+
+`autopilot status --json --watch` prints the object on one line, and again whenever something in it changes. `--watch` only works with `--json`. It ends, with exit code 0, once nobody reads its output. To watch for runs, it creates the Autopilot home folder if that is missing.
+
+- A change of the run shows at once. That a run was killed shows within about 5 seconds.
+- GitHub is looked at when it starts, every 5 minutes and when a run ends. A second failure in a row prints no new line.
+- A line may start with spaces: they are how it finds out that its reader is gone. A JSON parser ignores them.
 
 ## Steps
 

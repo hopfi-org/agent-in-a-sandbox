@@ -1,20 +1,27 @@
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, openSync, closeSync, readdirSync, readFileSync, writeFileSync, writeSync, constants } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, openSync, closeSync, readdirSync, readFileSync, renameSync, utimesSync, writeFileSync, writeSync, constants } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { spawn } from "node:child_process";
 import { Worker } from "node:worker_threads";
-import { expect, test } from "vitest";
+import { expect, onTestFinished, test } from "vitest";
 import packageJson from "../package.json" with { type: "json" };
+import { commentFor } from "../src/question.ts";
+import { handOverComment } from "../src/hand-over.ts";
 import { acquireLock, isLocked } from "../src/lock.ts";
+import { lookForWaiting } from "../src/waiting.ts";
 import { RunStatus, stepNames, type RunRecord } from "../src/run-status.ts";
 import type { Step, StepResult } from "../src/runner.ts";
 import { Trouble } from "../src/trouble.ts";
 import { emptyDirectory } from "./autopilot.ts";
-import { claudeSaying, printing, testLog } from "./direct.ts";
-import { fakeClock, fakeParts, fakeQuota, fakeRunner } from "./fakes.ts";
+import { claudeSaying, gitHubDirectly, printing, testLog } from "./direct.ts";
+import { fakeClock, fakeParts, fakeQuota, fakeReader, fakeRunner, heldClock } from "./fakes.ts";
 import { InProcess } from "./in-process.ts";
 import { standInPrograms } from "./stand-ins/in-process.ts";
+import type { GitHub, PullRequest } from "./stand-ins/gh.ts";
 import { endless, targetRepo } from "./target-repo.ts";
-import { gitHubWith, gitHubWithSpec } from "./tickets.ts";
+import { collaborator, gitHubWith, gitHubWithSpec, outsider, readyIssue } from "./tickets.ts";
+import { atMost, reachLimit } from "./limits.ts";
 import { reached } from "./until.ts";
 
 const start = "2030-05-01T12:00:00.000Z";
@@ -351,7 +358,8 @@ test("shows the verdict while the gate runs, and stopping once the run is interr
 
   expect(await look(repo)).toMatchObject({ run: { ticket: 3, step: { name: "verdict" } } });
   run.interrupt();
-  expect(await look(repo)).toMatchObject({ active: true, run: { step: { name: "stopping" } } });
+  // As text, which reads the run before it waits for anything: `--json` asks Git first, and the run may be over then.
+  expect(await statusIn(repo.home)).toContain("Step: stopping\n");
 
   await run.ended;
   expect(await look(repo)).toMatchObject({ active: false });
@@ -418,23 +426,325 @@ test("shows no run after one was killed", async () => {
   expect(await statusIn(repo.home)).toBe("No run is active.\n");
 });
 
-test("leaves a ticket whose pull request was rejected as it is, and everything in the home", async () => {
-  const pull = { open: false, from: "owner/repo", base: "main", draft: false, title: "", body: "", head: "autopilot/ticket-3-attempt-1" };
-  const repo = targetRepo({ github: { ...gitHubWith(), pullRequests: [pull] } });
+const pull = (head: string, changes: Partial<PullRequest> = {}): PullRequest => ({
+  ...{ open: true, head, from: "owner/repo", base: "main", draft: false, title: "", body: "" },
+  ...changes,
+});
+const ownBranch = (ticket: number) => `autopilot/ticket-${String(ticket)}-attempt-1`;
+
+/** Autopilot's comment that asks this, under the approval of the ticket's first label. */
+const asking = (question: string, approvalId = "LE_0", author = collaborator) => ({
+  author,
+  body: handOverComment(commentFor({ question, branch: "a-branch" } as Parameters<typeof commentFor>[0]), approvalId),
+});
+const gaveUp = (reason: string) => ({
+  author: collaborator,
+  body: handOverComment(`Autopilot gave up on this ticket after 1 failed attempt:\n\n- \`a-branch\`: ${reason}`, "LE_0"),
+});
+const blocked = { labels: ["blocked-needs-human"] };
+
+/** One ticket with a ready pull request and a draft one, one with a question and one that failed. */
+const waitingGitHub = (): GitHub => ({
+  ...gitHubWith(),
+  issues: {
+    3: readyIssue(blocked),
+    4: readyIssue({ ...blocked, comments: [asking("Which colour?")] }),
+    5: readyIssue({ ...blocked, comments: [gaveUp("The gate failed.")] }),
+  },
+  pullRequests: [pull(ownBranch(3)), pull(ownBranch(6), { draft: true })],
+});
+
+const pullUrl = (number: number) => `https://github.com/owner/repo/pull/${String(number)}`;
+const commentUrl = (ticket: number) => `https://github.com/owner/repo/issues/${String(ticket)}#issuecomment-1`;
+const allThree = {
+  repo: "github.com/owner/repo",
+  error: null,
+  pullRequests: [
+    { number: 101, url: pullUrl(101), ticket: 3, draft: false },
+    { number: 102, url: pullUrl(102), ticket: 6, draft: true },
+  ],
+  questions: [{ ticket: 4, question: "Which colour?", url: commentUrl(4) }],
+  failures: [{ ticket: 5, reason: "The gate failed.", url: commentUrl(5) }],
+};
+
+/** What waits according to GitHub like this. */
+async function waitingOn(github: GitHub) {
+  const hub = await gitHubDirectly(github);
+  const programs: typeof hub.programs = {
+    ...hub.programs,
+    execute(program, args, options) {
+      if (program !== "git") return hub.programs.execute(program, args, options);
+      const stdout = args[0] === "remote" ? "https://github.com/owner/repo" : "/checkout";
+      return Promise.resolve({ exitCode: 0, stdout, stderr: "" });
+    },
+  };
+  return lookForWaiting(programs, "/checkout");
+}
+
+test("lists Autopilot's open pull requests, ready and draft, and no others", async () => {
+  const github = waitingGitHub();
+  github.pullRequests?.push(pull(ownBranch(7), { from: "someone/fork" }), pull("a-feature"), pull(ownBranch(8), { open: false }));
+
+  expect(await waitingOn(github)).toEqual(allThree);
+});
+
+test.each<[string, Parameters<typeof readyIssue>[0]]>([
+  ["a comment by an outsider that looks like a question", { ...blocked, comments: [asking("Which colour?", "LE_0", outsider)] }],
+  ["a question that an outsider edited", { ...blocked, comments: [{ ...asking("Which colour?"), editors: [outsider] }] }],
+  [
+    "a question from before the label was applied again",
+    { comments: [asking("Which colour?")], labeled: [1, 2].map(() => ({ label: "ready-for-agent", actor: collaborator })) },
+  ],
+  ["a closed ticket", { ...blocked, state: "CLOSED", comments: [asking("Which colour?")] }],
+  ["a ticket with neither label", { labels: [], comments: [asking("Which colour?")] }],
+])("leaves out %s", async (_case, changes) => {
+  expect(await waitingOn(gitHubWith(changes))).toMatchObject({ error: null, questions: [], failures: [] });
+});
+
+test("lists a ticket with an open pull request only as that, and one whose labels couldn't be replaced", async () => {
+  const github: GitHub = { ...gitHubWith({ comments: [asking("Which colour?")] }), pullRequests: [pull(ownBranch(3))] };
+
+  expect(await waitingOn(github)).toMatchObject({ pullRequests: [{ ticket: 3 }], questions: [] });
+  expect(await waitingOn({ ...github, pullRequests: [] })).toMatchObject({ pullRequests: [], questions: [{ ticket: 3 }] });
+});
+
+test("shows what waits in the repo of the current folder, after the run", async () => {
+  const repo = targetRepo({ github: waitingGitHub() });
+
+  const text = await repo.run(["status"]);
+  const json = await repo.run(["status", "--json"]);
+
+  expect([text.exitCode, text.stderr, json.exitCode, json.stderr]).toEqual([0, "", 0, ""]);
+  expect(text.stdout).toBe(
+    [
+      "No run is active.",
+      "",
+      "Waiting for you in github.com/owner/repo",
+      "",
+      "## Pull requests to merge",
+      "",
+      `- ${pullUrl(101)} (ticket #3): ready`,
+      `- ${pullUrl(102)} (ticket #6): draft`,
+      "",
+      "## Open questions",
+      "",
+      "Answer in a comment, then apply `ready-for-agent` again.",
+      "",
+      `- ${commentUrl(4)} (ticket #4)`,
+      "  > Which colour?",
+      "",
+      "## Failed for good",
+      "",
+      "Change the ticket or add a comment, then apply `ready-for-agent` again.",
+      "",
+      `- ${commentUrl(5)} (ticket #5): The gate failed.\n`,
+    ].join("\n"),
+  );
+  expect(JSON.parse(json.stdout)).toEqual({ version: packageJson.version, active: false, run: null, waiting: allThree });
+});
+
+test("says that nothing waits", async () => {
+  const repo = targetRepo();
+
+  expect((await repo.run(["status"])).stdout).toBe("No run is active.\n\nNothing waits for you in github.com/owner/repo.\n");
+});
+
+test("keeps the run's part when GitHub can't be reached, and says so", async () => {
+  const repo = targetRepo({ github: { ...gitHubWith(), unreachable: true } });
+
+  const text = await repo.run(["status"]);
+  const json = await repo.run(["status", "--json"]);
+
+  expect([text.exitCode, json.exitCode]).toEqual([0, 0]);
+  expect(text.stdout).toMatch(/^No run is active\.\n\nGitHub couldn't be read, so what waits for you isn't known: .*error connecting/);
+  const shown = JSON.parse(json.stdout) as { waiting: { error: string } };
+  expect(shown).toMatchObject({ active: false, waiting: { repo: null, pullRequests: null, questions: null, failures: null } });
+  expect(shown.waiting.error).toContain("error connecting to api.github.com");
+});
+
+interface Line {
+  active: boolean;
+  run: { step: { name: string } } | null;
+  waiting?: { error: string | null; questions: { question: string }[] | null } | null;
+}
+
+/** `status --json --watch` in a repo, with a run that is active. */
+function watching(options: Parameters<typeof targetRepo>[0] = {}) {
+  const repo = targetRepo(options);
+  mkdirSync(repo.home, { recursive: true });
+  const releases = [acquireLock(join(repo.home, "run.lock")), acquireLock(join(repo.home, "run-status.lock"))];
+  const write = (changes: Partial<RunRecord> = {}) => {
+    const file = join(repo.home, "run-status.json");
+    writeFileSync(`${file}.new`, JSON.stringify(record(changes)));
+    renameSync(`${file}.new`, file);
+  };
+  write();
+  const clock = heldClock(start);
+  const reader = fakeReader();
+  const command = repo.start(["status", "--json", "--watch"], fakeParts({ clock, reader }));
+  onTestFinished(() => { reader.leave(); });
+  const lines = () => command.output.stdout.split("\n").slice(0, -1).map((line) => JSON.parse(line) as Line);
+  /** As a run does when it ends. */
+  const endRun = () => {
+    for (const release of releases) release?.();
+    const now = new Date();
+    utimesSync(join(repo.home, "run.lock"), now, now);
+  };
+  return { repo, clock, reader, command, lines, write, endRun };
+}
+
+const after = (minutes: number, seconds = 0) => new Date(Date.parse(start) + (minutes * 60 + seconds) * 1000).toISOString();
+
+test("prints a line for each change of the run and of GitHub, and none otherwise, until its reader is gone", async () => {
+  const { repo, clock, reader, command, lines, write } = watching();
+  // The first look is over once the wait for the next one begins.
+  await clock.waitedFor(after(5));
+  await command.printed('"questions":[]');
+  expect(lines().map(({ waiting }) => waiting?.questions ?? null)).toEqual([null, []]);
+
+  // The same record again, and a look that finds nothing new.
+  write();
+  clock.jumpTo(after(5));
+  await clock.waitedFor(after(10));
+  write({ step: { name: "reviews", since: start, until: null } });
+  await command.printed('"reviews"');
+  expect(lines()).toHaveLength(3);
+
+  repo.changeTicket({ ...blocked, comments: [asking("Which colour?")] });
+  clock.jumpTo(after(10));
+  await command.printed("Which colour?");
+  await clock.waitedFor(after(15));
+  expect(lines()).toHaveLength(4);
+
+  reader.leave();
+  expect(await command.ended).toMatchObject({ exitCode: 0, stderr: "" });
+});
+
+test("looks at GitHub when a run ends", async () => {
+  const { repo, clock, reader, command, lines, endRun } = watching();
+  await clock.waitedFor(after(5));
+  await command.printed('"questions":[]');
+
+  repo.changeTicket({ ...blocked, comments: [asking("Which colour?")] });
+  endRun();
+  await command.printed("Which colour?");
+
+  expect(lines().at(-1)).toMatchObject({ active: false, run: null });
+  reader.leave();
+  await command.ended;
+});
+
+test("notices a killed run at its next check", async () => {
+  const { clock, reader, command, endRun } = watching();
+  await command.printed('"questions":[]');
+  await clock.waitedFor(after(0, 5));
+
+  endRun();
+  clock.jumpTo(after(0, 5));
+  await command.printed('"active":false');
+
+  reader.leave();
+  await command.ended;
+});
+
+test("says only once that GitHub can't be reached", async () => {
+  const { repo, clock, reader, command, lines } = watching({ github: { ...gitHubWith(), unreachable: true } });
+  await command.printed("error connecting");
+  await clock.waitedFor(after(5));
+
+  clock.jumpTo(after(5));
+  await clock.waitedFor(after(10));
+  expect(lines()).toHaveLength(2);
+
+  repo.changeGitHub({ unreachable: false });
+  clock.jumpTo(after(10));
+  await command.printed('"error":null');
+  reader.leave();
+  await command.ended;
+});
+
+test("leaves out what waits, outside a repo", async () => {
+  const reader = fakeReader();
+  const home = emptyDirectory();
+  const command = new InProcess({
+    args: ["status", "--watch", "--json"],
+    cwd: emptyDirectory(),
+    env: { AUTOPILOT_HOME: home },
+    parts: (self) => ({
+      ...fakeParts({ clock: heldClock(start), reader }),
+      programs: standInPrograms(self, {}, { sbx: false, gh: false, caffeinate: false }),
+      startAutopilot: () => Promise.reject(new Error("No test needs this here.")),
+    }),
+  });
+  await command.printed('"active":false');
+  reader.leave();
+
+  const { exitCode, stdout } = await command.ended;
+  expect([exitCode, stdout]).toEqual([0, `{"version":"${packageJson.version}","active":false,"run":null}\n`]);
+  expect(await statusIn(home, ["--json"])).not.toContain("waiting");
+});
+
+test("ends in a process of its own once its output is closed", async () => {
+  const repo = targetRepo();
+  mkdirSync(repo.home, { recursive: true });
+  const releases = [acquireLock(join(repo.home, "run.lock")), acquireLock(join(repo.home, "run-status.lock"))];
+  onTestFinished(() => { for (const release of releases) release?.(); });
+  const write = (name: string) => {
+    writeFileSync(join(repo.home, "run-status.json"), JSON.stringify(record({ step: { name: name as "planning", since: start, until: null } })));
+  };
+  write("planning");
+  const watch = repo.startProcess(["status", "--json", "--watch"]);
+  await watch.printed('"questions":[]');
+
+  watch.hangUp();
+  write("reviews");
+
+  expect(await watch.ended).toMatchObject({ exitCode: 0, stderr: "" });
+});
+
+test("finds out by a check that a pipe is no longer read", async () => {
+  const reader = pathToFileURL(join(import.meta.dirname, "../src/reader.ts")).href;
+  const script = `
+    import { stdoutReader } from ${JSON.stringify(reader)};
+    const { gone, check } = stdoutReader.follow();
+    gone.addEventListener("abort", () => process.exit(0));
+    process.stdin.once("data", check);
+    process.stderr.write("following");
+  `;
+  const child = spawn(process.execPath, ["--input-type=module", "--eval", script]);
+  onTestFinished(() => void child.kill("SIGKILL"));
+  const over = once(child, "exit");
+  await once(child.stderr, "data");
+
+  child.stdout.destroy();
+  child.stdin.write("check\n");
+
+  expect(await atMost(reachLimit, "It didn't notice.", over)).toEqual([0, null]);
+});
+
+test("changes nothing on GitHub or in the home, also for a ticket whose pull request was rejected", async () => {
+  const repo = targetRepo({ github: { ...gitHubWith(), pullRequests: [pull(ownBranch(3), { open: false })] } });
   const { home, end } = activeHome(record());
   const files = () => readdirSync(home).map((name) => [name, readFileSync(join(home, name)).toString("base64")]);
-  /** Looks, and expects that to leave every file as it was. */
-  const unchanged = async (args: string[]) => {
-    const before = files();
-    await repo.run(args, { AUTOPILOT_HOME: home });
-    expect(files()).toEqual(before);
-  };
+  const gitHub = () => readFileSync(join(repo.checkout, "../gh-state/github.json"), "utf8");
+  const [homeBefore, gitHubBefore] = [files(), gitHub()];
 
-  await unchanged(["status"]);
-  await unchanged(["status", "--json"]);
+  await repo.run(["status"], { AUTOPILOT_HOME: home });
+  await repo.run(["status", "--json"], { AUTOPILOT_HOME: home });
+  const reader = fakeReader();
+  const watch = repo.start(["status", "--json", "--watch"], fakeParts({ clock: heldClock(start), reader }), { AUTOPILOT_HOME: home });
+  await watch.printed('"questions":[]');
+  reader.leave();
+  await watch.ended;
+
+  expect(files()).toEqual(homeBefore);
   end();
-  await unchanged(["status", "--json"]);
-
-  expect([repo.ghCalls(), repo.sbxCalls()]).toEqual([[], []]);
+  const homeAfterRun = files();
+  await repo.run(["status", "--json"], { AUTOPILOT_HOME: home });
+  expect(files()).toEqual(homeAfterRun);
+  expect(gitHub()).toBe(gitHubBefore);
+  expect(repo.ghCalls()).not.toEqual([]);
+  expect(repo.ghCalls().filter((args) => ["--method", "comment", "create"].some((word) => args.includes(word)))).toEqual([]);
+  expect(repo.sbxCalls()).toEqual([]);
   expect(repo.ticket().labels).toEqual(["ready-for-agent"]);
 });

@@ -1,7 +1,9 @@
 import type { Clock } from "../src/clock.ts";
 import type { Notifier } from "../src/notifier.ts";
 import type { Quota, QuotaWindow } from "../src/quota.ts";
+import type { Reader } from "../src/reader.ts";
 import type { Parts, Runner, Step, StepResult } from "../src/runner.ts";
+import { atMost, reachLimit } from "./limits.ts";
 
 /** A quota whose windows a test sets, also in the middle of a run. */
 export function fakeQuota(...windows: QuotaWindow[]): Quota & { set: (...windows: QuotaWindow[]) => void } {
@@ -34,6 +36,63 @@ export function fakeClock(time: string, onWait: () => unknown = () => undefined)
       await onWait();
       if (!interrupted.aborted && until > now) now = until;
     },
+  };
+}
+
+/** A clock that stands still until the test moves it. A wait lasts until its time has come. */
+export function heldClock(time: string) {
+  let now = new Date(time);
+  /** The end of every wait that was begun, in order. */
+  const waits: string[] = [];
+  const waiting = new Set<{ until: Date; over: () => void }>();
+  const onWait = new Set<() => void>();
+  return {
+    now: () => now,
+    waitUntil(until: Date, interrupted: AbortSignal) {
+      return new Promise<void>((resolve) => {
+        if (interrupted.aborted || until <= now) {
+          resolve();
+          return;
+        }
+        const wait = {
+          until,
+          over: () => {
+            waiting.delete(wait);
+            interrupted.removeEventListener("abort", wait.over);
+            resolve();
+          },
+        };
+        waiting.add(wait);
+        interrupted.addEventListener("abort", wait.over, { once: true });
+        waits.push(until.toISOString());
+        for (const look of onWait) look();
+      });
+    },
+    /** Moves the time, which ends the waits that are due. */
+    jumpTo(time: string) {
+      now = new Date(time);
+      for (const wait of [...waiting]) if (wait.until <= now) wait.over();
+    },
+    /** Resolves once that many waits until this time have begun. */
+    waitedFor(time: string, times = 1) {
+      const reached = new Promise<void>((resolve) => {
+        const look = () => {
+          if (waits.filter((until) => until === time).length >= times) resolve();
+        };
+        onWait.add(look);
+        look();
+      });
+      return atMost(reachLimit, () => `Nobody waited until ${time} ${String(times)} times: ${waits.join(", ")}`, reached);
+    },
+  };
+}
+
+/** A reader that stays until the test makes it leave. */
+export function fakeReader(): Reader & { leave: () => void } {
+  const gone = new AbortController();
+  return {
+    follow: () => ({ gone: gone.signal, check: () => undefined }),
+    leave: () => { gone.abort(); },
   };
 }
 
@@ -92,6 +151,7 @@ export function fakeParts({ answers = {}, ...parts }: Partial<TestParts> & { ans
     quota: fakeQuota(),
     clock: fakeClock("2030-05-01T12:00:00Z"),
     notifier: fakeNotifier(),
+    reader: fakeReader(),
     ...parts,
   };
 }

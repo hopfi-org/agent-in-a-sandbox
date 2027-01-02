@@ -13,7 +13,7 @@ import type { GitHub, Issue, PullRequest } from "./stand-ins/gh.ts";
 import { standInPrograms, type Caffeinate, type StandInPrograms } from "./stand-ins/in-process.ts";
 import type { Scenario } from "./stand-ins/sbx.ts";
 import { emptyDirectory } from "./autopilot.ts";
-import { fakeNotifier, type TestParts } from "./fakes.ts";
+import { fakeNotifier, fakeReader, type TestParts } from "./fakes.ts";
 import { InProcess, type Interrupter } from "./in-process.ts";
 import { atMost, reachLimit } from "./limits.ts";
 import { collaborator, gitHubWith } from "./tickets.ts";
@@ -225,7 +225,7 @@ export function targetRepo(
     standInPrograms(command, command.env, { sbx: sbxInstalled, gh: ghInstalled, caffeinate: installedCaffeinate[caffeinate] });
 
   /** What the real command uses, except for notifications. */
-  const standard = (): TestParts => ({ ...claudeRunner(), clock: systemClock, notifier: fakeNotifier() });
+  const standard = (): TestParts => ({ ...claudeRunner(), clock: systemClock, notifier: fakeNotifier(), reader: fakeReader() });
 
   return {
     remote,
@@ -240,7 +240,8 @@ export function targetRepo(
     /** Like `run`, but the test can hand in fakes. */
     runHere: (parts: TestParts, args: string[] = ["run", "3"]) => begin(args, parts).ended,
     /** Starts a run without waiting for it. What hangs in a sandbox does so until the run is interrupted. */
-    start: (args: string[] = ["run", "3"]) => begin(args, standard(), { patient: true }),
+    start: (args: string[] = ["run", "3"], parts: TestParts = standard(), env: Record<string, string> = {}) =>
+      begin(args, parts, { patient: true, env }),
     /** Starts a run and interrupts it, once it is ready for that and something takes a while. */
     runUntil(ready: () => boolean, signal: NodeJS.Signals = "SIGINT", times = 1, apart = 500, args = ["run", "3"]) {
       const interrupter: Interrupter = { ready, signal, times, apart };
@@ -268,18 +269,26 @@ export function targetRepo(
       child.stderr.setEncoding("utf8").on("data", (chunk: string) => (output.stderr += chunk));
       onTestFinished(() => void child.kill("SIGKILL"));
       const ended = once(child, "close").then(([exitCode]) => ({ exitCode: exitCode as number | null, ...output }));
-      /** Resolves once it has printed this to the standard error. */
-      const complained = (text: string) => {
+      const printedTo = (stream: "stdout" | "stderr", text: string) => {
         const printed = new Promise<void>((resolve) => {
           const look = () => {
-            if (output.stderr.includes(text)) resolve();
+            if (output[stream].includes(text)) resolve();
           };
-          child.stderr.on("data", look);
+          child[stream].on("data", look);
           look();
         });
         return atMost(reachLimit, () => `It never printed "${text}": ${output.stdout}${output.stderr}`, printed);
       };
-      return { kill: (signal: NodeJS.Signals) => child.kill(signal), ended, complained };
+      return {
+        kill: (signal: NodeJS.Signals) => child.kill(signal),
+        ended,
+        /** Resolves once it has printed this to the standard output. */
+        printed: (text: string) => printedTo("stdout", text),
+        /** Resolves once it has printed this to the standard error. */
+        complained: (text: string) => printedTo("stderr", text),
+        /** Stops reading its standard output. */
+        hangUp: () => void child.stdout.destroy(),
+      };
     },
     /** The failed attempts recorded for ticket #3. */
     failures(): unknown[] {

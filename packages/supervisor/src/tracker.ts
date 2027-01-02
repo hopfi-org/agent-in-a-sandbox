@@ -9,7 +9,7 @@ export interface Tracker {
   /** Whether this person has write access to the target repo. */
   canWrite(login: string): Promise<boolean>;
   /** The open pull requests from the target repo's own branches, not from forks. */
-  listOpenPullRequests(): Promise<OpenPullRequest[]>;
+  listOpenPullRequests(): Promise<TrackedPullRequest[]>;
   /** The same in any state, in no particular order. */
   listPullRequests(): Promise<TrackedPullRequest[]>;
   /** What people said on a pull request: comments, reviews and comments on the code. Its description isn't among them. */
@@ -102,6 +102,7 @@ export interface ListedTicket {
   body: string;
   open: boolean;
   author: Login | null;
+  labels: string[];
 }
 
 export interface NewTicket {
