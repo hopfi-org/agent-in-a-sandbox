@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import { assignmentText, type AgentResult } from "../src/agent.ts";
 import { findEarlierWork, nextBranch, workNotFetched } from "../src/attempt.ts";
+import { updateOwnClone } from "../src/own-clone.ts";
 import { systemPrograms, type Programs } from "../src/process.ts";
 import { emptyDirectory } from "./autopilot.ts";
 import { git, gitSettings } from "./target-repo.ts";
@@ -12,10 +13,12 @@ const programs: Programs = {
 };
 
 test("numbers an attempt after every branch there is, and offers the work that is only on GitHub", async () => {
-  const clone = emptyDirectory();
-  git(clone, "init", "--quiet", "--initial-branch=main");
-  git(clone, "commit", "--quiet", "--allow-empty", "--message", "first");
-  const base = git(clone, "rev-parse", "HEAD");
+  const [remote, other, home] = [emptyDirectory(), emptyDirectory(), emptyDirectory()];
+  git(remote, "init", "--quiet", "--bare", "--initial-branch=main");
+  git(other, "init", "--quiet", "--initial-branch=main");
+  git(other, "commit", "--quiet", "--allow-empty", "--message", "first");
+  git(other, "push", "--quiet", remote, "main");
+  const { path: clone, base } = await updateOwnClone(programs, home, remote);
 
   expect(await nextBranch(programs, clone, 3)).toEqual({ number: 1, branch: "autopilot/ticket-3-attempt-1" });
   expect(await findEarlierWork(programs, clone, 3, base)).toBeUndefined();
@@ -24,8 +27,11 @@ test("numbers an attempt after every branch there is, and offers the work that i
   expect(await findEarlierWork(programs, clone, 3, base)).toBeUndefined();
   git(clone, "branch", "--delete", "autopilot/ticket-3-attempt-1");
 
-  const commit = git(clone, "commit-tree", "HEAD^{tree}", "-p", base, "-m", "from another computer");
-  git(clone, "update-ref", "refs/remotes/origin/autopilot/ticket-3-attempt-4", commit);
+  // Pushed from another computer, after Autopilot made its clone.
+  git(other, "commit", "--quiet", "--allow-empty", "--message", "from another computer");
+  git(other, "push", "--quiet", remote, "main:autopilot/ticket-3-attempt-4");
+  const commit = git(other, "rev-parse", "HEAD");
+  await updateOwnClone(programs, home, remote);
 
   expect(await nextBranch(programs, clone, 3)).toEqual({ number: 5, branch: "autopilot/ticket-3-attempt-5" });
   expect(await findEarlierWork(programs, clone, 3, base)).toEqual({ commit, name: "earlier/autopilot/ticket-3-attempt-4" });

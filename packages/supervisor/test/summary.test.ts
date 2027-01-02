@@ -179,6 +179,13 @@ test("lists a ticket with an open pull request only as that, even if it is marke
   expect(await hub.look()).toBe(`# Summary of spec #30\n\n## Pull requests to merge\n\n- ${github}/pull/101 (ticket #3): ready`);
 });
 
+test("shows a pull request that is a draft on GitHub as a draft", async () => {
+  const hub = await ticket3();
+  hub.change({ pullRequests: [{ ...opened, draft: true }] });
+
+  expect(await hub.look()).toContain(`- ${github}/pull/101 (ticket #3): draft`);
+});
+
 test("notifies once for a wait, and again after work began or a ticket ended", () => {
   const notifications = new Notifications();
 
@@ -302,6 +309,25 @@ test("doesn't notify again when trouble kept the attempt from starting and the t
   const { stdout } = await work({ implementation: asking("Which colour?") });
 
   expect(stdout).toContain("Trouble (ticket #3)");
+  expect(attemptsIn(repo.logs()[0])).toBe(1);
+  expect(notifier.told).toHaveLength(1);
+});
+
+test("doesn't notify again after a ticket that was refused before any attempt", async () => {
+  const { repo, during, notifier, work } = setUp([3], { 3: {} });
+  const quota = fakeQuota();
+  during.push(
+    () => {
+      repo.relabel({ author: collaborator, body: "Blue." });
+      quota.set({ name: "daily", used: 1, resetTime: new Date("2030-05-01T14:00:00Z") });
+    },
+    // While it waits for the quota.
+    () => { unlabel(repo); },
+  );
+
+  const { stdout } = await work({ implementation: asking("Which colour?") }, { quota });
+
+  expect(stdout).toContain("Stopped early (ticket #3)");
   expect(attemptsIn(repo.logs()[0])).toBe(1);
   expect(notifier.told).toHaveLength(1);
 });
