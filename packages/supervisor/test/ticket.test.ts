@@ -160,3 +160,17 @@ test("stops early at a refused ticket, without a sandbox or a change on GitHub",
   // Only reads reach GitHub. The stand-in fails anything else.
   expect(repo.ghCalls().every(([command, second]) => command === "api" || second === "view")).toBe(true);
 });
+
+test("names apart what applying the label again doesn't solve", async () => {
+  const body = ticketBody.replace("## Invariants", "Invariants");
+  const { acceptance } = await look(gitHubWith({ state: "CLOSED", labels: [], body, blockedBy: [{ number: 2, state: "OPEN" }] }));
+
+  expect(acceptance).toMatchObject({ obstacles: ["it is closed", 'it lacks the heading "Invariants"'] });
+});
+
+test.each([[["ready-for-agent"]], [[]]])("names a rejected pull request that no approval followed, with the labels %j", async (labels) => {
+  const pull = { open: false, head: "autopilot/ticket-3-attempt-1", from: "owner/repo", base: "main", draft: false, title: "", body: "" };
+  const { acceptance } = await look({ ...gitHubWith({ labels }), pullRequests: [pull] });
+
+  expect(acceptance).toMatchObject({ turnedDown: "https://github.com/owner/repo/pull/101", obstacles: [] });
+});

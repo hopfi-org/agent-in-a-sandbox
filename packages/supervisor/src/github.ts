@@ -325,6 +325,11 @@ export async function githubTracker(url: string, log: Pick<EventLog, "record">, 
     return file && Buffer.from(file.content, "base64").toString("utf8");
   }
 
+  async function signedInAs(): Promise<Login | null> {
+    const { login, type } = (await gh([...api, "user"])) as { login: string; type: string };
+    return type === "User" ? login : null;
+  }
+
   const writeAccess = new Map<string, boolean>();
   async function canWrite(login: string): Promise<boolean> {
     let answer = writeAccess.get(login);
@@ -502,6 +507,7 @@ export async function githubTracker(url: string, log: Pick<EventLog, "record">, 
     readMainFile,
     readTicket,
     readSpec,
+    signedInAs,
     canWrite,
     listOpenPullRequests,
     listPullRequests,

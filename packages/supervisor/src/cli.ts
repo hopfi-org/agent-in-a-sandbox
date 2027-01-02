@@ -1,4 +1,5 @@
 #!/usr/bin/env -S node --disable-warning=ExperimentalWarning
+import { text } from "node:stream/consumers";
 import { claudeRunner } from "./claude.ts";
 import { systemClock } from "./clock.ts";
 import { main } from "./command.ts";
@@ -17,6 +18,7 @@ process.exitCode = await main(process.argv.slice(2), {
   clock: systemClock,
   notifier: macNotifier(programs, systemClock),
   programs,
+  readInput: () => text(process.stdin),
   reader: stdoutReader,
   startAutopilot,
   startDetached,

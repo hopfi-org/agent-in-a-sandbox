@@ -2,7 +2,7 @@
  * Stands in for GitHub's `gh`. It answers only the reads the supervisor and the
  * live check need, in the shapes that `gh` 2.83 and GitHub's APIs returned when
  * tried. The only writes it knows are opening and squash-merging a pull request,
- * commenting on a ticket, changing its labels, and opening, editing and closing
+ * commenting on a ticket, changing its labels, who is signed in, and opening, editing and closing
  * one, and for the live check, closing a ticket or a pull request. Anything else
  * fails.
  */
@@ -115,6 +115,8 @@ export interface GitHub {
   /** Permission by login. Anyone else can only read, as on a public repo. */
   permissions: Record<string, "admin" | "write" | "read" | "none">;
   signedIn?: boolean;
+  /** Whoever is signed in, if not `collaborator`. */
+  signedInAs?: string;
   /** Nothing gets through to GitHub. */
   unreachable?: boolean;
   /** The host the repo is on. */
@@ -131,9 +133,6 @@ const editsPerPage = 100;
 const labeledAt = "2026-01-01T00:00:00Z";
 const closedAt = "2026-01-02T00:00:00Z";
 
-/** Whoever is signed in to `gh`. */
-const me: Actor = { __typename: "User", login: "collaborator" };
-
 const signedOut = "To get started with GitHub CLI, please run:  gh auth login";
 
 export const gh = standIn(async (call) => {
@@ -143,6 +142,8 @@ export const gh = standIn(async (call) => {
   const github = JSON.parse(readFileSync(file, "utf8")) as GitHub;
   appendFileSync(join(state, "calls.jsonl"), `${JSON.stringify(args)}\n`);
 
+  /** Whoever is signed in to `gh`. */
+  const me: Actor = { __typename: "User", login: github.signedInAs ?? "collaborator" };
   const pullRequests = github.pullRequests ?? [];
   const inRemote = async (...command: string[]) =>
     (await need(call, "git", ["-C", env["STANDIN_REMOTE"] ?? "", "-c", "user.name=GitHub", "-c", "user.email=gh@localhost", ...command])).trim();
@@ -352,6 +353,8 @@ export const gh = standIn(async (call) => {
     const file = await call.run("git", ["-C", env["STANDIN_REMOTE"] ?? "", "show", `main:${contents[1] ?? ""}`]);
     if (file.exitCode !== 0) fail("gh: Not Found (HTTP 404)");
     print({ content: Buffer.from(file.stdout).toString("base64"), encoding: "base64" });
+  } else if (args[0] === "api" && args.length === 4 && args[3] === "user") {
+    print({ login: me.login, type: me.__typename });
   } else if (args[0] === "api" && args.length === 4 && permission) {
     print({ permission: github.permissions[permission[1] ?? ""] ?? "read" });
   } else if (args[0] === "api" && args.includes("--slurp") && pullRequestList) {

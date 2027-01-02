@@ -78,6 +78,10 @@ export type Acceptance = Looked &
         reason: string;
         /** The same without naming the ticket. */
         problems: string;
+        /** Those of the problems that applying the label again, or closing the blockers, doesn't solve. */
+        obstacles: string[];
+        /** The URL of its pull request that was closed without being merged, if it hasn't been made ready since. */
+        turnedDown?: string;
         /** Its pull request was closed without being merged, but it still has the label from before that. */
         rejected: boolean;
         /** Open blockers are all that is wrong. */
@@ -110,17 +114,29 @@ export async function acceptTicket(tracker: Tracker, number: number, log: Pick<E
   const looked: Looked = { tracked, openPullRequests: open, ...(lastLabelled && { approvalId: lastLabelled.id }) };
   if (tracked === null) {
     const reason = `There is no ticket #${String(number)}.`;
-    return { ...looked, accepted: false, reason, problems: "it doesn't exist", rejected: false, onlyBlocked: false };
+    return { ...looked, accepted: false, reason, problems: "it doesn't exist", obstacles: ["it doesn't exist"], rejected: false, onlyBlocked: false };
   }
-  const refuse = (problems: string, { rejected = false, onlyBlocked = false } = {}): Acceptance => {
+  interface Found {
+    obstacles?: string[];
+    turnedDown?: string | undefined;
+    rejected?: boolean;
+    onlyBlocked?: boolean;
+  }
+  const refuse = (problems: string, { obstacles = [], turnedDown, rejected = false, onlyBlocked = false }: Found = {}): Acceptance => {
     const reason = `Ticket #${String(number)} was refused: ${problems}.`;
-    return { ...looked, accepted: false, reason, problems, rejected, onlyBlocked };
+    return { ...looked, accepted: false, reason, problems, obstacles, ...(turnedDown !== undefined && { turnedDown }), rejected, onlyBlocked };
   };
   // At once: whatever else is the matter with it is nobody's business here.
   if (specUrl !== undefined && tracked.parent?.url !== specUrl) return refuse("it isn't a ticket of the spec");
 
   const problems: string[] = [];
-  if (!tracked.open) problems.push("it is closed");
+  const obstacles: string[] = [];
+  /** A problem that stays however often the ticket is made ready. */
+  const obstacle = (problem: string) => {
+    problems.push(problem);
+    obstacles.push(problem);
+  };
+  if (!tracked.open) obstacle("it is closed");
   if (!tracked.labels.includes(readyLabel)) problems.push(`it doesn't have the label ${readyLabel}`);
   else {
     const by = lastLabelled?.by ?? null;
@@ -128,10 +144,10 @@ export async function acceptTicket(tracker: Tracker, number: number, log: Pick<E
       problems.push(`${readyLabel} was applied by ${by ?? "unknown"}, who doesn't have write access`);
     }
   }
-  if (!(await byCollaborators(tracker, tracked))) problems.push("its body was written or edited by someone without write access");
+  if (!(await byCollaborators(tracker, tracked))) obstacle("its body was written or edited by someone without write access");
   const openBlockers = tracked.blockers.filter((blocker) => blocker.open);
   if (openBlockers.length > 0) problems.push(`it is blocked by ${openBlockers.map((b) => `#${String(b.number)}`).join(", ")}`);
-  if (open.length > 0) problems.push(`it already has an open pull request: ${open.map(({ url }) => url).join(", ")}`);
+  if (open.length > 0) obstacle(`it already has an open pull request: ${open.map(({ url }) => url).join(", ")}`);
   const turnedDown = findTurnedDown(pulls);
   // GitHub's times are in whole seconds. In the same second, the label may have come first.
   const readyAgain = lastLabelled !== undefined && Date.parse(lastLabelled.at) > Date.parse(turnedDown?.closedAt ?? "");
@@ -141,11 +157,13 @@ export async function acceptTicket(tracker: Tracker, number: number, log: Pick<E
   }
   const sections = readSections(tracked.body);
   for (const heading of headings) {
-    if (!sections.has(heading.toLowerCase())) problems.push(`it lacks the heading "${heading}"`);
+    if (!sections.has(heading.toLowerCase())) obstacle(`it lacks the heading "${heading}"`);
   }
 
   if (problems.length > 0 || !lastLabelled) {
     return refuse(problems.join("; "), {
+      obstacles,
+      turnedDown: rejected ? turnedDown.url : undefined,
       rejected: rejected && tracked.labels.includes(readyLabel),
       onlyBlocked: problems.length === 1 && openBlockers.length > 0,
     });

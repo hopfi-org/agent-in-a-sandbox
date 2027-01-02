@@ -50,6 +50,8 @@ If tickets are open but none can be worked on, Autopilot prints a [summary](#wha
 - answered a question and applied `ready-for-agent` again
 - applied `ready-for-agent` again after a failure or a rejected pull request
 
+[`autopilot answer` and `autopilot ready`](agents/triage-labels.md#answering-and-making-ready) do both without editing labels.
+
 It also waits for the quota, as `autopilot run` does. Only one of the two commands can run at a time, also during a wait.
 
 While Autopilot waits for you, the Mac may go to sleep. After it wakes up, Autopilot continues by itself. At all other times, Autopilot [keeps the Mac awake](setup.md#6-leave-the-lid-open).
@@ -64,6 +66,8 @@ Autopilot prints a summary each time it starts waiting for you, and when it ends
 4. other tickets that wait, and for what
 5. pull requests that Autopilot merged since the command started
 6. how much of each quota window is used, as far as known
+
+To answer a question or make a ticket ready again, use [these commands](agents/triage-labels.md#answering-and-making-ready).
 
 At the end, Autopilot reads GitHub once more for this, without changing anything there. If it can't, the summary shows what was known last and says so. Questions and failures come from Autopilot's own comments on the tickets, so they are listed again after a restart. A question that isn't on its ticket yet, for example because you interrupted the command, is listed at the end of that run too.
 

@@ -50,6 +50,8 @@ export interface Parts {
   startAutopilot: StartAutopilot;
   /** Starts a run as a process of its own. */
   startDetached: StartDetached;
+  /** All of standard input, for a command that takes a text there. */
+  readInput: () => Promise<string>;
   /** Set only inside such a process. */
   detached?: Detached;
   /** Who reads what is printed, for a command that goes on as long as someone does. */
