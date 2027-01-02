@@ -32,7 +32,7 @@ Name the test that fails without the behaviour the removed one checked, in the c
 
 All in `packages/supervisor/test`:
 
-- `direct.ts`: GitHub, `sbx`, the event log and what is printed, for direct tests
+- `direct.ts`: GitHub, `sbx`, Claude Code, the agent, the reviews, the event log and what is printed, for direct tests
 - `fakes.ts`: the runner, the clock, the quota and the notifier
 - `target-repo.ts`: the target repo of an end-to-end test
 

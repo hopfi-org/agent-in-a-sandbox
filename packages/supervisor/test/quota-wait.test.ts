@@ -241,13 +241,14 @@ function setUp(options: Options = {}, ...windows: QuotaWindow[]) {
 const named = (steps: Step[], name: Step["name"]) => steps.filter((step) => step.name === name);
 
 test("waits before and between attempts, with nothing running, and starts from the ticket and main as they are then", async () => {
-  const { repo, clock, steps, during, runOut, run } = setUp({ config: { failedAttemptLimit: 1 } }, window(0.9, inTwoHours));
+  // A limit other than the default, so that it has to come from main.
+  const { repo, clock, steps, during, runOut, run } = setUp({ config: { failedAttemptLimit: 1, quotaLimitPercent: 80 } }, window(0.8, inTwoHours));
   const left: { sandboxes: string[]; created: number }[] = [];
   during.wait = () => {
     left.push({ sandboxes: repo.sandboxes(), created: repo.sbxCalls().filter(([command]) => command === "create").length });
     if (left.length > 1) return;
     repo.changeTicket({ body: ticketBody.replace("A thing.", "Another thing.") });
-    const config = { gate: "gate.sh", failedAttemptLimit: 1, implementationModel: "changed" };
+    const config = { gate: "gate.sh", failedAttemptLimit: 1, quotaLimitPercent: 80, implementationModel: "changed" };
     writeFileSync(join(repo.checkout, "autopilot.config.json"), JSON.stringify(config));
     git(repo.checkout, "commit", "--quiet", "--all", "--message", "later");
     git(repo.checkout, "push", "--quiet", "origin", "main");

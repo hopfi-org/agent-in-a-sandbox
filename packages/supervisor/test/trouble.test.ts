@@ -1,4 +1,4 @@
-import { chmodSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import { ticketText } from "../src/agent.ts";
@@ -418,6 +418,34 @@ test("drops a question that couldn't be posted and makes a new attempt when the 
   expect(attempts(repo)).toBe(2);
   expect(repo.pullRequests()).toHaveLength(1);
   expect(JSON.stringify(repo.ticket().comments)).not.toContain("Which colour?");
+});
+
+test("ends after a pause when a login has gone missing meanwhile", async () => {
+  const { repo, clock, during, work } = setUp({ scenario: { fail: ["create"] } });
+  during.push(() => { repo.scenario({ signedIn: false }); });
+
+  const { exitCode, stdout } = await work();
+
+  expect(exitCode, stdout).toBe(12);
+  expect(stdout).toContain("Stopped early: sbx is not signed in.");
+  expect(clock.waits).toEqual([at("12:01")]);
+});
+
+test("makes no further attempt only to ask again when a question can be neither posted nor kept", async () => {
+  const { repo, clock, work } = setUp();
+  mkdirSync(repo.home, { recursive: true });
+  writeFileSync(join(repo.home, "questions"), "a file where the folder should be");
+  const implementation = () => {
+    repo.changeGitHub({ trouble: "refused" });
+    return asking;
+  };
+
+  const { exitCode, stdout } = await work({ implementation });
+
+  expect(exitCode, stdout).toBe(12);
+  expect(stdout).toContain("Which colour?");
+  expect(clock.waits).toEqual([]);
+  expect(attempts(repo)).toBe(1);
 });
 
 test("ends at once when the login goes missing, still lists the ticket as failed for good, and posts that after a restart", async () => {

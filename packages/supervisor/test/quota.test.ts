@@ -51,15 +51,17 @@ const afterUsedUp = (...windows: QuotaWindow[]) => {
   return pauseAfterUsedUp("Nothing is left.", attemptShare(limits), parts, limits);
 };
 
-test("names the last reset when several quota windows are used up", () => {
-  const pause = afterUsedUp(
+test("names the last reset of the windows that hold up another attempt when several are used up", async () => {
+  const quota = fakeQuota(
     { name: "daily", used: 1, resetTime: here("2030-05-02T06:30:00") },
     { name: "monthly", used: 1, resetTime: here("2030-05-20T08:00:00") },
     { name: "hourly", used: 1, resetTime: here("2030-05-01T13:00:00") },
     { name: "yearly", used: 0.89, resetTime: here("2030-12-31T08:00:00") },
   );
 
-  expect(pause.reason).toContain("It resets on 20 May 2030, 08:00.");
+  const { result } = await agentDirectly({ planning: usedUp }, { quota });
+
+  expect(result).toMatchObject({ kind: "out of quota", pause: { reason: expect.stringContaining("It resets on 20 May 2030, 08:00.") as string } });
 });
 
 test.each<[string, QuotaWindow[]]>([
