@@ -58,11 +58,13 @@ interface WorkInput {
   onAccepted?: (approvalId: string) => void;
   /** Told each time an attempt ends by passing, failing or using up the quota: then everything it needs has worked. */
   onAttemptFinished?: () => void;
+  /** Told each time work on the ticket begins: an agent starts on it, or passed work is continued. What becomes of either doesn't matter. */
+  onWorking?: () => void;
 }
 
 /** Works on a ticket until there is an outcome, with as many attempts as that takes. */
 export async function workOn(input: WorkInput): Promise<Outcome> {
-  const { session, number, overrides, origin, tracker, keptNotes, specUrl, onAccepted, onAttemptFinished } = input;
+  const { session, number, overrides, origin, tracker, keptNotes, specUrl, onAccepted, onAttemptFinished, onWorking } = input;
   const { home, log, sbx, parts, awake, finished } = session;
   const passedWork = new PassedWorkFile(fileFor(home, "passed", tracker, number));
   let report = "";
@@ -104,6 +106,7 @@ export async function workOn(input: WorkInput): Promise<Outcome> {
         const { attempt } = earlier;
         say(`Continuing earlier work: ${attempt.branch} has already passed.`);
         log.record("work.continued", { branch: attempt.branch, commit: currentTip(earlier) });
+        onWorking?.();
         // As if the run had never stopped, whatever has become of `main`.
         return await finish(earlier, await configAt(attempt.base));
       }
@@ -127,7 +130,7 @@ export async function workOn(input: WorkInput): Promise<Outcome> {
       continue;
     }
 
-    const attempt = await runAttempt({ ticket, clone, config, sbx, log, lastFailure: failures.latest(), parts });
+    const attempt = await runAttempt({ ticket, clone, config, sbx, log, lastFailure: failures.latest(), parts, onAgentStarting: onWorking });
     if (attempt.kind === "passed" || attempt.kind === "failed" || attempt.kind === "out of quota") onAttemptFinished?.();
     if (attempt.kind === "passed") {
       const work: PassedWork = { approvalId, text: ticketText(ticket), attempt, first: {}, second: {} };

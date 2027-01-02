@@ -25,6 +25,8 @@ interface AttemptOptions extends AttemptInput {
   /** The ticket's last failed attempt, if there is any. */
   lastFailure: Failure | undefined;
   parts: Parts;
+  /** Told when the agent is about to start, however the attempt ends. */
+  onAgentStarting: (() => void) | undefined;
 }
 
 interface EndedAttempt {
@@ -105,6 +107,7 @@ export async function runAttempt({
   log,
   lastFailure,
   parts,
+  onAgentStarting,
 }: AttemptOptions): Promise<PassedAttempt | AskingAttempt | FailedAttempt | OutOfQuotaAttempt | Outcome> {
   const { programs } = parts;
   const base = await git(programs, clone, "rev-parse", "HEAD");
@@ -134,6 +137,7 @@ export async function runAttempt({
     await setIdentity(sbx, sandbox);
 
     mayHoldWork = true;
+    onAgentStarting?.();
     result = await runAgent(parts, { sandbox, sbx, log }, { ticket, earlierBranch: earlier?.name, lastFailure }, config);
     await fetchWork({ sbx, log, clone, sandbox, branch });
   } catch (error) {

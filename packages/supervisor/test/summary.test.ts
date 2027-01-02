@@ -5,7 +5,7 @@ import type { QuotaWindow } from "../src/quota.ts";
 import type { Parts, Step, StepResult } from "../src/runner.ts";
 import { fakeClock, fakeNotifier, fakeParts, fakeQuota, type fakeRunner } from "./fakes.ts";
 import type { Issue } from "./stand-ins/gh.ts";
-import { targetRepo } from "./target-repo.ts";
+import { git, targetRepo } from "./target-repo.ts";
 import { collaborator, gitHubWithSpec, outsider } from "./tickets.ts";
 
 type Answers = NonNullable<Parameters<typeof fakeRunner>[0]>;
@@ -91,6 +91,126 @@ test("notifies once for a wait, also with trouble in between, and again after mo
   expect(stdout).toContain("Trouble: GitHub could not be read");
   expect(repo.pullRequests()).toHaveLength(1);
   expect(notifier.told).toEqual([1, 1]);
+});
+
+/** Someone opens a pull request for ticket #3, so that it is refused. */
+const openPullRequestFor3 = (repo: ReturnType<typeof targetRepo>) => {
+  const pull = { open: true, head: "autopilot/ticket-3-attempt-7", from: "owner/repo", base: "main", draft: true, title: "Make a thing", body: "" };
+  repo.changeGitHub({ pullRequests: [pull] });
+};
+const unlabel = (repo: ReturnType<typeof targetRepo>) => { repo.changeTicket({ labels: [] }); };
+const attemptsIn = (events: Record<string, unknown>[] = []) => events.filter(({ type }) => type === "attempt.started").length;
+
+test.each([
+  { ending: "failed", change: unlabel, result: timedOut },
+  { ending: "ended with a question", change: openPullRequestFor3, result: asking("Which size?") },
+  { ending: "passed", change: openPullRequestFor3, result: finished },
+])("notifies again after an attempt that $ending and whose ticket was refused afterwards", async ({ change, result }) => {
+  const { repo, during, notifier, work } = setUp([3], { 3: {} });
+  during.push(() => { repo.relabel({ author: collaborator, body: "Blue." }); });
+
+  const { stdout } = await work({
+    implementation: (_step, count) => {
+      if (count === 1) return asking("Which colour?");
+      change(repo);
+      return result;
+    },
+  });
+
+  expect(stdout).toContain("Stopped early (ticket #3)");
+  expect(attemptsIn(repo.logs()[0])).toBe(2);
+  expect(notifier.told).toHaveLength(2);
+});
+
+test.each<[string, (repo: ReturnType<typeof targetRepo>, step: Step) => StepResult]>([
+  ["the agent broke off", () => ({ ok: false, reason: "It crashed.", timedOut: false, outOfQuota: false })],
+  ["its work couldn't be fetched", (repo, { sandbox }) => {
+    git(repo.ownClone(), "remote", "set-url", `sandbox-${sandbox}`, "/nowhere");
+    return finished;
+  }],
+  ["its verdict couldn't be reached", (repo) => {
+    repo.scenario({ fail: ["create"] });
+    return finished;
+  }],
+])("notifies again when %s and the ticket was refused during the trouble", async (_case, secondAttempt) => {
+  const { repo, during, notifier, work } = setUp([3], { 3: {} });
+  during.push(
+    () => { repo.relabel({ author: collaborator, body: "Blue." }); },
+    // While it waits for the trouble to pass.
+    () => { unlabel(repo); },
+  );
+
+  const { stdout } = await work({
+    implementation: (step, count) => (count === 1 ? asking("Which colour?") : secondAttempt(repo, step)),
+  });
+
+  expect(stdout).toContain("Trouble (ticket #3)");
+  expect(attemptsIn(repo.logs()[0])).toBe(2);
+  expect(notifier.told).toHaveLength(2);
+});
+
+test("doesn't notify again when trouble kept the attempt from starting and the ticket was refused", async () => {
+  const { repo, during, notifier, work } = setUp([3], { 3: {} });
+  during.push(
+    () => {
+      repo.relabel({ author: collaborator, body: "Blue." });
+      repo.scenario({ fail: ["create"] });
+    },
+    () => { unlabel(repo); },
+  );
+
+  const { stdout } = await work({ implementation: asking("Which colour?") });
+
+  expect(stdout).toContain("Trouble (ticket #3)");
+  expect(attemptsIn(repo.logs()[0])).toBe(1);
+  expect(notifier.told).toHaveLength(1);
+});
+
+test("doesn't notify again after a ticket that was refused before any attempt", async () => {
+  const { repo, during, notifier, work } = setUp([3], { 3: {} });
+  const quota = fakeQuota();
+  during.push(
+    () => {
+      repo.relabel({ author: collaborator, body: "Blue." });
+      quota.set({ name: "daily", used: 1, resetTime: new Date("2030-05-01T14:00:00Z") });
+    },
+    // While it waits for the quota.
+    () => { unlabel(repo); },
+  );
+
+  const { stdout } = await work({ implementation: asking("Which colour?") }, { quota });
+
+  expect(stdout).toContain("Stopped early (ticket #3)");
+  expect(attemptsIn(repo.logs()[0])).toBe(1);
+  expect(notifier.told).toHaveLength(1);
+});
+
+test("notifies again after it continued passed work whose ticket was refused afterwards", async () => {
+  const { repo, during, work } = setUp([3, 4], { 3: {}, 4: { blockedBy: [{ number: 9, state: "OPEN" }] } });
+  await work({
+    review: () => {
+      interrupt();
+      return good({ findings: [] });
+    },
+  });
+  repo.changeTicket(closed);
+  during.push(() => { repo.changeTicket({ state: "OPEN" }); });
+  const notifier = fakeNotifier();
+
+  const { stdout } = await work(
+    {
+      review: () => {
+        openPullRequestFor3(repo);
+        return good({ findings: [] });
+      },
+    },
+    { notifier },
+  );
+
+  expect(stdout).toContain("Continuing earlier work");
+  expect(stdout).toContain("Stopped early (ticket #3)");
+  expect(attemptsIn(repo.logs()[1])).toBe(0);
+  expect(notifier.told).toHaveLength(2);
 });
 
 test("counts the tickets when all of them only wait for others", async () => {
