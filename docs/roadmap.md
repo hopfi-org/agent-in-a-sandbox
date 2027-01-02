@@ -2,7 +2,7 @@
 
 Autopilot takes tickets that a human has approved and turns them into pull requests without supervision. This page lists the steps to get there, in order. Terms are defined in [GLOSSARY.md](../GLOSSARY.md); the reasons behind the main decisions are in [adr/](adr/).
 
-**Status (2027-01-01):** Stage 0 is done. Stage 1 is [under way](https://github.com/hopfi-org/agent-in-a-sandbox/issues/30): v0.3.0 reviews its own work, and working through a whole spec is built but not released. Next are fast tests and merging without a human, then v0.4.0 and a night that proves it.
+**Status (2027-01-02):** Stages 0 and 1 are done. v0.4.0 [worked through a spec overnight](research/2027-01-02-overnight.md), merged its own work and waited for the quota to reset.
 
 ## How it works
 
