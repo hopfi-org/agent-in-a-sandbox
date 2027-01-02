@@ -55,8 +55,8 @@ export function stillCounts({ approvalId, text, attempt }: KeptQuestion, ticket:
 
 const opening = "Autopilot stopped working on this ticket to ask:";
 
-/** The next attempt reads this too. */
-function commentFor({ question, branch }: AskingAttempt): string {
+/** The comment that asks the question. The next attempt reads it too. */
+export function commentFor({ question, branch }: AskingAttempt): string {
   const quoted = withoutMentions(question).split(/\r?\n/).map((line) => `> ${line}`);
   return `${opening}
 

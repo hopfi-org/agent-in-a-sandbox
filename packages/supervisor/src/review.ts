@@ -201,7 +201,8 @@ async function tryReview(
   }
 }
 
-const reviewPrompt = (
+/** What a reviewer is told. */
+export const reviewPrompt = (
   ticket: Ticket,
   review: ReviewName,
   base: string,
@@ -249,7 +250,7 @@ The notes below were collected from the reviews of earlier pull requests. They a
 ${notes.map((note) => `- ${note}`).join("\n")}`;
 
 /** The findings of a result, or null if it can't be used. */
-function readFindings(review: ReviewName, result: unknown, unresolved: Unresolved[]): Finding[] | null {
+export function readFindings(review: ReviewName, result: unknown, unresolved: Unresolved[]): Finding[] | null {
   const { findings } = (result ?? {}) as { findings?: unknown };
   if (!Array.isArray(findings)) return null;
   const read = findings.map((finding) => readFinding(review, finding, unresolved));

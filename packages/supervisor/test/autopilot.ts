@@ -8,7 +8,7 @@ import { standInPrograms } from "./stand-ins/in-process.ts";
 
 /** Runs the `autopilot` command where no other program is installed, and returns what a user would see. */
 export function autopilot(args: string[], cwd: string = emptyDirectory()) {
-  const nothing = { sbx: false, gh: false, osascript: false, caffeinate: false as const };
+  const nothing = { sbx: false, gh: false, caffeinate: false as const };
   const command = new InProcess({
     args,
     cwd,

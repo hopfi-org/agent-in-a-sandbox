@@ -1,24 +1,27 @@
-import { readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
+import { KeptNotes, type Note, type NotesOfPullRequest } from "../src/kept-notes.ts";
+import { openPullRequest } from "../src/pull-request.ts";
+import { append, findPullRequest, hasLink, openItemsIn, partsOf, readKnownNotes, recordNotes } from "../src/review-notes.ts";
+import { acceptTicket } from "../src/ticket.ts";
+import type { TrackedPullRequest } from "../src/tracker.ts";
+import { gitHubDirectly, passedWork, printing } from "./direct.ts";
 import type { Agent } from "./stand-ins/claude.ts";
-import type { Actor, GitHub, Issue } from "./stand-ins/gh.ts";
+import type { Actor, GitHub, Issue, PullRequest } from "./stand-ins/gh.ts";
 import { targetRepo } from "./target-repo.ts";
 import { collaborator, gitHubWith, outsider, readyIssue, user } from "./tickets.ts";
 
 type Repo = ReturnType<typeof targetRepo>;
 
+const branch = "autopilot/ticket-3-attempt-1";
 const pullUrl = (number: number) => `https://github.com/owner/repo/pull/${String(number)}`;
-const note = (explanation: string, place?: string) => ({ level: "note", explanation, ...(place !== undefined && { place }) });
-const mustFix = { level: "must fix", place: "work.txt:1", explanation: "It is wrong.", reason: "The thing works." };
+const note = (explanation: string, place?: string): Note => ({ explanation, ...(place !== undefined && { place }) });
 
 const twoNotes = [note("A shorter name would do.", "src/a.ts:12"), note("The log could say more.")];
 const firstItem = `- [ ] \`src/a.ts:12\`: \`A shorter name would do.\` ([#101](${pullUrl(101)}))`;
 const secondItem = `- [ ] \`The log could say more.\` ([#101](${pullUrl(101)}))`;
 const bothItems = `${firstItem}\n${secondItem}\n`;
-
-/** The spec review has these findings in the first run, and none later. */
-const finding = (findings: unknown[]): Agent => ({ reviews: { Spec: [{ findings }] } });
 
 /** A ticket called "Review notes", opened by a collaborator unless told otherwise. */
 const notesTicket = (changes: Partial<Issue> = {}): Issue =>
@@ -29,134 +32,119 @@ const gitHubWithNotes = (...tickets: Issue[]): GitHub => {
   return { ...rest, issues: { ...issues, ...Object.fromEntries(tickets.map((ticket, index) => [10 + index, ticket])) } };
 };
 
-/** Ticket #3 has an open pull request, #101, with these notes. */
-async function repoWithNotes({ findings = twoNotes, github }: { findings?: unknown[]; github?: GitHub } = {}) {
-  const repo = targetRepo({ scenario: { agent: finding(findings) }, ...(github && { github }) });
-  await runs(repo);
-  return repo;
-}
+const merged: PullRequest = { open: false, merged: true, head: branch, from: "owner/repo", base: "main", draft: false, title: "", body: "" };
 
-/** Runs the ticket and expects a pull request. */
-async function runs(repo: Repo) {
-  const run = await repo.run();
-  expect(run.exitCode, run.stdout).toBe(0);
-  return run;
+/** GitHub with these pull requests, and the notes that are kept of some of them, by number. */
+async function noted(github: GitHub = gitHubWith(), pulls: PullRequest[] = [merged], notes: Record<number, Note[]> = { 101: twoNotes }) {
+  const hub = await gitHubDirectly({ ...github, pullRequests: pulls });
+  const directory = join(hub.directory, "notes");
+  const keptNotes = new KeptNotes(directory);
+  const keep = (number: number, found: Note[]) => {
+    keptNotes.save(String(number).padStart(12, "0"), { branch, after: 0, pullRequest: number, notes: found });
+  };
+  for (const [number, found] of Object.entries(notes)) keep(Number(number), found);
+  const record = () => recordNotes({ tracker: hub.tracker, keptNotes, log: hub.log, interrupted: new AbortController().signal });
+  /** The tickets with the title "Review notes", whoever opened them, oldest first. */
+  const tickets = () =>
+    Object.entries(hub.state().issues).flatMap(([number, issue]) =>
+      issue.title === "Review notes" ? [{ number: Number(number), ...issue }] : [],
+    );
+  const bodies = () => tickets().map(({ body }) => body);
+  const kept = () => (existsSync(directory) ? readdirSync(directory) : []);
+  return { ...hub, directory, keptNotes, keep, record, tickets, bodies, kept };
 }
-
-/** Runs the ticket for the notes alone: it has an open pull request, so it is refused. */
-async function runsRefused(repo: Repo) {
-  const run = await repo.run();
-  expect(run.exitCode, run.stdout).toBe(12);
-  expect(run.stdout).toContain("it already has an open pull request");
-}
-
-const bodies = (repo: Repo) => repo.notesTickets().map(({ body }) => body);
-const events = (repo: Repo, type: string) => repo.logs().flat().filter((event) => event["type"] === type);
-const isReview = ({ prompt }: { prompt: string }) => prompt.includes("/skills/review/SKILL.md");
-const reviews = (repo: Repo) => repo.agentCalls().filter(isReview).map(({ prompt }) => prompt);
-const count = (text: string, part: string) => text.split(part).length - 1;
 
 test("adds the notes of a merged pull request to a new ticket, once", async () => {
-  const repo = await repoWithNotes();
-  expect(repo.notesTickets()).toEqual([]);
-  repo.mergePullRequests();
+  const hub = await noted();
 
-  await runs(repo);
+  await hub.record();
 
-  const [ticket, ...others] = repo.notesTickets();
+  const [ticket, ...others] = hub.tickets();
   expect(others).toEqual([]);
   expect(ticket).toMatchObject({ state: "OPEN", labels: ["needs-triage"] });
   expect(ticket?.body.endsWith(`\n\n${bothItems}`), ticket?.body).toBe(true);
   expect(ticket?.body).not.toMatch(/^#/m);
-  expect(events(repo, "notes.recorded")).toMatchObject([{ pullRequest: 101, ticket: 4, notes: 2 }]);
+  expect(hub.events("notes.recorded")).toMatchObject([{ pullRequest: 101, ticket: 4, notes: 2 }]);
+  expect(hub.kept()).toEqual([]);
+});
 
-  const before = repo.notesTickets();
-  await runsRefused(repo);
-  expect(repo.notesTickets()).toEqual(before);
+test("refuses to work on the ticket with the notes", async () => {
+  const hub = await noted();
+  await hub.record();
+  hub.changeIssue(4, { labels: ["ready-for-agent"], labeled: [{ label: "ready-for-agent", actor: collaborator }] });
+
+  const accepted = await acceptTicket(hub.tracker, 4, hub.log);
+
+  expect(accepted.accepted ? "" : accepted.problems).toContain('it lacks the heading "What to build"');
 });
 
 test("keeps the notes of an open pull request until it is merged", async () => {
-  const repo = await repoWithNotes();
+  const hub = await noted(gitHubWith(), [{ ...merged, open: true, merged: false }]);
 
-  await runsRefused(repo);
-  expect(repo.notesTickets()).toEqual([]);
+  await hub.record();
 
-  repo.mergePullRequests();
-  await runs(repo);
-  expect(bodies(repo)).toEqual([expect.stringContaining(bothItems)]);
+  expect(hub.tickets()).toEqual([]);
+  expect(hub.kept()).toHaveLength(1);
 });
 
 test("drops the notes of a pull request that was closed without merging", async () => {
-  const repo = await repoWithNotes();
-  repo.closePullRequests();
+  const hub = await noted(gitHubWith(), [{ ...merged, merged: false }]);
 
-  expect((await repo.run()).exitCode).toBe(12);
-  expect(repo.notesTickets()).toEqual([]);
-  expect(events(repo, "notes.dropped")).toMatchObject([{ pullRequest: 101, notes: 2 }]);
+  await hub.record();
 
-  repo.relabel();
-  await runs(repo);
-  repo.mergePullRequests();
-  await runs(repo);
-  expect(repo.notesTickets()).toEqual([]);
+  expect(hub.tickets()).toEqual([]);
+  expect(hub.kept()).toEqual([]);
+  expect(hub.events("notes.dropped")).toMatchObject([{ pullRequest: 101, notes: 2 }]);
 });
 
 test.each([
-  ["killed", "opening", undefined],
-  ["killed", "editing", notesTicket()],
-  ["answer lost", "opening", undefined],
-  ["answer lost", "editing", notesTicket()],
-] as const)("records each note once when the run is stopped by \"%s\" while %s the ticket", async (trouble, _step, existing) => {
+  ["opening", undefined],
+  ["editing", notesTicket()],
+])("records each note once when the answer is lost while %s the ticket", async (_step, existing) => {
   for (const closed of [false, true]) {
-    const repo = await repoWithNotes({ github: existing ? gitHubWithNotes(existing) : gitHubWith() });
-    repo.mergePullRequests();
-    repo.changeGitHub({ trouble });
-    const stopped = await repo.run();
-    if (trouble === "killed") expect(stopped.exitCode).toBe(null);
-    else expect(events(repo, "notes.failed")).toHaveLength(1);
-    expect(bodies(repo)).toEqual([expect.stringContaining(bothItems)]);
+    const hub = await noted(existing ? gitHubWithNotes(existing) : gitHubWith());
+    hub.change({ trouble: "answer lost" });
+    printing();
 
-    repo.changeGitHub({ trouble: undefined });
-    const [ticket] = repo.notesTickets();
-    if (closed) repo.changeIssue(ticket?.number ?? 0, { state: "CLOSED" });
-    const before = repo.notesTickets();
-    await repo.run();
+    await hub.record();
 
-    expect(repo.notesTickets()).toEqual(before);
-    expect(readdirSync(join(repo.home, "notes/github.com/owner/repo"))).toEqual([]);
+    expect(hub.events("notes.failed")).toHaveLength(1);
+    expect(hub.bodies()).toEqual([expect.stringContaining(bothItems)]);
+    hub.change({ trouble: undefined });
+    if (closed) hub.changeIssue(hub.tickets()[0]?.number ?? 0, { state: "CLOSED" });
+    const before = hub.tickets();
+    await hub.record();
+
+    expect(hub.tickets()).toEqual(before);
+    expect(hub.kept()).toEqual([]);
   }
 });
 
-test("records the notes of a pull request after which the run was killed at once", async () => {
-  const repo = targetRepo({
-    scenario: { agent: finding(twoNotes) },
-    github: { ...gitHubWith(), trouble: "killed" },
-  });
-  expect((await repo.run()).exitCode).toBe(null);
-  expect(repo.pullRequests()).toHaveLength(1);
-  repo.changeGitHub({ trouble: undefined });
-  repo.mergePullRequests();
+test("adds nothing when the notes are in the ticket already, though they are still kept", async () => {
+  // As after a run that was killed while it edited the ticket.
+  const existing = notesTicket({ body: bothItems });
+  const hub = await noted(gitHubWithNotes(existing));
 
-  await repo.run();
+  await hub.record();
 
-  expect(bodies(repo)).toEqual([expect.stringContaining(bothItems)]);
+  expect(hub.tickets()).toMatchObject([existing]);
+  expect(hub.kept()).toEqual([]);
 });
 
-test("doesn't take an older pull request with the same branch name for the one whose notes it keeps", async () => {
-  const older = { open: false, merged: true, head: "autopilot/ticket-3-attempt-1", from: "owner/repo", base: "main", draft: false, title: "", body: "" };
-  const repo = targetRepo({
-    scenario: { agent: finding(twoNotes) },
-    github: { ...gitHubWith(), pullRequests: [older], trouble: "refused" },
-  });
-  expect((await repo.run()).stdout).toContain("no pull request could be opened");
-  repo.changeGitHub({ trouble: undefined });
+test("records each note once when a pull request has more than fit into one ticket, also if it is stopped in between", async () => {
+  const numbers = Array.from({ length: 80 }, (_, index) => `Note ${String(index)}.`);
+  const hub = await noted(gitHubWith(), [merged], { 101: numbers.map((number) => note(`${number} ${"x".repeat(2_000)}`)) });
+  hub.change({ trouble: "answer lost" });
+  printing();
+  await hub.record();
+  expect(hub.tickets()).toHaveLength(1);
+  hub.change({ trouble: undefined });
 
-  await runs(repo);
-  expect(repo.notesTickets()).toEqual([]);
+  await hub.record();
 
-  repo.mergePullRequests();
-  await runs(repo);
-  expect(bodies(repo)).toEqual([expect.stringContaining(`([#102](${pullUrl(102)}))`)]);
+  expect(hub.tickets()).toHaveLength(2);
+  for (const body of hub.bodies()) expect(body.length).toBeLessThanOrEqual(65_536);
+  for (const number of numbers) expect(hub.bodies().join().split(`\`${number} `)).toHaveLength(2);
 });
 
 test.each<[string, Actor | null]>([
@@ -165,20 +153,19 @@ test.each<[string, Actor | null]>([
   ["a deleted account", null],
 ])("ignores a ticket of the same title from %s, also the links in it", async (_case, author) => {
   const foreign = notesTicket({ author, body: `- [ ] Secret words ([#101](${pullUrl(101)}))\n` });
-  const repo = await repoWithNotes({ github: gitHubWithNotes(foreign) });
-  repo.mergePullRequests();
+  const hub = await noted(gitHubWithNotes(foreign));
 
-  await runs(repo);
+  await hub.record();
 
-  const [first, second, ...others] = repo.notesTickets();
+  const [first, second, ...others] = hub.tickets();
   expect(first).toMatchObject(foreign);
   expect(second).toMatchObject({ author: collaborator });
   expect(second?.body).toContain(bothItems);
   expect(others).toEqual([]);
-  expect(JSON.stringify([repo.agentCalls(), repo.logs()])).not.toContain("Secret words");
-  // Once in each run that came to the reviews.
-  const ignored = { number: 10, url: "https://github.com/owner/repo/issues/10" };
-  expect(events(repo, "notes.ignored")).toMatchObject([ignored, ignored]);
+
+  expect(await readKnownNotes(hub.tracker, hub.log)).not.toContainEqual(expect.stringContaining("Secret words"));
+  expect(JSON.stringify(hub.events())).not.toContain("Secret words");
+  expect(hub.events("notes.ignored")).toMatchObject([{ number: 10, url: "https://github.com/owner/repo/issues/10" }]);
 });
 
 test.each([
@@ -186,78 +173,104 @@ test.each([
   ["a paragraph", "- [x] Done.\n\nRemember the milk.", "\n\n"],
   ["nothing", "", ""],
 ])("adds to the end of an existing ticket that ends with %s, and keeps what is there", async (_case, body, between) => {
-  const repo = await repoWithNotes({ github: gitHubWithNotes(notesTicket({ body, author: user("writer") })) });
-  repo.mergePullRequests();
+  expect(append(body, [firstItem, secondItem])).toBe(`${body}${between}${bothItems}`);
 
-  await runs(repo);
+  const hub = await noted(gitHubWithNotes(notesTicket({ body, author: user("writer") })));
+  await hub.record();
 
-  expect(bodies(repo)).toEqual([`${body}${between}${bothItems}`]);
+  expect(hub.bodies()).toEqual([`${body}${between}${bothItems}`]);
 });
 
 test("opens a new ticket for the next note after a human closed the last one", async () => {
   const closed = notesTicket({ state: "CLOSED" });
-  const repo = await repoWithNotes({ github: gitHubWithNotes(closed) });
-  repo.mergePullRequests();
+  const hub = await noted(gitHubWithNotes(closed));
 
-  await runs(repo);
+  await hub.record();
 
-  expect(repo.notesTickets()).toMatchObject([closed, { state: "OPEN", labels: ["needs-triage"] }]);
-  expect(bodies(repo)[1]).toContain(bothItems);
+  expect(hub.tickets()).toMatchObject([closed, { state: "OPEN", labels: ["needs-triage"] }]);
+  expect(hub.bodies()[1]).toContain(bothItems);
 });
 
 test("opens another ticket when the first is full, and uses that from then on", async () => {
   const full = notesTicket({ body: `${"x".repeat(65_450)}\n` });
-  const repo = targetRepo({
-    github: gitHubWithNotes(full),
-    scenario: { agent: { reviews: { Spec: [{ findings: twoNotes }, { findings: [note("Short.")] }] } } },
-  });
-  await runs(repo);
-  repo.mergePullRequests();
-  await runs(repo);
-  repo.mergePullRequests();
-  await runs(repo);
+  const hub = await noted(gitHubWithNotes(full), [merged, merged]);
+  await hub.record();
+  hub.keep(102, [note("Short.")]);
 
-  const [first, second, ...others] = bodies(repo);
+  await hub.record();
+
+  const [first, second, ...others] = hub.bodies();
   expect(first).toBe(full.body);
   expect(second?.endsWith(`${bothItems}- [ ] \`Short.\` ([#102](${pullUrl(102)}))\n`), second).toBe(true);
   expect(others).toEqual([]);
 });
 
-test("records each note once when a pull request has more than fit into one ticket, also if it is killed in between", async () => {
-  const numbers = Array.from({ length: 80 }, (_, index) => `Note ${String(index)}.`);
-  const repo = await repoWithNotes({ findings: numbers.map((number) => note(`${number} ${"x".repeat(2_000)}`)) });
-  repo.mergePullRequests();
-  repo.changeGitHub({ trouble: "killed" });
-  expect((await repo.run()).exitCode).toBe(null);
-  expect(repo.notesTickets()).toHaveLength(1);
-  repo.changeGitHub({ trouble: undefined });
+test("isn't held up by kept notes that can't be read, and records the others", async () => {
+  const hub = await noted();
+  writeFileSync(join(hub.directory, "broken.json"), "{");
+  printing();
 
-  await repo.run();
+  await hub.record();
 
-  expect(repo.notesTickets()).toHaveLength(2);
-  for (const body of bodies(repo)) expect(body.length).toBeLessThanOrEqual(65_536);
-  for (const number of numbers) expect(count(bodies(repo).join(), `\`${number} `)).toBe(1);
+  expect(hub.events("notes.failed")).toMatchObject([{ reason: expect.stringContaining("broken.json can't be read") as string }]);
+  expect(hub.bodies()).toEqual([expect.stringContaining(bothItems)]);
 });
 
-test("gives all reviewers the open notes, and nobody else", async () => {
-  const body = "Intro.\n\n- [ ] Open note.\r\n- [x] Ticked note.\n* [ ] Added by hand.\n";
-  const repo = targetRepo({
-    github: gitHubWithNotes(notesTicket({ body, editors: [user("writer")] }), notesTicket({ state: "CLOSED", body: "- [ ] Closed note.\n" })),
-    scenario: { agent: { reviews: { Spec: [{ findings: [mustFix] }] } } },
-  });
+const tracked = (number: number, changes: Partial<TrackedPullRequest> = {}): TrackedPullRequest => ({
+  ...{ number, url: pullUrl(number), branch, commit: "c", open: false, draft: false, merged: true, closedAt: null },
+  ...changes,
+});
+const keptFile = (kept: Partial<NotesOfPullRequest>) => ({ path: "notes.json", kept: { branch, after: 101, notes: [], ...kept } });
 
-  await runs(repo);
+test("doesn't take an older pull request with the same branch name for the one whose notes it keeps", () => {
+  expect(findPullRequest([tracked(101)], keptFile({}))).toBeUndefined();
+  expect(findPullRequest([tracked(101), tracked(103), tracked(102), tracked(104, { branch: "other" })], keptFile({}))?.number).toBe(103);
+  expect(findPullRequest([tracked(101), tracked(103)], keptFile({ pullRequest: 101 }))?.number).toBe(101);
+});
 
-  // Two rounds, because something had to be fixed.
-  expect(reviews(repo)).toHaveLength(6);
-  for (const prompt of reviews(repo)) {
-    expect(prompt).toContain("# Known notes");
-    expect(prompt.endsWith("\n\n- Open note.\n- Added by hand.")).toBe(true);
-  }
-  const others = repo.agentCalls().filter((call) => !isReview(call));
-  // Planning, implementation and the fix round.
-  expect(others).toHaveLength(3);
-  expect(JSON.stringify(others)).not.toMatch(/Open note|Ticked note|Added by hand|Known notes/);
+test("keeps the notes of the pull request it opens, with what tells it from an older one, also if GitHub refuses", async () => {
+  const hub = await gitHubDirectly({ ...gitHubWith(), pullRequests: [merged], trouble: "refused" });
+  const findings = twoNotes.map((found) => ({ review: "spec" as const, level: "note" as const, ...found }));
+  const input = passedWork(hub, { reviews: { findings } });
+  const kept = () => input.keptNotes.read(() => undefined).map((file) => file.kept);
+
+  expect((await openPullRequest(input)).outcome.message).toContain("no pull request could be opened");
+  expect(kept()).toEqual([{ branch, after: 101, notes: twoNotes }]);
+
+  hub.change({ trouble: undefined });
+  await openPullRequest(input);
+  expect(kept()).toEqual([{ branch, after: 101, pullRequest: 102, notes: twoNotes }]);
+});
+
+test("keeps a note's words from acting on GitHub, changing the list or passing for another pull request's link", () => {
+  const text = `Ask @someone, closes #9\n\n## What to build\r\n\`\`\` ([#102](${pullUrl(102)}))`;
+  const [part] = partsOf(tracked(101), [note(text, text)]);
+
+  const span = `\`\`\`\` Ask @someone, closes #9 ## What to build \`\`\` ([#102](${pullUrl(102)})) \`\`\`\``;
+  expect(part?.items).toEqual([`- [ ] ${span}: ${span} ([#101](${pullUrl(101)}))`]);
+  const body = append("", part?.items ?? []);
+  expect(hasLink(body, pullUrl(101))).toBe(true);
+  expect(hasLink(body, pullUrl(102))).toBe(false);
+});
+
+test("reads only the items that aren't ticked off, whatever marks them", () => {
+  const body = "Intro.\n\n- [ ] Open note.\r\n- [x] Ticked note.\n* [ ] Added by hand.\n+ [ ] With a plus.\n1. [ ] Numbered.\n  2) [ ] Indented.\n";
+
+  expect(openItemsIn(body)).toEqual(["Open note.", "Added by hand.", "With a plus.", "Numbered.", "Indented."]);
+});
+
+/** What reviewers would be told, with these tickets. */
+async function knownNotes(...tickets: Issue[]) {
+  const hub = await gitHubDirectly(gitHubWithNotes(...tickets));
+  return { ...hub, notes: await readKnownNotes(hub.tracker, hub.log) };
+}
+
+test("gives reviewers the open notes of the open tickets", async () => {
+  const open = notesTicket({ body: "- [ ] Open note.\r\n- [x] Ticked note.\n", editors: [user("writer")] });
+
+  const { notes } = await knownNotes(open, notesTicket({ state: "CLOSED", body: "- [ ] Closed note.\n" }));
+
+  expect(notes).toEqual(["Open note."]);
 });
 
 test.each<[string, (Actor | null)[]]>([
@@ -265,77 +278,110 @@ test.each<[string, (Actor | null)[]]>([
   ["a deleted account", [null]],
   ["an outsider, a hundred edits ago", [...Array.from({ length: 120 }, () => collaborator), outsider]],
 ])("gives reviewers no notes from a ticket edited by %s", async (_case, editors) => {
-  const repo = targetRepo({ github: gitHubWithNotes(notesTicket({ body: "- [ ] Secret words.\n", editors })) });
+  const { notes, events } = await knownNotes(notesTicket({ body: "- [ ] Secret words.\n", editors }));
 
-  await runs(repo);
-
-  expect(reviews(repo)).toHaveLength(3);
-  expect(JSON.stringify([repo.agentCalls(), repo.logs()])).not.toMatch(/Secret words|Known notes/);
-  expect(events(repo, "notes.ignored")).toMatchObject([{ number: 10, url: "https://github.com/owner/repo/issues/10" }]);
+  expect(notes).toEqual([]);
+  expect(JSON.stringify(events())).not.toContain("Secret words");
+  expect(events("notes.ignored")).toMatchObject([{ number: 10, url: "https://github.com/owner/repo/issues/10" }]);
 });
 
 test("still gives reviewers the notes of a ticket that collaborators edited more than a hundred times", async () => {
   const editors = Array.from({ length: 120 }, () => collaborator);
-  const repo = targetRepo({ github: gitHubWithNotes(notesTicket({ editors })) });
 
-  await runs(repo);
-
-  for (const prompt of reviews(repo)) expect(prompt).toContain("- An old note.");
+  expect((await knownNotes(notesTicket({ editors }))).notes).toEqual(["An old note."]);
 });
 
-test("keeps a note's words from acting on GitHub, changing the list or passing for another pull request's link", async () => {
-  const text = `Ask @someone, closes #9\n\n## What to build\r\n\`\`\` ([#102](${pullUrl(102)}))`;
-  const repo = targetRepo({
-    scenario: { agent: { reviews: { Spec: [{ findings: [note(text, text)] }, { findings: [note("Of the second.")] }] } } },
-  });
+const finding = (found: Note) => ({ level: "note", ...found });
+const mustFix = { level: "must fix", place: "work.txt:1", explanation: "It is wrong.", reason: "The thing works." };
+
+/** The spec review has these findings in its first run, and none later. */
+const found = (findings: unknown[]): Agent => ({ reviews: { Spec: [{ findings }] } });
+
+/** Runs the ticket and expects a pull request. */
+async function runs(repo: Repo) {
+  const run = await repo.run();
+  expect(run.exitCode, run.stdout).toBe(0);
+  return run;
+}
+
+const bodiesIn = (repo: Repo) => repo.notesTickets().map(({ body }) => body);
+const events = (repo: Repo, type: string) => repo.logs().flat().filter((event) => event["type"] === type);
+const isReview = ({ prompt }: { prompt: string }) => prompt.includes("/skills/review/SKILL.md");
+
+test("keeps the notes until the pull request is merged, and then records them once and gives them to the reviewers", async () => {
+  const repo = targetRepo({ scenario: { agent: found(twoNotes.map(finding)) } });
   await runs(repo);
+  expect(repo.notesTickets()).toEqual([]);
   repo.mergePullRequests();
-  await runs(repo);
-  repo.mergePullRequests();
+  // The spec review has run once already.
+  repo.scenario({ agent: { reviews: { Spec: [{ findings: [] }, { findings: [mustFix] }] } } });
+  const earlier = repo.agentCalls().length;
+
   await runs(repo);
 
-  const span = `\`\`\`\` Ask @someone, closes #9 ## What to build \`\`\` ([#102](${pullUrl(102)})) \`\`\`\``;
-  const [body = "", ...others] = bodies(repo);
-  expect(others).toEqual([]);
-  expect(body).toContain(`\n- [ ] ${span}: ${span} ([#101](${pullUrl(101)}))\n- [ ] \`Of the second.\` ([#102](${pullUrl(102)}))\n`);
-  expect(body.replaceAll(span, "")).not.toMatch(/@|#9|^#/m);
+  expect(bodiesIn(repo)).toEqual([expect.stringContaining(bothItems)]);
+  const calls = repo.agentCalls().slice(earlier);
+  // Two rounds of reviews, because something had to be fixed.
+  const reviews = calls.filter(isReview);
+  expect(reviews).toHaveLength(6);
+  for (const { prompt } of reviews) {
+    expect(prompt).toContain("# Known notes");
+    expect(prompt).toContain("`A shorter name would do.`");
+  }
+  const others = calls.filter((call) => !isReview(call));
+  // Planning, implementation and the fix round.
+  expect(others).toHaveLength(3);
+  expect(JSON.stringify(others)).not.toMatch(/Known notes|A shorter name/);
+
+  const before = repo.notesTickets();
+  // The ticket has an open pull request again, so it is refused.
+  expect((await repo.run()).exitCode).toBe(12);
+  expect(repo.notesTickets()).toEqual(before);
 });
 
-test("refuses to work on the ticket with the notes", async () => {
-  const repo = await repoWithNotes();
-  repo.mergePullRequests();
+test("records each note once when the run is killed while opening the ticket", async () => {
+  const repo = targetRepo({ scenario: { agent: found(twoNotes.map(finding)) } });
   await runs(repo);
-  repo.changeIssue(4, { labels: ["ready-for-agent"], labeled: [{ label: "ready-for-agent", actor: collaborator }] });
+  repo.mergePullRequests();
+  repo.changeGitHub({ trouble: "killed" });
+  expect((await repo.run()).exitCode).toBe(null);
+  const before = repo.notesTickets();
+  expect(bodiesIn(repo)).toEqual([expect.stringContaining(bothItems)]);
+  repo.changeGitHub({ trouble: undefined });
 
-  const run = await repo.run(["run", "4"]);
+  await repo.run();
 
-  expect(run.exitCode, run.stdout).toBe(12);
-  expect(run.stdout).toContain('it lacks the heading "What to build"');
+  expect(repo.notesTickets()).toEqual(before);
+  expect(readdirSync(join(repo.home, "notes/github.com/owner/repo"))).toEqual([]);
+});
+
+test("records the notes of a pull request after which the run was killed at once", async () => {
+  const repo = targetRepo({ scenario: { agent: found(twoNotes.map(finding)) }, github: { ...gitHubWith(), trouble: "killed" } });
+  expect((await repo.run()).exitCode).toBe(null);
+  expect(repo.pullRequests()).toHaveLength(1);
+  repo.changeGitHub({ trouble: undefined });
+  repo.mergePullRequests();
+
+  await repo.run();
+
+  expect(bodiesIn(repo)).toEqual([expect.stringContaining(bothItems)]);
 });
 
 test("goes on with the ticket when notes can't be recorded, and tries again in the next run", async () => {
-  const repo = await repoWithNotes();
+  const repo = targetRepo({ scenario: { agent: found(twoNotes.map(finding)) } });
+  await runs(repo);
   repo.mergePullRequests();
   // The pull request is refused too, after an attempt and three reviews.
   repo.changeGitHub({ trouble: "refused" });
   const before = repo.agentCalls().length;
+
   await repo.run();
+
   expect(repo.agentCalls()).toHaveLength(before + 5);
   expect(events(repo, "notes.failed")).toMatchObject([{ reason: expect.stringContaining("stand-in refuses") as string }]);
   expect(repo.notesTickets()).toEqual([]);
 
   repo.changeGitHub({ trouble: undefined });
   await runs(repo);
-  expect(bodies(repo)).toEqual([expect.stringContaining(bothItems)]);
-});
-
-test("isn't held up by kept notes that can't be read, and records the others", async () => {
-  const repo = await repoWithNotes();
-  repo.mergePullRequests();
-  writeFileSync(join(repo.home, "notes/github.com/owner/repo/broken.json"), "{");
-
-  await runs(repo);
-
-  expect(events(repo, "notes.failed")).toMatchObject([{ reason: expect.stringContaining("broken.json can't be read") as string }]);
-  expect(bodies(repo)).toEqual([expect.stringContaining(bothItems)]);
+  expect(bodiesIn(repo)).toEqual([expect.stringContaining(bothItems)]);
 });

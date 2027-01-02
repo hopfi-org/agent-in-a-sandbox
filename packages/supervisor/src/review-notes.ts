@@ -63,7 +63,8 @@ export async function recordNotes({ tracker, keptNotes, log, interrupted }: Reco
   }
 }
 
-function findPullRequest(pulls: TrackedPullRequest[], { kept }: KeptFile): TrackedPullRequest | undefined {
+/** The pull request whose notes these are, if it was opened. */
+export function findPullRequest(pulls: TrackedPullRequest[], { kept }: KeptFile): TrackedPullRequest | undefined {
   if (kept.pullRequest !== undefined) return pulls.find(({ number }) => number === kept.pullRequest);
   return pulls
     .filter(({ branch, number }) => branch === kept.branch && number > kept.after)
@@ -125,7 +126,7 @@ async function addNotes(
  * that its link shows that all are there. Only if they are too long for a
  * ticket are there more parts, each with a link of its own.
  */
-function partsOf(pull: TrackedPullRequest, notes: Note[]): { url: string; items: string[] }[] {
+export function partsOf(pull: TrackedPullRequest, notes: Note[]): { url: string; items: string[] }[] {
   const parts: { url: string; items: string[] }[] = [];
   for (const note of notes) {
     const last = parts.at(-1);
@@ -148,19 +149,22 @@ function itemOf({ place, explanation }: Note, pullRequest: number, url: string):
 }
 
 /** Whether a text links this URL. A note that only quotes such a link doesn't count. */
-const hasLink = (body: string, url: string) => withoutCode(body).includes(`](${url})`);
+export const hasLink = (body: string, url: string) => withoutCode(body).includes(`](${url})`);
 
 const listMarker = "^\\s*(?:[-*+]|\\d+[.)])\\s+";
 const listItem = new RegExp(listMarker);
 const openItem = new RegExp(`${listMarker}\\[\\s\\]\\s+(.+)$`);
 
 /** Adds items at the end and leaves the rest exactly as it is. */
-function append(body: string, items: string[]): string {
+export function append(body: string, items: string[]): string {
   const lineBreak = body === "" || body.endsWith("\n") ? "" : "\n";
   const lastLine = body.trimEnd().split("\n").at(-1) ?? "";
   const blankLine = body === "" || listItem.test(lastLine) || /\n\s*\n$/.test(body) ? "" : "\n";
   return `${body}${lineBreak}${blankLine}${items.join("\n")}\n`;
 }
+
+/** The items of a ticket's list that aren't ticked off. */
+export const openItemsIn = (body: string): string[] => body.split("\n").flatMap((line) => openItem.exec(line.trimEnd())?.[1] ?? []);
 
 /**
  * The notes that aren't ticked off, for the reviewers. A ticket that someone
@@ -177,7 +181,7 @@ export async function readKnownNotes(tracker: Tracker, log: EventLog): Promise<s
       const { body, writers } = await tracker.readText(number);
       let trusted = true;
       for (const writer of new Set(writers)) trusted &&= writer !== null && (await tracker.canWrite(writer));
-      if (trusted) known.push(...body.split("\n").flatMap((line) => openItem.exec(line.trimEnd())?.[1] ?? []));
+      if (trusted) known.push(...openItemsIn(body));
       else ignore({ number, url });
     }
     return known;

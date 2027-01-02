@@ -10,7 +10,12 @@ export interface Change {
 export async function readChanges(programs: Programs, clone: string, base: string, tip: string): Promise<Change[]> {
   // Without rename detection, a renamed file also shows under its old name.
   const options = ["--name-status", "--no-renames", "--ignore-submodules=none", "-z"];
-  const fields = (await git(programs, clone, "diff", ...options, base, tip)).split("\0");
+  return changesIn(await git(programs, clone, "diff", ...options, base, tip));
+}
+
+/** The changes in what `git diff --name-status --no-renames -z` printed. */
+export function changesIn(output: string): Change[] {
+  const fields = output.split("\0");
   const changes: Change[] = [];
   for (let i = 0; i + 1 < fields.length; i += 2) {
     const [status, path = ""] = fields.slice(i, i + 2);
