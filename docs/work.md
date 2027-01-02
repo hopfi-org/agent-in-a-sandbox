@@ -69,7 +69,7 @@ At the end, Autopilot reads GitHub once more for this, without changing anything
 
 The summary is also saved as a Markdown file next to the event log, under the same name but ending in `.md`. Its path is printed. Each run has one such file, which always holds the latest summary.
 
-When Autopilot starts waiting for you, macOS shows one notification with the number of things to do. The next one comes only after a ticket was worked on in between. Waiting for the quota or for trouble to pass sends none, and neither does the end of the command. If a notification can't be shown, the event log says why and the command goes on. See [Setting up](setup.md#5-allow-notifications) if none appear.
+When Autopilot starts waiting for you, macOS shows one notification with the number of things to do. The next one comes only after a ticket was worked on in between, also if that ticket was refused afterwards. Waiting for the quota or for trouble to pass sends none, and neither does the end of the command. If a notification can't be shown, the event log says why and the command goes on. See [Setting up](setup.md#5-allow-notifications) if none appear.
 
 ## When something fails
 

@@ -93,6 +93,82 @@ test("notifies once for a wait, also with trouble in between, and again after mo
   expect(notifier.told).toEqual([1, 1]);
 });
 
+/** Someone opens a pull request for ticket #3, so that it is refused. */
+const openPullRequestFor3 = (repo: ReturnType<typeof targetRepo>) => {
+  const pull = { open: true, head: "autopilot/ticket-3-attempt-7", from: "owner/repo", base: "main", draft: true, title: "Make a thing", body: "" };
+  repo.changeGitHub({ pullRequests: [pull] });
+};
+const unlabel = (repo: ReturnType<typeof targetRepo>) => { repo.changeTicket({ labels: [] }); };
+const attemptsIn = (events: Record<string, unknown>[] = []) => events.filter(({ type }) => type === "attempt.started").length;
+
+test.each([
+  { ending: "failed", change: unlabel, result: timedOut },
+  { ending: "ended with a question", change: openPullRequestFor3, result: asking("Which size?") },
+  { ending: "passed", change: openPullRequestFor3, result: finished },
+])("notifies again after an attempt that $ending and whose ticket was refused afterwards", async ({ change, result }) => {
+  const { repo, during, notifier, work } = setUp([3], { 3: {} });
+  during.push(() => { repo.relabel({ author: collaborator, body: "Blue." }); });
+
+  const { stdout } = await work({
+    implementation: (_step, count) => {
+      if (count === 1) return asking("Which colour?");
+      change(repo);
+      return result;
+    },
+  });
+
+  expect(stdout).toContain("Stopped early (ticket #3)");
+  expect(attemptsIn(repo.logs()[0])).toBe(2);
+  expect(notifier.told).toHaveLength(2);
+});
+
+test("doesn't notify again after a ticket that was refused before any attempt", async () => {
+  const { repo, during, notifier, work } = setUp([3], { 3: {} });
+  const quota = fakeQuota();
+  during.push(
+    () => {
+      repo.relabel({ author: collaborator, body: "Blue." });
+      quota.set({ name: "daily", used: 1, resetTime: new Date("2030-05-01T14:00:00Z") });
+    },
+    // While it waits for the quota.
+    () => { unlabel(repo); },
+  );
+
+  const { stdout } = await work({ implementation: asking("Which colour?") }, { quota });
+
+  expect(stdout).toContain("Stopped early (ticket #3)");
+  expect(attemptsIn(repo.logs()[0])).toBe(1);
+  expect(notifier.told).toHaveLength(1);
+});
+
+test("notifies again after it continued passed work whose ticket was refused afterwards", async () => {
+  const { repo, during, work } = setUp([3, 4], { 3: {}, 4: { blockedBy: [{ number: 9, state: "OPEN" }] } });
+  await work({
+    review: () => {
+      interrupt();
+      return good({ findings: [] });
+    },
+  });
+  repo.changeTicket(closed);
+  during.push(() => { repo.changeTicket({ state: "OPEN" }); });
+  const notifier = fakeNotifier();
+
+  const { stdout } = await work(
+    {
+      review: () => {
+        openPullRequestFor3(repo);
+        return good({ findings: [] });
+      },
+    },
+    { notifier },
+  );
+
+  expect(stdout).toContain("Continuing earlier work");
+  expect(stdout).toContain("Stopped early (ticket #3)");
+  expect(attemptsIn(repo.logs()[1])).toBe(0);
+  expect(notifier.told).toHaveLength(2);
+});
+
 test("counts the tickets when all of them only wait for others", async () => {
   const blocked = { blockedBy: [{ number: 9, state: "OPEN" }] } as const;
   const { notifier, work } = setUp([3, 4], { 3: { blockedBy: [...blocked.blockedBy] }, 4: { blockedBy: [...blocked.blockedBy] } });

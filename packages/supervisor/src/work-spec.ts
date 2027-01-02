@@ -115,7 +115,7 @@ interface Progress {
   reported: Reported;
   /** What the open tickets wait for was printed, and nothing has happened since. */
   saidWhy: boolean;
-  /** The user was notified, and no work was done since. Trouble and refused tickets in between don't count as work. */
+  /** The user was notified, and no work was done since. Trouble and tickets refused before any work don't count. */
   notified: boolean;
   summary: Summary;
 }
@@ -177,9 +177,13 @@ async function workOnNext({ spec, origin, session, trouble, progress }: NextInpu
   const onAttemptFinished = () => {
     trouble.over();
   };
+  // At once: the ticket may still be refused, now or after trouble.
+  const onWorked = () => {
+    progress.notified = false;
+  };
   const outcome = await workOn({
     ...{ session, number: next.number, overrides: {}, origin, tracker, keptNotes, specUrl: tracked.url },
-    ...{ onAccepted, onAttemptFinished },
+    ...{ onAccepted, onAttemptFinished, onWorked },
   }).catch(outcomeOf);
   const result = { ...outcome, ticket: next.number };
   if (result.entry) summary.note(next, result.entry);
