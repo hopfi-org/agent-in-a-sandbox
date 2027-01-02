@@ -9,7 +9,7 @@ import { endOfOutput, gateReason } from "../src/verdict.ts";
 import { emptyDirectory } from "./autopilot.ts";
 import { agentDirectly, fakeSbx, gitHubDirectly } from "./direct.ts";
 import { endless, git, targetRepo } from "./target-repo.ts";
-import { gitHubWith } from "./tickets.ts";
+import { collaborator, gitHubWith } from "./tickets.ts";
 
 type Options = NonNullable<Parameters<typeof targetRepo>[0]>;
 
@@ -166,25 +166,38 @@ const repoWith = (options: Options) => targetRepo({ ...options, files: { "gate.s
 type Repo = ReturnType<typeof targetRepo>;
 const planning = (repo: Repo) => repo.agentCalls().filter(({ args }) => !args.includes("--json-schema"));
 
-test("follows a failed attempt with one that learns from it, in the same run", async () => {
-  const second = { work: "git show earlier/autopilot/ticket-3-attempt-1:feature.txt && git ls-files > files.txt" };
-  const repo = repoWith({ scenario: { agents: [bad, second] } });
+/** Like `gate`, but it prints a lot before it says what is wrong. */
+const talkativeGate = gate.replace('echo "checking the work"', 'i=0; while [ $i -lt 9000 ]; do echo "line $i"; i=$((i+1)); done\necho "checking the work"');
+
+test("follows a failed attempt with one that learns from it, also after the ticket was made ready again during the last allowed one", async () => {
+  const third = { work: "git show earlier/autopilot/ticket-3-attempt-2:feature.txt && git ls-files > files.txt" };
+  const repo = repoWith({ files: { "gate.sh": talkativeGate } });
+  const relabelled = join(repo.home, "../relabelled.json");
+  const again = { label: "ready-for-agent", actor: collaborator };
+  writeFileSync(relabelled, JSON.stringify(gitHubWith({ labeled: [again, again] })));
+  // The agent has no `cp`, and the file is one line.
+  const relabel = `read -r line < ${relabelled} || :; printf '%s\\n' "$line" > ${join(repo.home, "../gh-state/github.json")}`;
+  repo.scenario({ agents: [bad, { work: `${bad.work} && ${relabel}` }, third] });
 
   const run = await repo.run();
 
   expect(run.exitCode, run.stdout).toBe(0);
-  expect(repo.pullRequests()).toMatchObject([{ head: "autopilot/ticket-3-attempt-2" }]);
-  expect(Object.keys(repo.remoteBranches())).toEqual(["autopilot/ticket-3-attempt-2", "main"]);
+  expect(repo.pullRequests()).toMatchObject([{ head: "autopilot/ticket-3-attempt-3" }]);
+  expect(Object.keys(repo.remoteBranches())).toEqual(["autopilot/ticket-3-attempt-3", "main"]);
   const [first, next] = planning(repo);
   expect(first?.prompt).not.toContain("test 7 failed");
   expect(next?.prompt).toContain("checking the work\ntest 7 failed: @someone");
   expect(next?.prompt).toContain("The gate failed with exit code 1");
+  // Only the end of what the gate printed is handed on.
+  expect(next?.prompt).toContain("line 8999");
+  expect(next?.prompt).not.toContain("line 0\n");
+  expect(next?.prompt.length).toBeLessThan(30_000);
   // The next attempt starts from main, in a sandbox of its own.
-  expect(git(repo.ownClone(), "show", "autopilot/ticket-3-attempt-2:files.txt")).toBe("autopilot.config.json\ngate.sh");
+  expect(git(repo.ownClone(), "show", "autopilot/ticket-3-attempt-3:files.txt")).toBe("autopilot.config.json\ngate.sh");
   const created = repo.sbxCalls().filter(([command]) => command === "create").map((args) => args[3]);
   // Two for each attempt, and one for each review of the one that passed.
-  expect(created).toHaveLength(7);
-  expect(new Set(created).size).toBe(7);
+  expect(created).toHaveLength(9);
+  expect(new Set(created).size).toBe(9);
   // Nothing on the ticket: it isn't stuck.
   expect(repo.ticket()).toMatchObject({ comments: [], labels: ["ready-for-agent"] });
 });

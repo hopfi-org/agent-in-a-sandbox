@@ -7,8 +7,8 @@ import { descriptionOf, openPullRequest, whyDraft } from "../src/pull-request.ts
 import { readFindings, reviewPrompt, type Finding, type Reviews } from "../src/review.ts";
 import type { Step, StepResult } from "../src/runner.ts";
 import { acceptTicket, type Ticket } from "../src/ticket.ts";
-import { fakeSbx, gitHubDirectly, partOf, passedWork, reviewsDirectly } from "./direct.ts";
-import { fakeParts } from "./fakes.ts";
+import { fakeSbx, gitHubDirectly, partOf, partsWith, passedWork, printing, reviewsDirectly } from "./direct.ts";
+import type { fakeParts } from "./fakes.ts";
 import type { GitHub, Issue } from "./stand-ins/gh.ts";
 import { git, targetRepo } from "./target-repo.ts";
 import { collaborator, gitHubWith, outsider, readyIssue } from "./tickets.ts";
@@ -173,20 +173,37 @@ test("names the reviewers' sandboxes that can't be deleted", async () => {
   expect(result.keptSandboxes).toEqual(sandboxesUsed);
 });
 
-test("says in the report of the work which reviewers' sandboxes are left", async () => {
-  const fake = fakeSbx({ fail: ["rm"] });
+/** Has work that passed reviewed and fixed, with a runner that answers like this. */
+async function reviewAndFixDirectly({ fail = [], answers = {} }: { fail?: string[]; answers?: Parameters<typeof fakeParts>[0] } = {}) {
+  const fake = fakeSbx({ fail, emptyGit: true });
   const attempt = passedWork(await gitHubDirectly()).attempt;
   const work = { approvalId: "LE_0", text: "", attempt, first: {}, second: {} };
 
   const reviewed = await reviewAndFix({
     ...{ work, save: () => undefined, ticket, spec: undefined, knownNotes: [], clone: "clone", onProgress: () => undefined },
     ...{ config: parseConfig('{"gate":"gate.sh"}'), sbx: fake.sbx, log: fake.log },
-    parts: { ...fakeParts(), programs: fake.programs, startAutopilot: () => Promise.reject(new Error("No test needs this here.")) },
+    parts: partsWith(fake.programs, answers),
   });
+  return { ...fake, reviewed };
+}
+
+test("says in the report of the work which reviewers' sandboxes are left", async () => {
+  const { reviewed, ...fake } = await reviewAndFixDirectly({ fail: ["rm"] });
 
   const names = fake.calls.filter(([command]) => command === "rm").map((args) => args.at(-1) ?? "");
   expect(names).toHaveLength(3);
   for (const name of names) expect("attempt" in reviewed && reviewed.attempt.report).toContain(`The sandbox ${name} could not be deleted.`);
+});
+
+test.each(["review", "fix"] as const)("ends for good when the quota is used up in the %s step and nobody knows until when", async (name) => {
+  printing();
+  const usedUp: StepResult = { ok: false, reason: "Nothing is left.", timedOut: false, outOfQuota: true };
+
+  const { reviewed } = await reviewAndFixDirectly({ answers: { answers: { review: answer([mustFix]), [name]: usedUp } } });
+
+  // Without this, `work` would take it for passing trouble and try again.
+  expect(reviewed).toMatchObject({ kind: "stopped early", lasting: true });
+  expect("message" in reviewed && reviewed.message).toContain("It isn't known when it resets.");
 });
 
 const noReviews: Reviews = { findings: [], missing: [], keptSandboxes: [] };

@@ -124,11 +124,15 @@ type Answer = (args: string[], options: Options) => Finished | Promise<Finished>
 
 const noAnswer: Answer = () => undefined;
 
-/** `sbx` that keeps what it was asked to do, and does all of it except these commands and what it has an answer for. */
-export function fakeSbx({ fail = [] as string[], interrupted = new AbortController().signal, answer = noAnswer } = {}) {
+/**
+ * `sbx` that keeps what it was asked to do, and does all of it except these commands and what it has an answer for.
+ * With `emptyGit`, every `git` command succeeds and prints nothing.
+ */
+export function fakeSbx({ fail = [] as string[], interrupted = new AbortController().signal, answer = noAnswer, emptyGit = false } = {}) {
   const calls: string[][] = [];
   const programs: Programs = {
     execute(program, args, options = {}) {
+      if (program === "git" && emptyGit) return Promise.resolve(done());
       if (program !== "sbx") return Promise.reject(new Error(`No test expects ${program} ${args.join(" ")}.`));
       calls.push(args);
       if (fail.includes(args[0] ?? "")) return Promise.resolve({ exitCode: 1, stdout: "", stderr: "fake failure" });
