@@ -8,6 +8,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSyn
 import { join } from "node:path";
 import { fail as failCall, need, standIn, type Call, type StandIn } from "./call.ts";
 import type { Agent } from "./claude.ts";
+import { addRemote, clone, removeRemote } from "./clone.ts";
 
 export interface Scenario {
   signedIn?: boolean;
@@ -146,8 +147,8 @@ export const sbx = (exec: (call: Call, inside: Inside) => Promise<number>): Stan
           rmSync(refreshed);
         }
         if (scenario.slowCreate) await call.pause();
-        await git("clone", "--quiet", source, sandbox(name));
-        await git("-C", source, "remote", "add", `sandbox-${name}`, scenario.breakRemote ? "/nowhere" : sandbox(name));
+        await clone(call, source, sandbox(name));
+        addRemote(call, source, `sandbox-${name}`, scenario.breakRemote ? "/nowhere" : sandbox(name));
         appendFileSync(join(state, "sources"), `${name}\t${source}\n`);
         break;
       }
@@ -192,7 +193,7 @@ export const sbx = (exec: (call: Call, inside: Inside) => Promise<number>): Stan
           .split("\n")
           .map((line) => line.split("\t"))
           .find(([sandboxName]) => sandboxName === name)?.[1];
-        if (source !== undefined) await git("-C", source, "remote", "remove", `sandbox-${name}`);
+        if (source !== undefined) removeRemote(call, source, `sandbox-${name}`);
         break;
       }
       default:

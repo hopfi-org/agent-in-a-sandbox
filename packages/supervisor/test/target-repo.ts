@@ -29,7 +29,7 @@ const gitPrograms = execFileSync("git", ["--exec-path"], { encoding: "utf8" }).t
 const realGit = existsSync(join(gitPrograms, "git")) ? join(gitPrograms, "git") : "git";
 
 /** Git uses these settings in the tests, and never those of the computer they run on. */
-const gitSettings = {
+export const gitSettings = {
   // Git started through a link may not find its own programs.
   GIT_EXEC_PATH: gitPrograms,
   GIT_CONFIG_GLOBAL: join(import.meta.dirname, "target-repo.gitconfig"),
