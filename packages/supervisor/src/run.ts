@@ -120,7 +120,7 @@ export async function workOn(input: WorkInput): Promise<Outcome> {
     if (earlier) {
       const restored = await restoreBranch(parts.programs, clone, earlier);
       sbx.interrupted.throwIfAborted();
-      if (restored && earlier.approvalId === approvalId && earlier.text === ticketText(ticket)) {
+      if (restored && stillCountsAsDone(earlier, ticket, approvalId)) {
         const { attempt } = earlier;
         say(`Continuing earlier work: ${attempt.branch} has already passed.`);
         log.record("work.continued", { branch: attempt.branch, commit: currentTip(earlier) });
@@ -188,6 +188,10 @@ export async function workOn(input: WorkInput): Promise<Outcome> {
     log.record("attempt.failed", { branch: failure.branch, reason: failure.reason, count, limit });
   }
 }
+
+/** Whether passed work is still the work on this ticket: it was made under this approval, for this text. */
+export const stillCountsAsDone = (work: PassedWork, ticket: Ticket, approvalId: string): boolean =>
+  work.approvalId === approvalId && work.text === ticketText(ticket);
 
 interface Standing {
   /** How many attempts count as failed. */
@@ -325,7 +329,7 @@ async function finishPassed({ work, file, keptNotes, tracker, title, finished, .
  * Puts the branch of passed work on the commit to use, and says whether the
  * clone still has that. A run that was killed may not have got to moving it.
  */
-async function restoreBranch(programs: Programs, clone: string, work: PassedWork): Promise<boolean> {
+export async function restoreBranch(programs: Programs, clone: string, work: PassedWork): Promise<boolean> {
   const tip = currentTip(work);
   try {
     await git(programs, clone, "cat-file", "-e", `${tip}^{commit}`);

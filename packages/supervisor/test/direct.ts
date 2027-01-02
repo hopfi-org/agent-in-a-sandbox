@@ -5,18 +5,22 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { onTestFinished, vi } from "vitest";
-import { runAgent, type Assignment } from "../src/agent.ts";
+import { runAgent, ticketText, type Assignment } from "../src/agent.ts";
 import { claudeRunner } from "../src/claude.ts";
 import { parseConfig, type Config } from "../src/config.ts";
 import { EventLog } from "../src/event-log.ts";
+import { reviewAndFix } from "../src/fix-round.ts";
 import { githubTracker } from "../src/github.ts";
 import { KeptNotes } from "../src/kept-notes.ts";
+import { mergeOrExplain, resumeMerge, type MergeInput } from "../src/merge.ts";
+import { PassedWorkFile, type PassedWork } from "../src/passed-work.ts";
 import type { Finished, Options, Programs } from "../src/process.ts";
 import type { PullRequestInput } from "../src/pull-request.ts";
 import { runReviews, type ReviewInput, type Reviews } from "../src/review.ts";
 import type { Parts, Step, StepResult } from "../src/runner.ts";
 import { Sbx } from "../src/sbx.ts";
 import { checkSetup } from "../src/session.ts";
+import { acceptTicket, type Spec, type Ticket } from "../src/ticket.ts";
 import { emptyDirectory } from "./autopilot.ts";
 import { fakeParts, type TestParts } from "./fakes.ts";
 import { gh } from "./stand-ins/gh.ts";
@@ -24,8 +28,10 @@ import type { GitHub, Issue } from "./stand-ins/gh.ts";
 import { sbx as sbxStandIn, type Scenario } from "./stand-ins/sbx.ts";
 import { gitHubWith } from "./tickets.ts";
 
-/** The commit that every branch is at, as far as the `gh` stand-in is asked here. */
+/** The commit that every branch is at, unless the remote in memory knows better. */
 export const commit = "c0ffee0000000000000000000000000000000000";
+/** Where `main` of the remote in memory is at first. */
+export const mainCommit = "ba5e000000000000000000000000000000000000";
 
 const done = (stdout = ""): Finished => ({ exitCode: 0, stdout, stderr: "" });
 
@@ -42,8 +48,9 @@ export function testLog(directory = emptyDirectory()) {
 }
 
 /**
- * GitHub as the real tracker sees it through the `gh` stand-in, and a Git that
- * only answers `log` with this text and takes note of each `push`.
+ * GitHub as the real tracker sees it through the `gh` stand-in, and a remote that is only kept in memory.
+ * Both the stand-in's Git and the supervisor's answer from it: which commit each branch is at, and what came
+ * before a commit that was made here. It also answers `log` with this text and takes note of each `push`.
  */
 export async function gitHubDirectly(github: GitHub = gitHubWith(), { commits = "Do the ticket\0" } = {}) {
   const directory = emptyDirectory();
@@ -56,14 +63,74 @@ export async function gitHubDirectly(github: GitHub = gitHubWith(), { commits = 
   const change = (changes: Partial<GitHub>) => {
     writeFileSync(file, JSON.stringify({ ...state(), ...changes }));
   };
+  const remote = {
+    /** The commit of each branch that is known. */
+    branches: new Map([["main", mainCommit]]),
+    /** The commit before each one that was made here. */
+    parents: new Map<string, string>(),
+    /** What `rev-list --count` says. */
+    behind: 0,
+  };
+  let made = 0;
+  const at = (ref: string) => {
+    const branch = ref.replace(/^refs\/heads\//, "").replace(/\^\{tree\}$/, "");
+    return ref.startsWith("refs/") ? (remote.branches.get(branch) ?? commit) : ref;
+  };
+  /** A commit on this one, which is on no branch yet. */
+  const commitOn = (parent: string) => {
+    const next = `${String(++made).padStart(8, "0")}${commit.slice(8)}`;
+    remote.parents.set(next, at(parent));
+    return next;
+  };
 
   /** The little that the stand-in asks Git for, without a process. */
   const answerGh = (args: string[]): Finished => {
-    if (args.includes("for-each-ref")) {
-      return done((state().pullRequests ?? []).map(({ head }) => `${head} ${commit}\n`).join(""));
+    // What precedes the command says where the remote is and who commits.
+    let from = 0;
+    while (args[from] === "-C" || args[from] === "-c") from += 2;
+    const [command, ...rest] = args.slice(from);
+    const last = rest.at(-1) ?? "";
+    if (command === "for-each-ref") {
+      return done((state().pullRequests ?? []).map(({ head }) => `${head} ${at(`refs/heads/${head}`)}\n`).join(""));
     }
-    if (args.includes("rev-parse")) return done(`${commit}\n`);
+    if (command === "rev-parse") return done(`${at(last)}\n`);
+    if (command === "merge-tree") return done("tree\n");
+    if (command === "commit-tree") return done(`${commitOn(rest[rest.indexOf("-p") + 1] ?? "")}\n`);
+    if (command === "update-ref") {
+      remote.branches.set((rest[0] ?? "").replace("refs/heads/", ""), rest[1] ?? "");
+      return done();
+    }
     throw new Error(`No test expects the stand-in to run ${args.join(" ")}.`);
+  };
+
+  /** The supervisor's own Git, as far as it deals with the remote. */
+  const answerGit = (args: string[]): Finished => {
+    const [command, ...rest] = args;
+    const last = rest.at(-1) ?? "";
+    if (command === "log") return done(commits);
+    if (command === "fetch") return done();
+    if (command === "ls-remote") {
+      const found = remote.branches.get(last.replace("refs/heads/", ""));
+      return done(found === undefined ? "" : `${found}\t${last}\n`);
+    }
+    if (command === "rev-parse" && last.endsWith("^1")) return done(`${remote.parents.get(last.slice(0, -2)) ?? commit}\n`);
+    if (command === "rev-list") return done(`${String(remote.behind)}\n`);
+    if (command === "push") {
+      pushes.push(args);
+      const [from = "", to = ""] = last.split(":");
+      const branch = to.replace("refs/heads/", "");
+      if (from !== "") remote.branches.set(branch, from);
+      else {
+        const lease = rest.find((arg) => arg.startsWith("--force-with-lease="));
+        const expected = lease?.split(":").at(-1);
+        if (expected !== undefined && remote.branches.get(branch) !== expected) {
+          return { exitCode: 1, stdout: "", stderr: "stale info" };
+        }
+        remote.branches.delete(branch);
+      }
+      return done();
+    }
+    throw new Error(`No test expects git ${args.join(" ")}.`);
   };
   const runGh = async (args: string[], input: string): Promise<Finished> => {
     const output = { stdout: "", stderr: "" };
@@ -86,11 +153,7 @@ export async function gitHubDirectly(github: GitHub = gitHubWith(), { commits = 
   const programs: Programs = {
     execute(program, args, { input = "" } = {}) {
       if (program === "gh") return runGh(args, input);
-      if (program === "git" && args[0] === "log") return Promise.resolve(done(commits));
-      if (program === "git" && args[0] === "push") {
-        pushes.push(args);
-        return Promise.resolve(done());
-      }
+      if (program === "git") return Promise.resolve().then(() => answerGit(args));
       return Promise.reject(new Error(`No test expects ${program} ${args.join(" ")}.`));
     },
     killAll: () => undefined,
@@ -109,6 +172,7 @@ export async function gitHubDirectly(github: GitHub = gitHubWith(), { commits = 
     log,
     events,
     pushes,
+    remote,
     state,
     change,
     issue,
@@ -124,15 +188,21 @@ type Answer = (args: string[], options: Options) => Finished | Promise<Finished>
 
 const noAnswer: Answer = () => undefined;
 
-/**
- * `sbx` that keeps what it was asked to do, and does all of it except these commands and what it has an answer for.
- * With `emptyGit`, every `git` command succeeds and prints nothing.
- */
-export function fakeSbx({ fail = [] as string[], interrupted = new AbortController().signal, answer = noAnswer, emptyGit = false } = {}) {
+interface FakeSbx {
+  /** `sbx` fails these commands. */
+  fail?: string[];
+  interrupted?: AbortSignal;
+  answer?: Answer;
+  /** What `git` prints. Without this, no `git` command is expected. */
+  git?: ((args: string[]) => string) | undefined;
+}
+
+/** `sbx` that keeps what it was asked to do, and does all of it except these commands and what it has an answer for. */
+export function fakeSbx({ fail = [], interrupted = new AbortController().signal, answer = noAnswer, git }: FakeSbx = {}) {
   const calls: string[][] = [];
   const programs: Programs = {
     execute(program, args, options = {}) {
-      if (program === "git" && emptyGit) return Promise.resolve(done());
+      if (program === "git" && git) return Promise.resolve().then(() => done(git(args)));
       if (program !== "sbx") return Promise.reject(new Error(`No test expects ${program} ${args.join(" ")}.`));
       calls.push(args);
       if (fail.includes(args[0] ?? "")) return Promise.resolve({ exitCode: 1, stdout: "", stderr: "fake failure" });
@@ -176,16 +246,16 @@ export async function setupWith(scenario: Scenario = {}) {
 }
 
 /** What one step of the Claude runner makes of a Claude Code that prints these events and ends like this. */
-export async function claudeSaying(events: unknown[], exitCode = 0, claude = claudeRunner()) {
-  const { sbx, log } = fakeSbx({
+export async function claudeSaying(said: unknown[], exitCode = 0, claude = claudeRunner(), resultSchema?: object) {
+  const { sbx, log, calls, events } = fakeSbx({
     answer: (_args, { onLine }) => {
-      for (const event of events) onLine?.(JSON.stringify(event));
+      for (const event of said) onLine?.(JSON.stringify(event));
       return { exitCode, stdout: "", stderr: "" };
     },
   });
   const step = { name: "planning", sandbox: "sandbox-1", model: "sonnet", prompt: "Plan.", seconds: 60 } as const;
-  const result = await claude.runner.run(step, { sbx, log });
-  return { result, windows: claude.quota.windows(), claude };
+  const result = await claude.runner.run({ ...step, ...(resultSchema && { resultSchema }) }, { sbx, log });
+  return { result, windows: claude.quota.windows(), claude, calls, events };
 }
 
 /** What the outermost level would hand over, for a call that needs no more than `sbx`. */
@@ -289,5 +359,103 @@ export function passedWork(
     log: hub.log,
     programs: hub.programs,
     ...rest,
+  };
+}
+
+interface FixRun extends Partial<TestParts> {
+  fail?: string[];
+  interrupted?: AbortSignal;
+  /** What `sbx` says to a call. */
+  sbx?: Answer;
+  /** What `git` prints, if not what it says when the fix round commits and the verdict finds nothing wrong. */
+  git?: (args: string[]) => string | undefined;
+  answers?: NonNullable<Parameters<typeof fakeParts>[0]>["answers"];
+  config?: Partial<Config>;
+  /** What an earlier run has done with the work already. */
+  done?: Partial<Pick<PassedWork, "first" | "second" | "fix">>;
+  ticket?: Ticket;
+  spec?: Spec;
+}
+
+/** Has work on ticket #3 that passed reviewed and fixed, with a runner that answers like this. */
+export async function reviewAndFixDirectly(run: FixRun = {}) {
+  const { fail = [], interrupted, sbx: answer, git: gitSays, config, done: earlier, ticket = plainTicket, spec, answers = {}, ...testParts } = run;
+  const fake = fakeSbx({
+    fail,
+    ...(interrupted && { interrupted }),
+    ...(answer && { answer }),
+    git: (args) => {
+      const said = gitSays?.(args);
+      if (said !== undefined) return said;
+      if (args[0] === "rev-parse") return "f1xed\n";
+      if (args[0] === "rev-list") return "1\n";
+      // The branch is there once it was fetched.
+      return args[0] === "branch" && args[1] === "--list" ? `  ${args[2] ?? ""}\n` : "";
+    },
+  });
+  const attempt = passedWork(await gitHubDirectly()).attempt;
+  const work: PassedWork = { approvalId: "LE_0", text: "", attempt, first: {}, second: {}, ...earlier };
+  const given = partsWith(fake.programs, { answers, ...testParts });
+  /** Each step that was run. */
+  const steps: Step[] = [];
+  const noting: Parts["runner"] = {
+    hosts: given.runner.hosts,
+    run(step, context) {
+      steps.push(step);
+      return given.runner.run(step, context);
+    },
+  };
+  /** The work as it was kept, each time. */
+  const saved: PassedWork[] = [];
+  const reviewed = await reviewAndFix({
+    ...{ work, save: () => void saved.push(structuredClone(work)), ticket, spec, knownNotes: [], clone: "clone" },
+    ...{ onProgress: () => undefined, config: configWith(config), sbx: fake.sbx, log: fake.log },
+    parts: { ...given, runner: noting },
+  });
+  return { ...fake, reviewed, steps, saved, work };
+}
+
+const ourBranch = "autopilot/ticket-3-attempt-1";
+
+interface MergeRun {
+  github?: GitHub;
+  interrupted?: AbortSignal;
+  /** What is known of the merge. By default, its pull request is #101. */
+  merge?: PassedWork["merge"];
+}
+
+/**
+ * Work on ticket #3 that passed and has the open pull request #101, ready to be merged. `github` can hold
+ * further pull requests, which come after that one.
+ */
+export async function mergeDirectly({ github = gitHubWith(), interrupted, merge }: MergeRun = {}) {
+  const ours = { open: true, head: ourBranch, from: "owner/repo", base: "main", draft: false, title: "Make a thing", body: "Closes #3" };
+  const hub = await gitHubDirectly({ ...github, pullRequests: [ours, ...(github.pullRequests ?? [])] });
+  hub.remote.branches.set(ourBranch, commit);
+  const accepted = await acceptTicket(hub.tracker, 3, hub.log, { ownPullRequest: 101 });
+  if (!accepted.accepted) throw new Error(accepted.reason);
+  const { attempt } = passedWork(hub);
+  const work: PassedWork = {
+    ...{ approvalId: accepted.approvalId, text: ticketText(accepted.ticket), first: {}, second: {} },
+    attempt: { ...attempt, base: mainCommit },
+    merge: merge ?? { title: "Make a thing", after: 0, pullRequest: 101 },
+  };
+  const file = new PassedWorkFile(join(hub.directory, "passed.json"));
+  file.saveOrThrow(work);
+  const input: MergeInput = {
+    ...{ tracker: hub.tracker, ticket: 3, work, file, clone: "clone", log: hub.log, programs: hub.programs },
+    ...{ interrupted: interrupted ?? new AbortController().signal, report: "Where the work is." },
+  };
+  const url = "https://github.com/owner/repo/pull/101";
+  return {
+    ...hub,
+    url,
+    input,
+    work,
+    file,
+    merge: () => mergeOrExplain(input, { number: 101, url }),
+    resume: () => resumeMerge(input),
+    /** How often GitHub merged something. */
+    merged: () => (hub.state().pullRequests ?? []).filter(({ merged }) => merged).length,
   };
 }

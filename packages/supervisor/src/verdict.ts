@@ -3,7 +3,7 @@ import { stripVTControlCharacters } from "node:util";
 import type { AttemptInput } from "./attempt.ts";
 import { readChanges, type Change } from "./changes.ts";
 import type { Clock } from "./clock.ts";
-import { configFileName } from "./config.ts";
+import { configFileName, type Config } from "./config.ts";
 import { git } from "./git.ts";
 import { interruptedText } from "./interruption.ts";
 import { findUnreachable } from "./network.ts";
@@ -55,14 +55,8 @@ async function judge(input: VerdictInput): Promise<Verdict> {
 
   const links = await linksIn(programs, clone, base);
   const changes = await readChanges(programs, clone, base, tip);
-  const protectedPaths = followLinks(config.protectedPaths, links);
-  const protectedChanges = changes.filter(({ path }) => isUnder(path, protectedPaths));
-  const fromMain = followLinks([config.gate, configFileName, ...config.gateFiles], links);
-  const replacedChanges = changes.filter(({ path }) => isUnder(path, fromMain));
+  const { protectedChanges, replacedChanges, fromMain, forbidden } = weighChanges(changes, links, config, ticket.allowedProtectedPaths);
   const judged = { tip, changes, protectedChanges, replacedChanges };
-  const forbidden = protectedChanges
-    .map(({ path }) => path)
-    .filter((path) => !isUnder(path, ticket.allowedProtectedPaths));
   if (forbidden.length > 0) {
     const reason = `The attempt changes protected paths that the ticket doesn't allow: ${forbidden.join(", ")}.`;
     return { passed: false, reason, ...judged };
@@ -73,6 +67,26 @@ async function judge(input: VerdictInput): Promise<Verdict> {
   const reason = gateReason({ exitCode, timedOut }, config.timeLimitMinutes);
   const gateOutput = endOfOutput(output);
   return { passed, reason, gateOutput, ...judged, ...(keptSandbox !== undefined && { keptSandbox }) };
+}
+
+/**
+ * What an attempt's changes are measured against, given `main`'s configuration and links, and the protected
+ * paths that the ticket allows.
+ */
+export function weighChanges(
+  changes: Change[],
+  links: Map<string, string>,
+  config: Pick<Config, "gate" | "gateFiles" | "protectedPaths">,
+  allowed: string[],
+) {
+  const protectedPaths = followLinks(config.protectedPaths, links);
+  const protectedChanges = changes.filter(({ path }) => isUnder(path, protectedPaths));
+  /** The paths that the gate takes from the base commit. */
+  const fromMain = followLinks([config.gate, configFileName, ...config.gateFiles], links);
+  const replacedChanges = changes.filter(({ path }) => isUnder(path, fromMain));
+  /** The changed protected paths that the ticket doesn't allow. */
+  const forbidden = protectedChanges.map(({ path }) => path).filter((path) => !isUnder(path, allowed));
+  return { protectedChanges, replacedChanges, fromMain, forbidden };
 }
 
 /** What the verdict says about the gate's run. */
@@ -95,7 +109,7 @@ function isUnder(file: string, paths: string[]): boolean {
 }
 
 /** The symbolic links of a commit that point into the repo: where each is, and what it points at. */
-async function linksIn(programs: Programs, clone: string, commit: string): Promise<Map<string, string>> {
+export async function linksIn(programs: Programs, clone: string, commit: string): Promise<Map<string, string>> {
   const links = new Map<string, string>();
   for (const entry of (await git(programs, clone, "ls-tree", "-r", "-z", "--full-tree", commit)).split("\0")) {
     const [, object, path] = /^120000 blob (\S+)\t([\s\S]+)$/.exec(entry) ?? [];
@@ -134,7 +148,7 @@ function followLinks(paths: string[], links: Map<string, string>): string[] {
  * commit doesn't have it. The attributes come from the base commit too, so that
  * the attempt's can't change how a file is written.
  */
-const restore = `base=$1; shift
+export const restore = `base=$1; shift
 for path; do rm -rf -- "$path" || exit 1; done
 for path; do
   git cat-file -e "$base:$path" 2>/dev/null || continue
