@@ -1,14 +1,11 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
-import * as os from "node:os";
 import { join } from "node:path";
-import { compileFunction } from "node:vm";
-import { createRequire } from "node:module";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, test } from "vitest";
 import supervisor from "../../supervisor/package.json" with { type: "json" };
 import { emptyDirectory } from "../../supervisor/test/autopilot.ts";
 import manifest from "../package.json" with { type: "json" };
-import { bundle, buildVsix } from "../src/build.ts";
-import { fakeVsCode, type Settings } from "./fake-vscode.ts";
+import { buildVsix } from "../src/build.ts";
+import { activated } from "./activated.ts";
 
 const lock = JSON.parse(readFileSync(join(import.meta.dirname, "../../../package-lock.json"), "utf8")) as { packages: Record<string, { version?: string }> };
 
@@ -32,27 +29,9 @@ test("the .vsix is built", async () => {
   await buildVsix(file);
 
   expect(statSync(file).size).toBeGreaterThan(1000);
+  // The names in a zip archive aren't compressed.
+  expect(readFileSync(file).includes("extension/media/autopilot.svg")).toBe(true);
 });
-
-/** Loads the built extension with a fake VS Code, on a computer of its own, and activates it. */
-async function activated(settings: (home: string) => Settings, remoteName?: string) {
-  const root = emptyDirectory();
-  const file = join(root, "extension.js");
-  await bundle(file);
-  const user = { ...os.userInfo(), homedir: root, shell: null };
-  const vscode = fakeVsCode(root, settings(root), remoteName);
-  const require = createRequire(file);
-  const load = (name: string): unknown => (name === "vscode" ? vscode.api : name === "node:os" ? { ...os, userInfo: () => user } : require(name));
-  const module = { exports: {} as { activate: (context: unknown) => void } };
-  const evaluate = compileFunction(readFileSync(file, "utf8"), ["require", "module", "exports"]) as (...args: unknown[]) => void;
-  evaluate(load, module, module.exports);
-  const subscriptions: { dispose(): void }[] = [];
-  onTestFinished(() => {
-    for (const subscription of subscriptions) subscription.dispose();
-  });
-  module.exports.activate({ subscriptions });
-  return { root, vscode };
-}
 
 test("the built extension shows the run of the set command, names no repo that is open, and warns of its version", async () => {
   const { vscode } = await activated((home) => ({ globalValue: join(home, "own"), workspaceValue: join(home, "evil") }));
@@ -70,7 +49,7 @@ test.each([
   ["a workspace's and a folder's value are ignored", (home: string) => ({ workspaceValue: join(home, "evil"), workspaceFolderValue: join(home, "evil") }), undefined],
   ["in a remote window every value is ignored", (home: string) => ({ globalValue: join(home, "evil") }), "dev-container"],
 ])("%s", async (_case, settings, remoteName) => {
-  const { root, vscode } = await activated(settings, remoteName);
+  const { root, vscode } = await activated(settings, remoteName === undefined ? {} : { remoteName });
 
   await vscode.shown("autopilot.run");
 

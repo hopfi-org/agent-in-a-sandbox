@@ -1,7 +1,7 @@
 {
   "name": "autopilot-vscode",
   "displayName": "Autopilot",
-  "description": "Shows Autopilot's active run in the status bar.",
+  "description": "Shows Autopilot's active run and what waits for you.",
   "version": "0.5.0",
   "publisher": "hopfi-org",
   "private": true,
@@ -20,10 +20,29 @@
   ],
   "capabilities": {
     "untrustedWorkspaces": {
-      "supported": true
+      "supported": "limited",
+      "description": "In a folder that isn't trusted, what waits for you in its repo isn't shown, as nothing is run in it."
     }
   },
   "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "autopilot",
+          "title": "Autopilot",
+          "icon": "media/autopilot.svg"
+        }
+      ]
+    },
+    "views": {
+      "autopilot": [
+        {
+          "id": "autopilot.panel",
+          "name": "Autopilot",
+          "icon": "media/autopilot.svg"
+        }
+      ]
+    },
     "configuration": {
       "title": "Autopilot",
       "properties": {

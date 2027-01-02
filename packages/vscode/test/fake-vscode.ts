@@ -1,4 +1,5 @@
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, closeSync, mkdirSync, openSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 
 /** What `inspect` finds for the setting. */
@@ -12,7 +13,34 @@ interface Item {
   text: string;
   tooltip: unknown;
   backgroundColor: unknown;
+  command: unknown;
   visible: boolean;
+}
+
+/** As the tree view makes it of a row. */
+export interface Node {
+  label: string;
+  id?: string;
+  description?: unknown;
+  tooltip?: unknown;
+  command?: { command: string; arguments: unknown[] };
+  resourceUri?: unknown;
+  collapsibleState: number;
+  children: Node[];
+}
+
+interface Provider {
+  onDidChangeTreeData: (listener: () => void) => void;
+  getTreeItem: (element: unknown) => Omit<Node, "children">;
+  getChildren: (element?: unknown) => unknown[];
+}
+
+/** What the window has open. */
+export interface Open {
+  remoteName?: string;
+  /** The first folder, by default none. */
+  folder?: string;
+  trusted?: boolean;
 }
 
 const run = {
@@ -25,6 +53,9 @@ const run = {
   log: "/log",
 };
 
+/** A line of `autopilot status --json --watch`, by default of the active run of another version. */
+export const report = (changes: object = {}) => JSON.stringify({ version: "9.9.9", active: true, run, ...changes });
+
 function script(path: string, ...lines: string[]) {
   writeFileSync(path, ["#!/bin/sh", ...lines, ""].join("\n"));
   chmodSync(path, 0o755);
@@ -32,17 +63,31 @@ function script(path: string, ...lines: string[]) {
 
 /**
  * As much of VS Code as the extension uses, with a window that has `owner/repo` open. In the home folder it puts three
- * fake commands: `~/own`, `~/.local/bin/autopilot`, and `~/evil`, which leaves a file behind if it is run.
+ * fake commands: `~/own`, `~/.local/bin/autopilot`, and `~/evil`, which leaves a file behind if it is run. Each first
+ * says what is in the file `report` of its working directory, and then what the test says.
  */
-export function fakeVsCode(home: string, settings: Settings, remoteName?: string) {
-  const report = `echo '${JSON.stringify({ version: "9.9.9", active: true, run })}'`;
+export function fakeVsCode(home: string, settings: Settings, open: Open = {}) {
+  const says = `if [ -f report ]; then cat report; fi\nexec cat "$HOME/lines"`;
   mkdirSync(join(home, ".local/bin"), { recursive: true });
-  script(join(home, ".local/bin/autopilot"), report);
-  script(join(home, "own"), report);
-  script(join(home, "evil"), `: > "$HOME/evil.ran"`, report);
+  script(join(home, ".local/bin/autopilot"), says);
+  script(join(home, "own"), says);
+  script(join(home, "evil"), `: > "$HOME/evil.ran"`, says);
+  writeFileSync(join(home, "report"), `${report()}\n`);
+  execFileSync("mkfifo", [join(home, "lines")]);
+  // Open for reading too, so that it neither blocks nor ever ends.
+  const lines = openSync(join(home, "lines"), "r+");
 
   const items = new Map<string, Item>();
   const listeners = new Set<() => void>();
+  const changed = () => {
+    for (const listener of listeners) listener();
+  };
+  let provider: Provider | undefined;
+  let viewId: string | undefined;
+  const commands = new Map<string, (...args: unknown[]) => unknown>();
+  const executed: unknown[][] = [];
+  const opened: unknown[] = [];
+  let grant: () => void = () => undefined;
   const subscription = () => ({ dispose: () => undefined });
   const api = {
     StatusBarAlignment: { Left: 1 },
@@ -52,22 +97,72 @@ export function fakeVsCode(home: string, settings: Settings, remoteName?: string
         this.id = id;
       }
     },
-    env: { remoteName },
+    TreeItem: class {
+      readonly label: string;
+      readonly collapsibleState: number;
+      constructor(label: string, collapsibleState: number) {
+        this.label = label;
+        this.collapsibleState = collapsibleState;
+      }
+    },
+    TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
+    EventEmitter: class {
+      private readonly all = new Set<() => void>();
+      readonly event = (listener: () => void) => {
+        this.all.add(listener);
+      };
+      fire() {
+        for (const listener of this.all) listener();
+        changed();
+      }
+      dispose() {
+        this.all.clear();
+      }
+    },
+    Uri: {
+      parse: (value: string) => ({ parsed: value }),
+      file: (value: string) => ({ file: value }),
+    },
+    env: {
+      remoteName: open.remoteName,
+      openExternal: (uri: unknown) => {
+        opened.push(uri);
+        return Promise.resolve(true);
+      },
+    },
+    commands: {
+      registerCommand(id: string, handler: (...args: unknown[]) => unknown) {
+        commands.set(id, handler);
+        return subscription();
+      },
+      executeCommand(...args: unknown[]) {
+        executed.push(args);
+        return Promise.resolve();
+      },
+    },
     window: {
       state: { focused: true },
       onDidChangeWindowState: subscription,
+      createTreeView(id: string, options: { treeDataProvider: Provider }) {
+        viewId = id;
+        provider = options.treeDataProvider;
+        provider.onDidChangeTreeData(changed);
+        return subscription();
+      },
       createStatusBarItem(id: string) {
         const item = {
           text: "",
           tooltip: undefined,
           backgroundColor: undefined,
+          command: undefined,
           visible: false,
           show() {
             this.visible = true;
-            for (const listener of listeners) listener();
+            changed();
           },
           hide() {
             this.visible = false;
+            changed();
           },
           dispose: () => undefined,
         };
@@ -76,8 +171,15 @@ export function fakeVsCode(home: string, settings: Settings, remoteName?: string
       },
     },
     workspace: {
+      isTrusted: open.trusted ?? true,
+      workspaceFolders: open.folder === undefined ? undefined : [{ uri: { scheme: "file", fsPath: open.folder } }],
       getConfiguration: () => ({ inspect: () => settings }),
       onDidChangeConfiguration: subscription,
+      onDidChangeWorkspaceFolders: subscription,
+      onDidGrantWorkspaceTrust(listener: () => void) {
+        grant = listener;
+        return subscription();
+      },
     },
     extensions: {
       getExtension: () => ({
@@ -90,20 +192,52 @@ export function fakeVsCode(home: string, settings: Settings, remoteName?: string
     if (!found) throw new Error(`There is no item ${id}.`);
     return found;
   };
+  const nodes = (element?: unknown): Node[] =>
+    provider?.getChildren(element).map((child) => ({ ...provider?.getTreeItem(child), children: nodes(child) }) as Node) ?? [];
+  const all = (from = nodes()): Node[] => from.flatMap((node) => [node, ...all(node.children)]);
+  /** Resolves once this holds, which is checked on every change. */
+  const until = (condition: () => boolean) =>
+    new Promise<void>((resolve) => {
+      const look = () => {
+        if (!condition()) return;
+        listeners.delete(look);
+        resolve();
+      };
+      listeners.add(look);
+      look();
+    });
   return {
     root: home,
     api,
     item,
+    until,
     /** Resolves once all these items are shown. */
-    shown: (...ids: string[]) =>
-      new Promise<void>((resolve) => {
-        const look = () => {
-          if (!ids.every((id) => item(id).visible)) return;
-          listeners.delete(look);
-          resolve();
-        };
-        listeners.add(look);
-        look();
-      }),
+    shown: (...ids: string[]) => until(() => ids.every((id) => item(id).visible)),
+    /** The id of the panel's view. */
+    viewId: () => viewId,
+    /** All rows of the panel, as the tree view gets them. */
+    rows: () => all(),
+    row: (id: string) => all().find((node) => node.id === id),
+    /** As a click on the row does. */
+    async click(id: string) {
+      const command = all().find((node) => node.id === id)?.command;
+      if (command) await commands.get(command.command)?.(...command.arguments);
+    },
+    async call(command: string, ...args: unknown[]) {
+      await commands.get(command)?.(...args);
+    },
+    executed,
+    opened,
+    /** The command says one more line. */
+    say: (line: string) => {
+      writeSync(lines, `${line}\n`);
+    },
+    trust() {
+      api.workspace.isTrusted = true;
+      grant();
+    },
+    close: () => {
+      closeSync(lines);
+    },
   };
 }

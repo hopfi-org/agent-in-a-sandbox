@@ -1,5 +1,5 @@
-import type { StepName } from "../../supervisor/src/run-status.ts";
-import type { Run, Status } from "./status.ts";
+import type { Run, Status, Waiting } from "./status.ts";
+import { duration, plain, shownTime, stepText } from "./text.ts";
 
 /** What a status bar item shows. It has no command, and the tooltip is a plain string. */
 export interface Item {
@@ -11,7 +11,8 @@ export interface Item {
 
 /** Both items, each null while it is hidden. */
 export interface View {
-  run: Item | null;
+  /** The active run, or without one what waits for the user. */
+  main: Item | null;
   problem: Item | null;
 }
 
@@ -26,26 +27,11 @@ export interface Window {
   version: string;
 }
 
-/** As `autopilot status` calls them. */
-const stepTexts: Record<StepName, string> = {
-  preparing: "preparing",
-  planning: "planning",
-  implementation: "implementation",
-  verdict: "verdict",
-  reviews: "reviews",
-  "fix-round": "fix round",
-  "pull-request": "pull request and merge",
-  "waiting-for-quota": "waiting for quota",
-  "waiting-after-trouble": "waiting after trouble",
-  "waiting-for-user": "waiting for you",
-  stopping: "stopping",
-};
-
 export function viewOf(outcome: Outcome, now: Date, window: Window): View {
-  if ("problem" in outcome) return { run: null, problem: problemItem("$(warning) Autopilot", outcome.problem) };
-  const { version, active, run } = outcome.status;
+  if ("problem" in outcome) return { main: null, problem: problemItem("$(warning) Autopilot", outcome.problem) };
+  const { version, active, run, waiting } = outcome.status;
   return {
-    run: !active ? null : run ? runItem(run, now, window.repos) : { text: "Autopilot · running", tooltip: "A run is active, but it recorded no details about itself.", warning: false },
+    main: !active ? waitingItem(waiting) : run ? runItem(run, now, window.repos) : { text: "Autopilot · running", tooltip: "A run is active, but it recorded no details about itself.", warning: false },
     problem: version === window.version ? null : problemItem("$(warning) Autopilot version", mismatch(window.version, version)),
   };
 }
@@ -56,25 +42,23 @@ const mismatch = (own: string, installed: string | null) =>
   `This extension is version ${own}, but the installed autopilot command ${installed === null ? "reports no readable version" : `is version ${installed}`}. ` +
   "Install the extension of the release you use, as docs/vscode.md describes.";
 
-/**
- * Makes text from the command safe to show: on one line, and without `$(name)`, which the status bar would turn into
- * an icon.
- */
-const plain = (text: string) =>
-  text
-    .replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, " ")
-    .replaceAll("$(", "$\u200b(");
+const counted = (count: number, one: string, more: string) => (count === 0 ? [] : [`${String(count)} ${count === 1 ? one : more}`]);
 
-const shownTime = (time: string) => new Date(time).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
-
-function duration(milliseconds: number): string {
-  const minutes = Math.max(0, Math.floor(milliseconds / 60_000));
-  return minutes < 60 ? `${String(minutes)} min` : `${String(Math.floor(minutes / 60))} h ${String(minutes % 60)} min`;
+/** Null if nothing waits, or if that isn't known. */
+function waitingItem(waiting: Waiting | null | undefined): Item | null {
+  if (!waiting || waiting.error !== null) return null;
+  const counts = [
+    ...counted(waiting.pullRequests.length, "PR to merge", "PRs to merge"),
+    ...counted(waiting.questions.length, "question", "questions"),
+    ...counted(waiting.failures.length, "failed ticket", "failed tickets"),
+  ].join(", ");
+  if (counts === "") return null;
+  return { text: `Autopilot: ${counts}`, tooltip: `Waiting for you in ${plain(waiting.repo)}: ${counts}.`, warning: true };
 }
 
 function runItem(run: Run, now: Date, openRepos: string[]): Item {
   const { spec, ticket, repo, startedAt, step, quota, log } = run;
-  const name = Object.hasOwn(stepTexts, step.name) ? stepTexts[step.name as StepName] : plain(step.name);
+  const name = stepText(step.name);
   const elsewhere = repo !== null && !openRepos.some((open) => open.toLowerCase() === repo.toLowerCase());
   const subject = ticket !== null ? `#${String(ticket)}` : spec !== null ? `spec #${String(spec)}` : "";
   // Without the host, which takes up room and rarely tells anything.

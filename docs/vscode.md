@@ -1,8 +1,12 @@
 # Autopilot in VS Code
 
-An extension that shows the active run in the status bar, such as `#104 · planning · 12 min · quota 49%`. It only shows: it changes nothing, and it sends no notifications. It learns everything from [`autopilot status --json`](status.md), which it runs every 10 seconds, every 30 seconds while the window isn't focused, and at once when the window gets the focus.
+An extension that shows the active run in the status bar, such as `#104 · planning · 12 min · quota 49%`, and what waits for you in the window's repo, such as `Autopilot: 1 PR to merge, 2 questions`. A click opens a side panel with both. It only shows: it changes nothing, and it sends no notifications.
 
-## What you see
+It learns everything from [`autopilot status --json --watch`](status.md#watching), which it keeps running in the window's folder. So it follows a run at once, and GitHub is read [as often as the watch reads it](status.md#watching). If the command ends, it is started again after 10 seconds, after 30 seconds while the window isn't focused.
+
+## The status bar
+
+While a run is active:
 
 | Part | Meaning |
 |---|---|
@@ -12,7 +16,9 @@ An extension that shows the active run in the status bar, such as `#104 · plann
 | `12 min` | How long it has been doing that. |
 | `quota 49%` | The fullest quota window. The tooltip lists all of them, and when the run started. |
 
-The item has the warning colour when the run waits for you, and is hidden when no run is active. `Autopilot · running` means that a run is active but [recorded no details](status.md#limits).
+The item then has the warning colour when the run waits for you. `Autopilot · running` means that a run is active but [recorded no details](status.md#limits).
+
+While no run is active, the item counts the pull requests to merge, drafts included, the open questions and the failed tickets of the window's repo, in the warning colour. It is hidden when nothing waits, and also when that isn't known because GitHub can't be read. The panel then says why.
 
 A second item, marked `⚠`, appears only while something is wrong, also when no run is active. Its tooltip says what:
 
@@ -20,6 +26,30 @@ A second item, marked `⚠`, appears only while something is wrong, also when no
 - The command's version differs from the extension's. [Keep them in step](#keep-it-in-step).
 
 Which repo is open comes from VS Code's own Git extension. With Git switched off, in a remote window or in a folder that isn't trusted, the repo of a run is always named.
+
+## The panel
+
+Click a status bar item, or the Autopilot icon in the activity bar.
+
+| Section | What it lists | A click on a row opens |
+|---|---|---|
+| Current run | Ticket or spec, repo, step and its time, quota | The ticket or spec on GitHub |
+| | Event log | The log |
+| Pull requests to merge | Each with its ticket, and whether it is a `draft` | The pull request |
+| Open questions | The ticket and the question. The tooltip has the whole text. | The comment that asks |
+| Failed tickets | The ticket and the reason | The comment that tells it |
+
+During a run, what waits is only in the panel. Text from GitHub or from agents is shown as it is: a link in it is no link.
+
+## Which folder counts
+
+What waits is that of the repo of the window's **first** folder. The repos of other folders aren't listed. The command is not run in the folder, and nothing is said to wait, if:
+
+- the folder isn't trusted, so that a repo you don't trust can't influence what runs,
+- the window is remote, or
+- no folder is open.
+
+The run is shown all the same.
 
 ## Where the command is
 
@@ -40,7 +70,7 @@ gh release download "$version" --repo hopfi-org/agent-in-a-sandbox --pattern '*.
   code --install-extension ~/.autopilot/releases/$version/autopilot.vsix --force
 ```
 
-The folder is there once you have [installed that release](releases.md#install-or-upgrade). Then run **Developer: Reload Window** in each open window.
+The folder is there once you have [installed that release](releases.md#install-or-upgrade). Then run **Developer: Reload Window** in each open window: until then its watch is still the old command.
 
 If your shell doesn't know `code`, run **Shell Command: Install 'code' command in PATH** from VS Code's command palette. Or run **Extensions: Install from VSIX…** there and choose the file (press `⇧⌘.` to see the `.autopilot` folder).
 

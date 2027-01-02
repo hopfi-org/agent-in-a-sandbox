@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { stepNames } from "../../supervisor/src/run-status.ts";
-import { parseStatus, type Run, type Status } from "../src/status.ts";
+import { parseStatus, type Run, type Status, type Waiting } from "../src/status.ts";
 import { viewOf, type Window } from "../src/view.ts";
 
 const now = new Date("2030-05-01T12:22:30Z");
@@ -20,7 +20,7 @@ const run: Run = {
 };
 
 const status = (changes: Partial<Run> = {}, more: Partial<Status> = {}): Status => ({ version: "0.4.0", active: true, run: { ...run, ...changes }, ...more });
-const shown = (changes: Partial<Run> = {}, open: Partial<Window> = {}) => viewOf({ status: status(changes) }, now, { ...window, ...open }).run;
+const shown = (changes: Partial<Run> = {}, open: Partial<Window> = {}) => viewOf({ status: status(changes) }, now, { ...window, ...open }).main;
 const idle: Status = { version: "0.4.0", active: false, run: null };
 
 test("the run item shows the ticket, the step, its time and the fullest quota window", () => {
@@ -49,7 +49,7 @@ test("the same name on another host is another repo", () => {
 });
 
 test("with no run, both items are hidden", () => {
-  expect(viewOf({ status: idle }, now, window)).toEqual({ run: null, problem: null });
+  expect(viewOf({ status: idle }, now, window)).toEqual({ main: null, problem: null });
 });
 
 const labels: Record<string, string> = {
@@ -91,7 +91,7 @@ test("what isn't known is left out", () => {
 });
 
 test("an active run that recorded nothing is shown as running", () => {
-  expect(viewOf({ status: { ...idle, active: true } }, now, window).run?.text).toBe("Autopilot · running");
+  expect(viewOf({ status: { ...idle, active: true } }, now, window).main?.text).toBe("Autopilot · running");
 });
 
 // INV-8
@@ -125,7 +125,7 @@ test("the same version is not warned about, a different one is, also while idle"
 });
 
 test("a problem with the command hides the run and says what it is", () => {
-  expect(viewOf({ problem: "It is broken." }, now, window)).toEqual({ run: null, problem: { text: "$(warning) Autopilot", tooltip: "It is broken.", warning: false } });
+  expect(viewOf({ problem: "It is broken." }, now, window)).toEqual({ main: null, problem: { text: "$(warning) Autopilot", tooltip: "It is broken.", warning: false } });
 });
 
 test.each([
@@ -143,4 +143,67 @@ test.each([
 
 test("the documented JSON is read, and fields that aren't known are ignored", () => {
   expect(parseStatus(JSON.stringify({ ...status(), extra: 1 }))).toEqual(status());
+});
+
+const waiting = {
+  repo: "github.com/owner/repo",
+  error: null,
+  pullRequests: [{ number: 101, url: "https://github.com/owner/repo/pull/101", ticket: 3, draft: false }],
+  questions: [
+    { ticket: 4, question: "Which colour?", url: "https://github.com/owner/repo/issues/4#issuecomment-1" },
+    { ticket: 6, question: "Which size?", url: "https://github.com/owner/repo/issues/6#issuecomment-3" },
+  ],
+  failures: [{ ticket: 5, reason: "The gate failed.", url: "https://github.com/owner/repo/issues/5#issuecomment-2" }],
+} satisfies Waiting;
+const nothing: Waiting = { ...waiting, pullRequests: [], questions: [], failures: [] };
+const unread: Waiting = { repo: null, error: "GitHub is down.", pullRequests: null, questions: null, failures: null };
+const mainOf = (value: Waiting | null) => viewOf({ status: { ...idle, waiting: value } }, now, window).main;
+
+test("when idle, the item counts what waits, with the warning colour, and repeats no question", () => {
+  const item = mainOf(waiting);
+  expect(item).toMatchObject({ text: "Autopilot: 1 PR to merge, 2 questions, 1 failed ticket", warning: true });
+  expect(item?.tooltip).toContain("owner/repo");
+  expect(item?.tooltip).not.toContain("colour");
+});
+
+test.each([
+  [{ pullRequests: [...waiting.pullRequests, ...waiting.pullRequests] }, "Autopilot: 2 PRs to merge"],
+  [{ questions: waiting.questions.slice(1) }, "Autopilot: 1 question"],
+  [{ failures: [...waiting.failures, ...waiting.failures] }, "Autopilot: 2 failed tickets"],
+])("only what waits is counted: %#", (changes, text) => {
+  expect(mainOf({ ...nothing, ...changes })?.text).toBe(text);
+});
+
+test.each([
+  ["nothing waits", nothing],
+  ["GitHub hasn't been read", null],
+  ["GitHub can't be read", unread],
+])("when idle and %s, the item is hidden", (_case, value) => {
+  expect(mainOf(value)).toBeNull();
+});
+
+test("an active run wins over what waits", () => {
+  expect(viewOf({ status: status({}, { waiting }) }, now, window).main?.text).toBe("#104 · planning · 12 min · quota 49%");
+});
+
+test.each([waiting, nothing, null, unread])("each form of what waits is read: %#", (value) => {
+  expect(parseStatus(JSON.stringify({ ...idle, waiting: value }))).toEqual({ ...idle, waiting: value });
+});
+
+test("outside a repo nothing is said to wait", () => {
+  expect(parseStatus(JSON.stringify(idle))).not.toHaveProperty("waiting");
+});
+
+test.each([
+  5,
+  {},
+  { ...waiting, repo: 5 },
+  { ...waiting, questions: null },
+  { ...unread, error: null },
+  { ...waiting, pullRequests: [{ number: "1", url: "x", ticket: 3, draft: false }] },
+  { ...waiting, pullRequests: [{ number: 1, url: "x", ticket: 3 }] },
+  { ...waiting, questions: [{ ticket: 4, url: "x" }] },
+  { ...waiting, failures: [{ ticket: 5, reason: "r" }] },
+])("what waits, as %j, makes the whole line no status", (value) => {
+  expect(parseStatus(JSON.stringify({ ...idle, waiting: value }))).toBeNull();
 });
