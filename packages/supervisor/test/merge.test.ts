@@ -126,6 +126,10 @@ test.each<[string, string, (repo: Repo) => Answers, Partial<GitHub>?]>([
     pushedMeanwhile: { when: "merging", to: "main" },
     merging: { fails: "gh: Base branch was modified. Review and try the merge again. (HTTP 405)", once: true },
   }],
+  ["a main that moves while the answer gets lost, without a merge", "main has moved", () => ({}), {
+    pushedMeanwhile: { when: "merging", to: "main" },
+    merging: { fails: "stand-in: connection reset", once: true },
+  }],
   ["a refusal by GitHub", "GitHub refused: At least 1 approving review is required.", () => ({}), {
     merging: { fails: "gh: At least 1 approving review is required (HTTP 405)", once: true },
   }],
@@ -328,6 +332,21 @@ test("merges once and doesn't wait when GitHub's answer gets lost", async () => 
   expect(clock.waits).toEqual([]);
   expect(mergeCalls(repo)).toHaveLength(1);
   expectMerged(repo, before);
+});
+
+test.each([true, false])("completes a merge that finishes only after the pull request was read again (GitHub closes the ticket: %s)", async (closesTickets) => {
+  for (const args of [["run", "3"], ["work", "30"]]) {
+    const { repo, clock, before } = setUp({ 3: {} }, { github: { closesTickets, merging: { then: "finishes late", once: true } } });
+
+    const { exitCode, stdout } = await repo.runHere(fakeParts({ clock }), args);
+
+    expect(exitCode, stdout).toBe(0);
+    expect(stdout).toContain("Merged.");
+    expect(stdout).not.toContain("Not merged");
+    expect(clock.waits).toEqual([]);
+    expect(mergeCalls(repo)).toHaveLength(1);
+    expectMerged(repo, before);
+  }
 });
 
 test("says so when someone else's commit gets into main between the check and the merge", async () => {
