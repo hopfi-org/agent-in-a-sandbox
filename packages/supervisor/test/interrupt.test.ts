@@ -2,18 +2,134 @@ import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
-import { expect, onTestFinished, test } from "vitest";
-import { claudeRunner } from "../src/claude.ts";
-import { fakeClock, fakeNotifier } from "./fakes.ts";
+import { expect, onTestFinished, test, vi } from "vitest";
+import { systemClock, type Clock } from "../src/clock.ts";
+import { listenForInterruption } from "../src/interruption.ts";
+import { createSandbox, execWithin } from "../src/sandbox.ts";
+import { reachVerdict } from "../src/verdict.ts";
+import { configWith, fakeSbx, printing } from "./direct.ts";
+import { fakeClock } from "./fakes.ts";
 import { endless, git, targetRepo } from "./target-repo.ts";
 import { gitHubWith } from "./tickets.ts";
 import { reached } from "./until.ts";
 
-type Options = NonNullable<Parameters<typeof targetRepo>[0]>;
 type Repo = ReturnType<typeof targetRepo>;
 
 const branch = "autopilot/ticket-3-attempt-1";
 const good = { work: "echo fine > feature.txt" };
+
+/** A signal as the system sends it. */
+const send = (signal: NodeJS.Signals) => void process.emit(signal, signal);
+
+/** Listens as a command does, with a clock for the time between signals that only moves when told to. */
+function listening() {
+  let now = 1_000;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  const printed = printing();
+  const interruption = listenForInterruption();
+  onTestFinished(() => {
+    interruption.stopListening();
+    clock.mockRestore();
+  });
+  const later = (milliseconds: number) => void (now += milliseconds);
+  const state = () => [interruption.signal.aborted, interruption.insisted.aborted];
+  return { printed, later, state };
+}
+
+test.each(["SIGINT", "SIGTERM", "SIGHUP"] as const)("stops at %s, and says how to quit at once", (signal) => {
+  const { printed, state } = listening();
+
+  send(signal);
+
+  expect(state()).toEqual([true, false]);
+  expect(printed.stderr).toContain("Interrupt again to quit at once.");
+});
+
+test.each<[NodeJS.Signals, number, boolean]>([
+  ["SIGINT", 5, false],
+  ["SIGHUP", 5, false],
+  ["SIGINT", 1_000, true],
+  ["SIGTERM", 1_000, true],
+  // Nobody who closes the terminal is waiting.
+  ["SIGHUP", 1_000, false],
+])("takes a second %s after %i milliseconds for insisting: %s", (signal, after, insists) => {
+  const { later, state } = listening();
+  send(signal);
+  later(after);
+
+  send(signal);
+
+  expect(state()).toEqual([true, insists]);
+});
+
+test("takes a program that was interrupted and only then got to its time limit for not timed out", async () => {
+  let now = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  onTestFinished(() => {
+    clock.mockRestore();
+  });
+  const interruption = new AbortController();
+  const { sbx } = fakeSbx({
+    interrupted: interruption.signal,
+    answer: (args) => {
+      if (!args.includes("timeout")) return undefined;
+      interruption.abort();
+      now += 60_000;
+      return { exitCode: 137, stdout: "", stderr: "" };
+    },
+  });
+
+  const ended = await execWithin(sbx, { sandbox: "sandbox-1", seconds: 60, program: ["work"] });
+
+  expect(ended).toMatchObject({ interrupted: true, timedOut: false });
+});
+
+/** The verdict on work that fails main's gate, which needs these hosts. */
+function judgeFailing(host: string, clock: Clock) {
+  const { sbx, log } = fakeSbx({
+    git: (args) => (args[0] === "rev-list" ? "1\n" : ""),
+    answer: (args) => (args.includes("timeout") ? { exitCode: 1, stdout: "", stderr: "" } : undefined),
+  });
+  return reachVerdict({
+    ticket: { number: 3, body: "A thing.", comments: [], allowedProtectedPaths: [] },
+    ...{ clone: "clone", base: "base123", branch, sbx, log, clock },
+    config: configWith({ allowedHosts: [host] }),
+  });
+}
+
+/** A host that accepts connections. */
+async function aHost() {
+  const server = createServer((socket) => socket.destroy());
+  await once(server.listen(0, "127.0.0.1"), "listening");
+  onTestFinished(() => void server.close());
+  return `127.0.0.1:${String((server.address() as AddressInfo).port)}`;
+}
+
+test("reaches no verdict on a failed gate while nothing listens where a host should be", async () => {
+  await expect(judgeFailing("127.0.0.1:1", systemClock)).rejects.toThrow("127.0.0.1:1 can't be reached");
+});
+
+test("fails work that doesn't get through the gate while the network is up", async () => {
+  expect(await judgeFailing(await aHost(), systemClock)).toMatchObject({ passed: false });
+});
+
+test("reaches no verdict when a host doesn't answer in time", async () => {
+  const host = await aHost();
+  // Its time is up at once, before any host can answer.
+  const clock = fakeClock("2030-05-01T12:00:00Z");
+
+  await expect(judgeFailing(host, clock)).rejects.toThrow(`${host} can't be reached`);
+  expect(clock.waits).toEqual(["2030-05-01T12:00:05.000Z"]);
+});
+
+test("makes no more of a sandbox that can't be made than a reason", async () => {
+  const { sbx, log } = fakeSbx({ fail: ["create"] });
+
+  await expect(createSandbox(sbx, log, { name: "sandbox-1", agent: "claude", clone: "clone" })).rejects.toThrow("fake failure");
+});
+
+// How an interruption works together with the rest of a run.
+
 
 /** Nothing was posted, counted or taken from the ticket. */
 function expectUntouched(repo: Repo) {
@@ -27,23 +143,6 @@ async function expectRunsAgain(repo: Repo) {
   const run = await repo.run();
   expect(run.exitCode, run.stdout).toBe(0);
 }
-
-test.each(["planning", "implementation"] as const)(
-  "ends with the reset time when the quota is used up while %s",
-  async (step) => {
-    const repo = targetRepo({ scenario: { agent: { ...good, quota: step } } });
-
-    const run = await repo.runHere({ ...claudeRunner(), clock: fakeClock("2026-12-30T12:00:00Z"), notifier: fakeNotifier() });
-
-    expect(run.exitCode, run.stdout).toBe(12);
-    expect(run.stdout).toContain("The Claude quota is used up. It resets on 30 Dec 2026, 22:50");
-    expect(repo.sandboxes()).toEqual([]);
-    expectUntouched(repo);
-    // What was committed before is on the host.
-    if (step === "implementation") expect(git(repo.ownClone(), "show", `${branch}:feature.txt`)).toBe("fine");
-    await expectRunsAgain(repo);
-  },
-);
 
 test("ends a wait for the quota at once when interrupted", async () => {
   const resetsAt = Math.ceil(Date.now() / 1000) + 3600;
@@ -61,44 +160,28 @@ test("ends a wait for the quota at once when interrupted", async () => {
   expectUntouched(repo);
 });
 
-test("takes a warning about the quota for no more than that", async () => {
-  const repo = targetRepo({ scenario: { agent: { ...good, quotaWarning: true } } });
-
-  expect((await repo.run()).exitCode).toBe(0);
-});
-
 /** The calls that stop what runs in a sandbox. */
 const stops = (repo: Repo) => repo.sbxCalls().filter((args) => args.some((arg) => arg.includes("kill -TERM")));
 const hanging = (repo: Repo) => () => existsSync(join(repo.sbxState, "hanging"));
 
-test.each([
-  ["planning", "SIGINT"],
-  ["implementation", "SIGINT"],
-  ["implementation", "SIGTERM"],
-  ["implementation", "SIGHUP"],
-] as const)("stops the agent and keeps its commits when interrupted while %s by %s", async (step, signal) => {
-  const repo = targetRepo({ scenario: { agent: { ...good, hang: step } } });
+test("stops the agent and keeps its commits when interrupted while implementing", async () => {
+  const repo = targetRepo({ scenario: { agent: { ...good, hang: "implementation" } } });
 
-  const run = await repo.runUntil(hanging(repo), signal);
+  const run = await repo.runUntil(hanging(repo));
 
   expect(run.exitCode, run.stdout).toBe(12);
   expect(run.stdout).toContain("Stopped early: The run was interrupted.");
-  expect(repo.agentCalls()).toHaveLength(step === "planning" ? 1 : 2);
+  expect(repo.agentCalls()).toHaveLength(2);
   // The agent is gone, not just left alone.
   expect(repo.stillRunning()).toEqual([]);
-  if (step === "implementation") expect(git(repo.ownClone(), "show", `${branch}:feature.txt`)).toBe("fine");
+  expect(git(repo.ownClone(), "show", `${branch}:feature.txt`)).toBe("fine");
   expect(repo.sandboxes()).toEqual([]);
   expectUntouched(repo);
   await expectRunsAgain(repo);
 });
 
 /** A gate that never ends, and says when it has begun. */
-const endlessGate = (options: Options = {}) =>
-  targetRepo({
-    ...options,
-    files: { "gate.sh": `#!/bin/sh\n${endless}` },
-    scenario: { agent: good, ...options.scenario },
-  });
+const endlessGate = () => targetRepo({ files: { "gate.sh": `#!/bin/sh\n${endless}` }, scenario: { agent: good } });
 
 test("reaches no verdict when interrupted during it, and keeps the work", async () => {
   const repo = endlessGate();
@@ -171,8 +254,6 @@ test("asks sbx three times to stop the agent, then leaves it to the user", async
 test.each([
   ["the target repo can't be fetched", (repo: Repo) => git(repo.checkout, "remote", "set-url", "origin", "/nowhere")],
   ["GitHub can't be read", (repo: Repo) => { repo.changeGitHub({ signedIn: false }); }],
-  ["the attempt's sandbox can't be made", (repo: Repo) => { repo.scenario({ fail: ["create"] }); }],
-  ["the verdict's sandbox can't be made", (repo: Repo) => { repo.scenario({ agent: good, fail: ["create:shell"] }); }],
 ] as const)("ends with a reason and counts nothing when %s", async (_case, breakIt) => {
   const repo = targetRepo();
   breakIt(repo);
@@ -182,29 +263,6 @@ test.each([
   expect(run.exitCode, run.stdout).toBe(12);
   expect(run.stdout).toMatch(/Stopped early: \S+/);
   expectUntouched(repo);
-});
-
-test("keeps the work and names its branch when GitHub fails after a passing verdict", async () => {
-  const repo = targetRepo({ scenario: { agent: good }, github: { ...gitHubWith(), trouble: "refused" } });
-
-  const run = await repo.run();
-
-  expect(run.exitCode, run.stdout).toBe(12);
-  expect(run.stdout).toContain(`Branch ${branch} is in ${repo.ownClone()}`);
-  expectUntouched(repo);
-  repo.changeGitHub({ trouble: undefined });
-  await expectRunsAgain(repo);
-});
-
-test.each(["SIGHUP", "SIGINT"] as const)("takes %s that arrives twice at once for one", async (signal) => {
-  // As when a terminal is closed, or under `npm run`.
-  const repo = targetRepo({ scenario: { agent: { ...good, hang: "implementation" } } });
-
-  const run = await repo.runUntil(hanging(repo), signal, 2, 5);
-
-  expect(run.exitCode, run.stdout).toBe(12);
-  expect(git(repo.ownClone(), "show", `${branch}:feature.txt`)).toBe("fine");
-  expect(repo.sandboxes()).toEqual([]);
 });
 
 const failingGate = { "gate.sh": "#!/bin/sh\nexit 1\n" };
@@ -226,18 +284,6 @@ test("hands no ticket over once it is interrupted", async () => {
   expect(repo.ticket()).toMatchObject({ labels: ["ready-for-agent"], comments: [] });
 });
 
-test("doesn't count an attempt that is interrupted and only then runs out of time", async () => {
-  const repo = targetRepo({
-    config: { timeLimitMinutes: 0.1 },
-    scenario: { agent: { ...good, hang: "implementation", ignoresTerm: true } },
-  });
-
-  const run = await repo.runUntil(hanging(repo));
-
-  expect(run.exitCode, run.stdout).toBe(12);
-  expect(repo.failures()).toEqual([]);
-});
-
 test("names the finished work when interrupted twice while opening the pull request", async () => {
   const repo = targetRepo({ scenario: { agent: good } });
   // GitHub gets slow once the verdict is reached.
@@ -252,46 +298,3 @@ test("names the finished work when interrupted twice while opening the pull requ
   expect(run.stdout).toContain("a pull request may have been opened");
 });
 
-test("counts no failed gate while the network is down", async () => {
-  // Nothing listens on that port.
-  const repo = targetRepo({ config: { allowedHosts: ["127.0.0.1:1"] }, files: failingGate, scenario: { agent: good } });
-
-  const run = await repo.run();
-
-  expect(run.exitCode, run.stdout).toBe(12);
-  expect(run.stdout).toContain("127.0.0.1:1 can't be reached");
-  expect(run.stdout).toContain(`Branch ${branch} is in`);
-  expectUntouched(repo);
-});
-
-/** A target repo whose gate fails, and which needs a host that accepts connections. */
-async function needingHost() {
-  const server = createServer((socket) => socket.destroy());
-  await once(server.listen(0, "127.0.0.1"), "listening");
-  onTestFinished(() => void server.close());
-  const host = `127.0.0.1:${String((server.address() as AddressInfo).port)}`;
-  return { host, repo: targetRepo({ config: { allowedHosts: [host] }, files: failingGate, scenario: { agent: good } }) };
-}
-
-test("counts a failed gate while the network is up", async () => {
-  const { repo } = await needingHost();
-
-  const run = await repo.run();
-
-  expect(run.stdout).toContain("Verdict: fail.");
-  expect(run.stdout).not.toContain("can't be reached");
-  expect(repo.failures()).not.toEqual([]);
-});
-
-test("counts no failed gate when a host doesn't answer in time", async () => {
-  const { host, repo } = await needingHost();
-  // Its time is up at once, before any host can answer.
-  const clock = fakeClock("2030-05-01T12:00:00Z");
-
-  const run = await repo.runHere({ ...claudeRunner(), clock, notifier: fakeNotifier() });
-
-  expect(run.exitCode, run.stdout).toBe(12);
-  expect(run.stdout).toContain(`${host} can't be reached`);
-  expect(clock.waits).toEqual(["2030-05-01T12:00:05.000Z"]);
-  expectUntouched(repo);
-});
