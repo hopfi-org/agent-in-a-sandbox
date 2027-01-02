@@ -348,6 +348,77 @@ test("starts no further attempt when a question can be neither posted nor kept",
   expect(attempts(repo)).toBe(1);
 });
 
+/** What is posted once work on the ticket is over, with what the agent does for it and how the output names what is kept. */
+const lastSteps: [string, Answers, string[]][] = [
+  ["pull request", {}, ["The work passed", "is already pushed"]],
+  ["question", { implementation: asking }, ["Which colour?", "The question is kept."]],
+  ["final failure", { implementation: timedOut }, ["The agent was stopped at the time limit", "The summary could not be posted"]],
+];
+const loginLost = ["signed out", "refused, then signed out"] as const;
+
+test.each(lastSteps.flatMap(([name, answers, kept]) => loginLost.map((trouble) => ({ name, answers, kept, trouble }))))(
+  "ends at once when the login goes missing before the $name is posted ($trouble), and a restart posts it",
+  async ({ answers, kept, trouble }) => {
+    const { repo, clock, during, work } = setUp({ config: { failedAttemptLimit: 1 } });
+    repo.changeGitHub({ trouble });
+
+    const stopped = await work(answers);
+
+    expect(stopped.exitCode, stopped.stdout).toBe(12);
+    expect(clock.waits).toEqual([]);
+    expect(pausesIn(stopped.stdout)).toEqual([]);
+    const result = stopped.stdout.split("\n").find((line) => line.startsWith("Stopped early (ticket #3): "));
+    for (const text of ["gh auth login", ...kept]) expect(result).toContain(text);
+    expect(repo.pullRequests()).toEqual([]);
+    expect(repo.ticket().comments).toEqual([]);
+
+    repo.changeGitHub({ trouble: undefined, signedIn: true });
+    during.push(interrupt);
+    const { stdout } = await work(answers);
+
+    expect(pausesIn(stdout)).toEqual([]);
+    expect(repo.pullRequests().length + repo.ticket().comments.length, stdout).toBe(1);
+    expect(attempts(repo)).toBe(1);
+  },
+);
+
+test("still lists a ticket that failed for good when the login goes missing before that is posted", async () => {
+  const { repo, work } = setUp({ config: { failedAttemptLimit: 1 } });
+  repo.changeGitHub({ trouble: "signed out" });
+
+  const { stdout } = await work({ implementation: timedOut });
+
+  expect(stdout.slice(stdout.indexOf("Event log: "))).toMatch(/Failed for good[^]*#3[^]*The agent was stopped at the time limit/);
+});
+
+test("opens the pull request after a pause when GitHub refuses it at first", async () => {
+  const { repo, clock, during, work } = setUp();
+  repo.changeGitHub({ trouble: "refused" });
+  during.push(() => { repo.changeGitHub({ trouble: undefined }); });
+
+  const { exitCode, stdout } = await work();
+
+  expect(exitCode, stdout).toBe(0);
+  expect(clock.waits[0]).toBe(at("12:01"));
+  expect(pausesIn(stdout)).toEqual([expect.stringContaining("no pull request could be opened")]);
+  expect(repo.pullRequests()).toHaveLength(1);
+  expect(attempts(repo)).toBe(1);
+});
+
+test.each(lastSteps.map(([name, answers]) => ({ name, answers, code: name === "final failure" ? 11 : 12 })))(
+  "`autopilot run` ends with $code when the login goes missing before the $name is posted",
+  async ({ answers, code }) => {
+    const { repo, clock, runTicket } = setUp({ config: { failedAttemptLimit: 1 } });
+    repo.changeGitHub({ trouble: "signed out" });
+
+    const { exitCode, stdout } = await runTicket(answers);
+
+    expect(exitCode, stdout).toBe(code);
+    expect(stdout).toContain("gh auth login");
+    expect(clock.waits).toEqual([]);
+  },
+);
+
 test.each(["implementation", "fix"] as const)("names a sandbox again at the end when the work of its %s step couldn't be fetched", async (name) => {
   const { repo, during, work } = setUp();
   if (name === "implementation") during.push(pass);

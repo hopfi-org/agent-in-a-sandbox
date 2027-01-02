@@ -1,12 +1,12 @@
 import type { Failure } from "./failures.ts";
 import { handOver, type HandOverInput } from "./hand-over.ts";
 import { code, codeBlock, withMentions, withoutMentions } from "./markdown.ts";
-import type { Outcome } from "./outcome.ts";
+import { lastingIn, type Outcome } from "./outcome.ts";
 import type { Entry } from "./summary.ts";
 import { readyLabel, Refusal } from "./ticket.ts";
 
 /** What to tell the user about the ticket, and whether the summary is still to be posted. */
-type HandedOver = Pick<Outcome, "unsettled"> & { posted: string; url?: string };
+type HandedOver = Pick<Outcome, "unsettled" | "lasting"> & { posted: string; url?: string };
 
 /** Explains on the ticket why its attempts failed and hands it to a human. */
 export async function giveUp(input: HandOverInput & { failures: Failure[]; report: string }): Promise<Outcome> {
@@ -17,7 +17,7 @@ export async function giveUp(input: HandOverInput & { failures: Failure[]; repor
     (error: unknown): HandedOver => {
       const posted = `The summary could not be posted on the ticket: ${(error as Error).message}`;
       // A refusal stays one, however often it is tried.
-      return error instanceof Refusal ? { posted } : { posted, unsettled: true };
+      return error instanceof Refusal ? { posted } : { posted, unsettled: true, ...lastingIn(error) };
     },
   );
   const allowance = `No attempts are left until ${readyLabel} is applied again.`;

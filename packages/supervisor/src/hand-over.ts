@@ -1,3 +1,4 @@
+import { LastingProblem } from "./outcome.ts";
 import { blockedLabel, expectNoPullRequest, readyLabel } from "./ticket.ts";
 import type { Tracker } from "./tracker.ts";
 
@@ -57,7 +58,10 @@ async function post(tracker: Tracker, ticket: number, body: string): Promise<str
   try {
     return await tracker.comment(ticket, body);
   } catch (error) {
-    const posted = await findComment(tracker, ticket, body).catch(() => undefined);
+    const posted = await findComment(tracker, ticket, body).catch((problem: unknown) => {
+      if (problem instanceof LastingProblem) throw problem;
+      return undefined;
+    });
     if (posted !== undefined) return posted;
     throw error;
   }

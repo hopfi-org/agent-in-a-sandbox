@@ -87,6 +87,8 @@ Waiting doesn't help against some problems, so they end the command at once:
 - a failed attempt can't be recorded
 - a question can be neither posted nor kept
 
+This also holds if the `gh` login goes missing while a ticket is worked on. What was finished is kept: work that has passed, a question, or the failed attempts. Once you have signed in again, the next start posts it without a new attempt.
+
 If a sandbox was kept because its work couldn't be fetched, the last output names it again. Look with `sbx ls`, and delete it with `sbx rm` once you have rescued the work.
 
 `autopilot run` doesn't wait for trouble to pass. It ends at once.
