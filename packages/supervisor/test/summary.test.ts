@@ -371,7 +371,34 @@ test("still shows a question that couldn't be posted", async () => {
   const { stdout, exitCode } = await work({ implementation: asking("Which colour?") });
 
   expect(exitCode, stdout).toBe(12);
-  expect(lastSummary(stdout)).toContain(`- ${github}/issues/3 (ticket #3, could not be posted there)\n  > Which colour?\n`);
+  expect(lastSummary(stdout)).toContain(`- ${github}/issues/3 (ticket #3, not posted there)\n  > Which colour?\n`);
+});
+
+test("shows a question that was asked just as the command was interrupted", async () => {
+  const { repo, work } = setUp([3], { 3: {} });
+
+  const { stdout, exitCode } = await work({
+    implementation: () => {
+      interrupt();
+      return asking("Which colour?\n\nRed or blue?");
+    },
+  });
+
+  expect(exitCode, stdout).toBe(12);
+  expect(repo.ticket().comments).toEqual([]);
+  const summary = `# Summary of spec #30
+
+## Open questions
+
+Answer in a comment, then apply \`ready-for-agent\` again.
+
+- ${github}/issues/3 (ticket #3, not posted there)
+  > Which colour?
+  >
+  > Red or blue?
+`;
+  expect(repo.summaries()[0]?.text).toBe(summary);
+  expect(lastSummary(stdout)).toBe(summary);
 });
 
 test("lists a ticket with an open pull request only as that, even if it is marked as blocked", async () => {
