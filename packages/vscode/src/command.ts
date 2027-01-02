@@ -38,6 +38,12 @@ export interface Machine {
   knownFolders: string[];
 }
 
+/** How a command ended, with what to tell the user about it. */
+export interface Ran {
+  ok: boolean;
+  text: string;
+}
+
 export interface Command {
   /**
    * Runs `autopilot status --json --watch` in this folder, or the home folder if it is null, and tells each status.
@@ -45,6 +51,13 @@ export interface Command {
    * Resolves once the process is gone.
    */
   watch(folder: string | null, tell: (outcome: Outcome) => void, stop: AbortSignal): Promise<void>;
+  /** Runs `autopilot status --json` once in this folder. */
+  ask(folder: string): Promise<Outcome>;
+  /**
+   * Runs `autopilot` with these arguments in this folder, or in the home folder if it is null. A folder that is gone
+   * is a failure: elsewhere, another repo's run could be started. It is never ended from here.
+   */
+  run(args: string[], folder: string | null): Promise<Ran>;
   /** Looks for the login shell's `PATH` again next time. */
   forget(): void;
 }
@@ -55,29 +68,31 @@ interface Environment {
   autopilotHome: string;
 }
 
-const passedOn = ["USER", "LOGNAME", "TMPDIR", "LANG"];
+/** A run that is started here fetches and pushes with Git, which may need the SSH agent. */
+const passedOn = ["USER", "LOGNAME", "TMPDIR", "LANG", "SSH_AUTH_SOCK"];
 /** What macOS gives a program that is started from the Dock. */
 const systemFolders = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 /** Limits in milliseconds. */
 const longestShellStart = 10_000;
+const longestStatus = 60_000;
 
 const marker = (number: number) => `__autopilot_${String(number)}__`;
 /** One `printenv` for each variable, as that of macOS takes only one name. This works in sh, zsh, bash and fish. */
 const printed = `echo ${marker(1)}; /usr/bin/printenv PATH; echo ${marker(2)}; /usr/bin/printenv AUTOPILOT_HOME; echo ${marker(3)}`;
 
-/** Runs a program without a shell and without input. `failed` is also true if it took too long. */
-function run(program: string, args: string[], options: { cwd: string; env: Record<string, string>; longest: number }) {
-  return new Promise<{ stdout: string; failed: boolean; missing: boolean }>((resolve) => {
-    const { cwd, env, longest } = options;
-    const done = (failure: { code?: unknown } | null, stdout: string) => {
-      resolve({ stdout, failed: failure !== null, missing: failure?.code === "ENOENT" });
+/** Runs a program without a shell and without input. `failed` is also true if it took longer than `longest`, which 0 leaves open. */
+function execute(program: string, args: string[], options: { cwd: string; env: Record<string, string>; longest?: number; maxBuffer?: number }) {
+  return new Promise<{ stdout: string; stderr: string; failed: boolean; missing: boolean }>((resolve) => {
+    const { longest = 0, ...rest } = options;
+    const done = (failure: { code?: unknown } | null, stdout: string, stderr: string) => {
+      resolve({ stdout, stderr, failed: failure !== null, missing: failure?.code === "ENOENT" });
     };
     try {
       // Killed for good: an interactive shell ignores a request to end.
-      const child = execFile(program, args, { cwd, env, timeout: longest, killSignal: "SIGKILL", encoding: "utf8" }, done);
+      const child = execFile(program, args, { ...rest, timeout: longest, killSignal: "SIGKILL", encoding: "utf8" }, done);
       child.stdin?.end();
     } catch {
-      done({}, "");
+      done({}, "", "");
     }
   });
 }
@@ -99,7 +114,7 @@ async function environmentOf(machine: Machine): Promise<Environment> {
   const { home, shell } = machine;
   const env = { ...baseEnvironment(machine), PATH: systemFolders.join(delimiter), TERM: "dumb" };
   // Its output counts even if it failed or didn't end: what a profile starts may keep it open.
-  const output = shell === null ? "" : (await run(shell, ["-ilc", printed], { cwd: home, env, longest: longestShellStart })).stdout;
+  const output = shell === null ? "" : (await execute(shell, ["-ilc", printed], { cwd: home, env, longest: longestShellStart })).stdout;
   return { path: between(output, 1).split(delimiter).filter(isAbsolute), autopilotHome: between(output, 2) };
 }
 
@@ -116,6 +131,7 @@ const notFound = "The autopilot command wasn't found. Install it, or set autopil
 const failed =
   "`autopilot status --json --watch` failed. The installed release may be too old: releases up to 0.4.0 have no `status`. Run it in a terminal to see why.";
 const stopped = "`autopilot status --json --watch` stopped. It is started again shortly.";
+const folderGone = "The window's folder is gone, so nothing was run.";
 const notAbsolute = "The setting autopilot.path must be an absolute path or start with ~/, so nothing was run.";
 
 function isFolder(path: string): boolean {
@@ -183,26 +199,57 @@ function follow(
 export function autopilotCommand(machine: Machine, setPath: () => string): Command {
   let environment: Promise<Environment> | undefined;
 
-  /** Returns the problem, if there is one. */
-  async function watching(folder: string | null, tell: (outcome: Outcome) => void, stop: AbortSignal): Promise<string | null> {
+  /** The program and what it is given, or why there is none. */
+  async function locate(): Promise<{ program: string; env: Record<string, string> } | { problem: string }> {
     const { home, knownFolders } = machine;
     const set = setPath();
     const chosen = set.startsWith("~/") ? join(home, set.slice(2)) : set;
-    if (set !== "" && !isAbsolute(chosen)) return notAbsolute;
+    if (set !== "" && !isAbsolute(chosen)) return { problem: notAbsolute };
     const { path, autopilotHome } = await (environment ??= environmentOf(machine));
-    // It may have been stopped while the shell started.
-    if (stop.aborted) return null;
     const folders = [...new Set([...(path.length > 0 ? path : systemFolders), ...knownFolders])];
     const program = set === "" ? folders.map((each) => join(each, "autopilot")).find(isProgram) : chosen;
-    if (program === undefined) return notFound;
+    if (program === undefined) return { problem: notFound };
     // With this PATH the command finds `node`, and Autopilot its `gh` and `sbx`.
     const env = { ...baseEnvironment(machine), PATH: folders.join(delimiter), ...(autopilotHome !== "" && { AUTOPILOT_HOME: autopilotHome }) };
+    return { program, env };
+  }
+
+  /** Runs it once. After a failure, the login shell's `PATH` is looked up again. */
+  async function once(args: string[], cwd: string, longest?: number): Promise<{ stdout: string } | { problem: string }> {
+    const found = await locate();
+    if ("problem" in found) {
+      environment = undefined;
+      return found;
+    }
+    if (!isFolder(cwd)) return { problem: folderGone };
+    const { stdout, stderr, failed, missing } = await execute(found.program, args, {
+      ...{ cwd, env: found.env, ...(longest !== undefined && { longest }) },
+      // Beyond a limit, it would be killed, and the run may be going already.
+      maxBuffer: Infinity,
+    });
+    if (!failed) return { stdout };
+    environment = undefined;
+    const said = stderr.trim() || stdout.trim();
+    return { problem: missing ? notFound : said || `\`autopilot ${args.join(" ")}\` failed. Run it in a terminal to see why.` };
+  }
+
+  /** Returns the problem, if there is one. */
+  async function watching(folder: string | null, tell: (outcome: Outcome) => void, stop: AbortSignal): Promise<string | null> {
+    const { home } = machine;
+    const found = await locate();
+    if ("problem" in found) return found.problem;
+    // It may have been stopped while the shell started.
+    if (stop.aborted) return null;
+    const { program, env } = found;
     const cwd = folder !== null && isFolder(folder) ? folder : home;
     const read = (line: string) => {
       const status = parseStatus(line);
       if (status === null) return false;
       // The home folder may itself be a Git repo, of which the window shows nothing.
-      if (cwd !== folder) delete status.waiting;
+      if (cwd !== folder) {
+        delete status.waiting;
+        delete status.ready;
+      }
       tell({ status });
       return true;
     };
@@ -215,6 +262,17 @@ export function autopilotCommand(machine: Machine, setPath: () => string): Comma
       if (problem === null || stop.aborted) return;
       environment = undefined;
       tell({ problem });
+    },
+    async ask(folder) {
+      const answer = await once(["status", "--json"], folder, longestStatus);
+      if ("problem" in answer) return answer;
+      const status = parseStatus(answer.stdout);
+      return status ? { status } : { problem: "`autopilot status --json` answered something that can't be read." };
+    },
+    async run(args, folder) {
+      const answer = await once(args, folder ?? machine.home);
+      if ("problem" in answer) return { ok: false, text: answer.problem };
+      return { ok: true, text: answer.stdout.trim().split("\n")[0] ?? "" };
     },
     forget() {
       environment = undefined;

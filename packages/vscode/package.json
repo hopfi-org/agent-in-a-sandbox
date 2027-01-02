@@ -1,7 +1,7 @@
 {
   "name": "autopilot-vscode",
   "displayName": "Autopilot",
-  "description": "Shows Autopilot's active run and what waits for you.",
+  "description": "Shows Autopilot's active run and what waits for you, and starts and stops runs.",
   "version": "0.5.0",
   "publisher": "hopfi-org",
   "private": true,
@@ -21,7 +21,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "In a folder that isn't trusted, what waits for you in its repo isn't shown, as nothing is run in it."
+      "description": "In a folder that isn't trusted, what waits for you in its repo isn't shown and no run can be started there, as nothing is run in it."
     }
   },
   "contributes": {
@@ -53,6 +53,59 @@
           "description": "The path of the autopilot command, absolute or starting with ~/. Leave it empty to have it found."
         }
       }
+    },
+    "commands": [
+      {
+        "command": "autopilot.start",
+        "title": "Start a run",
+        "category": "Autopilot",
+        "icon": "$(play)"
+      },
+      {
+        "command": "autopilot.stop",
+        "title": "Stop the run",
+        "category": "Autopilot",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "autopilot.quitNow",
+        "title": "Quit now",
+        "category": "Autopilot",
+        "icon": "$(close)"
+      }
+    ],
+    "menus": {
+      "view/item/context": [
+        {
+          "command": "autopilot.start",
+          "when": "view == autopilot.panel && viewItem == start",
+          "group": "inline"
+        },
+        {
+          "command": "autopilot.stop",
+          "when": "view == autopilot.panel && viewItem == stop",
+          "group": "inline"
+        },
+        {
+          "command": "autopilot.quitNow",
+          "when": "view == autopilot.panel && viewItem == quit",
+          "group": "inline"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "autopilot.start",
+          "when": "false"
+        },
+        {
+          "command": "autopilot.stop",
+          "when": "false"
+        },
+        {
+          "command": "autopilot.quitNow",
+          "when": "false"
+        }
+      ]
     }
   },
   "devDependencies": {

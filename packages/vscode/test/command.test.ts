@@ -259,3 +259,61 @@ test.each([
 ])("the command runs in the window's folder only if it may: %s", (_case, opened, place, path) => {
   expect(windowFolder(opened)).toEqual({ place, path });
 });
+
+test("asks for the status once, in the folder, and tells why there is none", async () => {
+  const pc = machine();
+  const folder = emptyDirectory();
+  script(join(pc.root, "known/autopilot"), `echo "$@" >> "$HOME/calls"`, `pwd -P >> "$HOME/calls"`, `echo '{'; echo '"version": "1.0.0", "active": false, "run": null }'`);
+  const command = autopilotCommand(pc, () => "");
+
+  await expect(command.ask(folder)).resolves.toEqual(answer("1.0.0"));
+
+  expect(read(join(pc.home, "calls")).split("\n")).toEqual(["status --json", realpathSync(folder)]);
+  script(join(pc.root, "known/autopilot"), "echo 'No luck.' >&2", "exit 1");
+  await expect(command.ask(folder)).resolves.toEqual({ problem: "No luck." });
+});
+
+test("runs a command in the folder, and gives the first line that it printed", async () => {
+  const pc = machine();
+  pc.env["SSH_AUTH_SOCK"] = "/agent.sock";
+  const folder = emptyDirectory();
+  const program = fakeAutopilot(join(pc.root, "known"), "1.0.0", `echo "The run goes on."`);
+
+  const ran = await autopilotCommand(pc, () => "").run(["run", "6", "--detach"], folder);
+
+  expect(ran).toEqual({ ok: true, text: "The run goes on." });
+  expect(read(`${program}.args`)).toBe("run 6 --detach");
+  expect(read(`${program}.cwd`)).toBe(realpathSync(folder));
+  expect(environment(`${program}.env`)).toMatchObject({ SSH_AUTH_SOCK: "/agent.sock" });
+});
+
+test.each([
+  ["on stderr", ["echo 'Starting.'", "echo 'Another run is active.' >&2"], "Another run is active."],
+  ["on stdout", ["echo 'sbx is signed out.'"], "sbx is signed out."],
+  ["nowhere", [], "`autopilot stop` failed. Run it in a terminal to see why."],
+])("a command that fails gives its reason, said %s", async (_case, lines, text) => {
+  const pc = machine();
+  script(join(pc.root, "known/autopilot"), ...lines, "exit 1");
+
+  await expect(autopilotCommand(pc, () => "").run(["stop"], null)).resolves.toEqual({ ok: false, text });
+});
+
+test("without a folder it runs in the home folder, but never instead of a folder that is gone", async () => {
+  const pc = machine();
+  const program = fakeAutopilot(join(pc.root, "known"), "1.0.0");
+  const command = autopilotCommand(pc, () => "");
+
+  await expect(command.run(["run", "6", "--detach"], "/nowhere/folder")).resolves.toMatchObject({ ok: false, text: expect.stringContaining("gone") as string });
+  await expect(command.ask("/nowhere/folder")).resolves.toMatchObject({ problem: expect.stringContaining("gone") as string });
+  expect(existsSync(`${program}.args`)).toBe(false);
+
+  await command.run(["stop"], null);
+  expect(read(`${program}.cwd`)).toBe(realpathSync(pc.home));
+});
+
+test("in the home folder nothing is said to be ready", async () => {
+  const ready = { repo: null, error: "Down.", specs: null, tickets: null, models: null, mergePolicy: null };
+  const { said } = await watched([`echo '${line("1.0.0", { ready })}'`]);
+
+  expect(said[0]).toStrictEqual(answer("1.0.0"));
+});

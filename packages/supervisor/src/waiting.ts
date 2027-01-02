@@ -2,8 +2,10 @@ import { git } from "./git.ts";
 import { githubTracker } from "./github.ts";
 import { findOrigin } from "./own-clone.ts";
 import type { Programs } from "./process.ts";
+import { findReady, type Ready } from "./ready.ts";
 import { handedOver } from "./summary.ts";
 import { attemptNumber, blockedLabel, lastReady, readyLabel } from "./ticket.ts";
+import type { Tracker } from "./tracker.ts";
 
 interface Handed {
   ticket: number;
@@ -32,17 +34,47 @@ export const isInRepo = (programs: Programs, folder: string): Promise<boolean> =
 /** Reads from GitHub what waits for the user in the repo of this folder, or undefined outside a repo. It changes nothing. */
 export async function lookForWaiting(programs: Programs, folder: string): Promise<Waiting | undefined> {
   if (!(await isInRepo(programs, folder))) return undefined;
-  try {
-    return await look(programs, folder);
-  } catch (error) {
-    return { repo: null, error: (error as Error).message, pullRequests: null, questions: null, failures: null };
-  }
+  return trackerOf(programs, folder).then(look).catch(unknownWaiting);
 }
 
-async function look(programs: Programs, folder: string): Promise<Waiting> {
-  // A tracker for each look, as it remembers who has write access. There is no log: looking leaves no file.
-  const tracker = await githubTracker(await findOrigin(programs, folder), { record: () => undefined }, programs);
+/** The same, and what a run could work on there. Each is unknown by itself. */
+export async function lookAtRepo(programs: Programs, folder: string): Promise<{ waiting: Waiting; ready: Ready } | undefined> {
+  if (!(await isInRepo(programs, folder))) return undefined;
+  const tracker = trackerOf(programs, folder).then(readingOnce);
+  const [waiting, ready] = await Promise.all([tracker.then(look).catch(unknownWaiting), tracker.then(findReady).catch(unknownReady)]);
+  return { waiting, ready };
+}
 
+/** A tracker for each look, as it remembers who has write access. There is no log: looking leaves no file. */
+const trackerOf = async (programs: Programs, folder: string): Promise<Tracker> =>
+  githubTracker(await findOrigin(programs, folder), { record: () => undefined }, programs);
+
+const unknownWaiting = (error: unknown): Waiting => ({
+  ...{ repo: null, error: (error as Error).message },
+  ...{ pullRequests: null, questions: null, failures: null },
+});
+const unknownReady = (error: unknown): Ready => ({
+  ...{ repo: null, error: (error as Error).message },
+  ...{ specs: null, tickets: null, models: null, mergePolicy: null },
+});
+
+/** For one look, in which both parts need much of the same: what either has read isn't read again. */
+function readingOnce(tracker: Tracker): Tracker {
+  const read = new Map<string, Promise<unknown>>();
+  const once = <T>(key: string, what: () => Promise<T>): Promise<T> => {
+    const known = (read.get(key) as Promise<T> | undefined) ?? what();
+    read.set(key, known);
+    return known;
+  };
+  return {
+    ...tracker,
+    listPullRequests: () => once("pulls", () => tracker.listPullRequests()),
+    listTickets: (state) => once(`tickets ${state}`, () => tracker.listTickets(state)),
+    readTicket: (number) => once(`ticket ${String(number)}`, () => tracker.readTicket(number)),
+  };
+}
+
+async function look(tracker: Tracker): Promise<Waiting> {
   const pullRequests = (await tracker.listOpenPullRequests())
     .filter(({ branch }) => attemptNumber(branch) > 0)
     .map(({ number, url, branch, draft }) => ({ number, url, ticket: Number(/ticket-(\d+)/.exec(branch)?.[1]), draft }))

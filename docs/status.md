@@ -8,7 +8,7 @@ autopilot status --json --watch
 
 It shows the active run, if there is one: the ticket or spec, the repo, what it is doing and since when, how much of the quota is used and where the event log is. It works from any folder, needs no configuration or `sbx`, and changes nothing.
 
-In a Git repo, it also lists [what waits for you](#what-waits-for-you) there. Only that part needs GitHub.
+In a Git repo, it also lists [what waits for you](#what-waits-for-you) there. With `--json`, it says [what is ready](#what-is-ready) to be worked on there too. Only those parts need GitHub.
 
 The [VS Code extension](vscode.md) shows the same in the status bar and a side panel.
 
@@ -32,7 +32,8 @@ One object:
     "step": { "name": "waiting-for-quota", "since": "2030-05-01T12:10:00.000Z", "until": "2030-05-01T14:00:00.000Z" },
     "quota": [{ "name": "5-hour", "usedPercent": 92, "resetsAt": "2030-05-01T14:00:00.000Z" }],
     "log": "/Users/you/.autopilot/logs/2030-05-01T12-00-00.000Z-spec-30-1a2b.jsonl",
-    "output": null
+    "output": null,
+    "canStop": true
   },
   "waiting": {
     "repo": "github.com/owner/repo",
@@ -40,6 +41,14 @@ One object:
     "pullRequests": [{ "number": 101, "url": "https://github.com/owner/repo/pull/101", "ticket": 3, "draft": false }],
     "questions": [{ "ticket": 4, "question": "Which colour?", "url": "https://github.com/owner/repo/issues/4#issuecomment-1" }],
     "failures": [{ "ticket": 5, "reason": "The gate failed.", "url": "https://github.com/owner/repo/issues/5#issuecomment-2" }]
+  },
+  "ready": {
+    "repo": "github.com/owner/repo",
+    "error": null,
+    "specs": [{ "number": 30, "title": "A spec", "url": "https://github.com/owner/repo/issues/30", "tickets": [6] }],
+    "tickets": [{ "number": 6, "title": "Make a thing", "url": "https://github.com/owner/repo/issues/6", "spec": 30 }],
+    "models": { "planning": "opus", "implementation": "sonnet", "review": "opus" },
+    "mergePolicy": "human"
   }
 }
 ```
@@ -64,12 +73,20 @@ Times are ISO 8601 in UTC. Later releases may add fields and step names, so igno
 | `run.quota[].resetsAt` | string or null | When it resets. Null if that isn't known, or has passed. |
 | `run.log` | string | The path of the run's event log. |
 | `run.output` | string or null | The path of the file that takes what a [detached](work.md#leaving-it-running) run prints. Null for a run that wasn't detached. |
+| `run.canStop` | boolean | Whether [`autopilot stop`](work.md#leaving-it-running) can reach the run: it recorded its process number. |
 | `waiting` | object, null or missing | [What waits for you](#what-waits-for-you). It is missing outside a Git repo, and null under `--watch` until GitHub has been looked at. |
 | `waiting.repo` | string or null | The repo of the current folder, as `host/owner/name`. It can differ from `run.repo`. |
 | `waiting.error` | string or null | Why GitHub couldn't be read. Then the other fields of `waiting` are null: nothing is known, which isn't the same as nothing waiting. |
 | `waiting.pullRequests` | array or null | Its `number`, `url`, the number of its `ticket` and whether it is a `draft`. |
 | `waiting.questions` | array or null | The number of the `ticket`, the `question` and the `url` of the comment that asks it. |
 | `waiting.failures` | array or null | The number of the `ticket`, the `reason` and the `url` of the comment that tells it. |
+| `ready` | object, null or missing | [What is ready](#what-is-ready). It is missing or null when `waiting` is. |
+| `ready.repo` | string or null | The repo of the current folder, as `host/owner/name`. |
+| `ready.error` | string or null | Why it isn't known: GitHub couldn't be read, or `autopilot.config.json` on `main` is missing or invalid. Then the other fields of `ready` are null. |
+| `ready.specs` | array or null | The specs that `autopilot work` can work on: their `number`, `title`, `url` and the numbers of their ready `tickets`. |
+| `ready.tickets` | array or null | The tickets that `autopilot run` would accept: their `number`, `title`, `url` and the number of their `spec`, or null. |
+| `ready.models` | object or null | The `planning`, `implementation` and `review` models that a run started now would use. |
+| `ready.mergePolicy` | string or null | `human` or `auto`: who would merge. |
 
 ## What waits for you
 
@@ -79,6 +96,15 @@ For the repo of the current folder, as its `origin` says:
 - The tickets that await an answer or failed for good. Such a ticket is open, has no open pull request of an attempt, has the label `blocked-needs-human` or `ready-for-agent`, and has Autopilot's comment under the current approval. As elsewhere, only comments that nobody but collaborators wrote or edited count.
 
 A question that couldn't be posted yet isn't listed. The next run posts it.
+
+## What is ready
+
+For the repo of the current folder, as its `origin` says:
+
+- The tickets that `autopilot run` would accept now: open, made ready by someone with write access, not blocked, without an open pull request, and with all headings.
+- The specs with at least one such ticket. A spec in another repo isn't listed.
+
+The models and the merge policy are those of `autopilot.config.json` on `main` on GitHub, as a run reads it, and not those of your checkout. A `--planning-model` or similar of a run changes them for that run only. Listing changes nothing on GitHub.
 
 ## Watching
 

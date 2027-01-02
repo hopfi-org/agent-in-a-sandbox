@@ -3,7 +3,8 @@ import { join } from "node:path";
 import * as vscode from "vscode";
 import { systemClock } from "../../supervisor/src/clock.ts";
 import packageJson from "../package.json" with { type: "json" };
-import { autopilotCommand, windowFolder, type Opened } from "./command.ts";
+import { autopilotCommand, windowFolder, type Command, type Opened } from "./command.ts";
+import { controls, type Dialogs } from "./control.ts";
 import { follow } from "./follow.ts";
 import { panelOf, type Row } from "./panel.ts";
 import { repoOf } from "./remotes.ts";
@@ -22,6 +23,8 @@ const setting = "autopilot.path";
 const view = "autopilot.panel";
 /** Not contributed, so that only a row of the panel offers it. */
 const open = "autopilot.open";
+/** The buttons on the rows, each shown on a row with that action. */
+const buttons = { start: "autopilot.start", stop: "autopilot.stop", quit: "autopilot.quitNow" };
 
 /**
  * The path that the user has set. Only the user's own or the machine's value counts, never a workspace's or a folder's.
@@ -59,13 +62,22 @@ function treeItem(row: Row): vscode.TreeItem {
   item.id = row.id;
   if (row.description !== undefined) item.description = row.description;
   item.tooltip = row.tooltip;
+  if (row.action !== undefined) item.contextValue = row.action;
   // With the row's id, not its target: whoever else calls the command can't choose what is opened.
   if (row.open) item.command = { command: open, title: "Open", arguments: [row.id] };
   return item;
 }
 
+const dialogs: Dialogs = {
+  confirm: async (message, detail) => (await vscode.window.showWarningMessage(message, { modal: true, detail }, "Start")) === "Start",
+  // Not waited for: a notification stays until the user closes it.
+  inform: (message) => void vscode.window.showInformationMessage(message),
+  fail: (message) => void vscode.window.showErrorMessage(message),
+  progress: (title, task) => Promise.resolve(vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title }, task)),
+};
+
 /** The side panel. */
-function panel() {
+function panel(autopilot: Command) {
   let rows: Row[] = [];
   const changed = new vscode.EventEmitter<undefined>();
   const tree = vscode.window.createTreeView<Row>(view, {
@@ -81,8 +93,19 @@ function panel() {
     // Unlike `openTextDocument`, this also copes with a large log.
     else if (target) await vscode.commands.executeCommand("vscode.open", vscode.Uri.file(target.path));
   });
+  const control = controls({ command: autopilot, dialogs, runAction: () => findRow(rows, "run")?.action });
+  // A button gives the row itself. Only its id is taken, and what it is now is looked up.
+  const idOf = (given: unknown): unknown => (typeof given === "object" && given !== null && "id" in given ? given.id : given);
+  const actions = [
+    vscode.commands.registerCommand(buttons.start, async (given: unknown) => {
+      const found = findRow(rows, idOf(given));
+      if (found?.action === "start") await control.start(found.id, windowFolder(opened()).path);
+    }),
+    vscode.commands.registerCommand(buttons.stop, () => control.stop()),
+    vscode.commands.registerCommand(buttons.quit, () => control.quit()),
+  ];
   return {
-    disposables: [tree, command, changed],
+    disposables: [tree, command, ...actions, changed],
     show(next: Row[]) {
       // Only if they differ, so that drawing again doesn't disturb the tree.
       if (JSON.stringify(next) === JSON.stringify(rows)) return;
@@ -134,7 +157,7 @@ export function activate(context: vscode.ExtensionContext): void {
     },
     setPath,
   );
-  const sidePanel = panel();
+  const sidePanel = panel(command);
   const show = (outcome: Outcome) => {
     const now = systemClock.now();
     const shown = viewOf(outcome, now, { repos: openRepos(git), version: packageJson.version });

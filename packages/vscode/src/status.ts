@@ -6,6 +6,35 @@ export interface Status {
   run: Run | null;
   /** Null until GitHub has been looked at, and missing outside a repo. */
   waiting?: Waiting | null;
+  /** What a run could work on there. As `waiting`. */
+  ready?: Ready | null;
+}
+
+/** What is ready to be worked on in the repo, or why that isn't known. */
+export type Ready =
+  | {
+      repo: string;
+      error: null;
+      specs: ReadySpec[];
+      tickets: ReadyTicket[];
+      models: { planning: string; implementation: string; review: string };
+      mergePolicy: "human" | "auto";
+    }
+  | { repo: null; error: string; specs: null; tickets: null; models: null; mergePolicy: null };
+
+export interface ReadySpec {
+  number: number;
+  title: string;
+  url: string;
+  /** Those that are ready now. */
+  tickets: number[];
+}
+
+export interface ReadyTicket {
+  number: number;
+  title: string;
+  url: string;
+  spec: number | null;
 }
 
 /** What waits for the user in the repo, or why that isn't known. */
@@ -27,6 +56,8 @@ export interface Run {
   step: { name: string; since: string; until: string | null };
   quota: { name: string; usedPercent: number; resetsAt: string | null }[];
   log: string | null;
+  /** Whether `autopilot stop` can reach it. */
+  canStop: boolean;
 }
 
 const versionNumber = /^\d{1,9}\.\d{1,9}\.\d{1,9}(-[0-9A-Za-z.-]{1,40})?$/;
@@ -34,6 +65,7 @@ const versionNumber = /^\d{1,9}\.\d{1,9}\.\d{1,9}(-[0-9A-Za-z.-]{1,40})?$/;
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const numberOrNull = (value: unknown) => (typeof value === "number" ? value : null);
 const textOrNull = (value: unknown) => (typeof value === "string" ? value : null);
+const isNumbers = (value: unknown): value is number[] => Array.isArray(value) && value.every((each) => typeof each === "number");
 const timeOrNull = (value: unknown) => (typeof value === "string" && !Number.isNaN(Date.parse(value)) ? value : null);
 
 /** The status in this output, or null if it is none. Fields that aren't known are ignored: a newer release may have more. */
@@ -45,17 +77,20 @@ export function parseStatus(output: string): Status | null {
     return null;
   }
   if (!isObject(value)) return null;
-  const { version, active, run, waiting } = value;
+  const { version, active, run, waiting, ready } = value;
   if (typeof active !== "boolean") return null;
   const parsed = run === null ? null : parseRun(run);
   if (parsed === undefined) return null;
   const waits = waiting === undefined || waiting === null ? waiting : parseWaiting(waiting);
   if (waits === undefined && waiting !== undefined) return null;
+  const startable = ready === undefined || ready === null ? ready : parseReady(ready);
+  if (startable === undefined && ready !== undefined) return null;
   return {
     version: typeof version === "string" && versionNumber.test(version) ? version : null,
     active,
     run: parsed,
     ...(waits !== undefined && { waiting: waits }),
+    ...(startable !== undefined && { ready: startable }),
   };
 }
 
@@ -90,9 +125,29 @@ function parseWaiting(value: unknown): Waiting | undefined {
   return pullRequests && questions && failures && { repo, error: null, pullRequests, questions, failures };
 }
 
+function parseReady(value: unknown): Ready | undefined {
+  if (!isObject(value)) return undefined;
+  const { repo, error, models, mergePolicy } = value;
+  if (typeof error === "string") return { repo: null, error, specs: null, tickets: null, models: null, mergePolicy: null };
+  if (error !== null || typeof repo !== "string" || !isObject(models) || (mergePolicy !== "human" && mergePolicy !== "auto")) return undefined;
+  const { planning, implementation, review } = models;
+  if (typeof planning !== "string" || typeof implementation !== "string" || typeof review !== "string") return undefined;
+  const specs = parseList(value["specs"], ({ number, title, url, tickets }) =>
+    typeof number === "number" && typeof title === "string" && typeof url === "string" && isNumbers(tickets)
+      ? { number, title, url, tickets }
+      : undefined,
+  );
+  const tickets = parseList(value["tickets"], ({ number, title, url, spec }) =>
+    typeof number === "number" && typeof title === "string" && typeof url === "string" && (spec === null || typeof spec === "number")
+      ? { number, title, url, spec }
+      : undefined,
+  );
+  return specs && tickets && { repo, error: null, specs, tickets, models: { planning, implementation, review }, mergePolicy };
+}
+
 function parseRun(value: unknown): Run | undefined {
   if (!isObject(value)) return undefined;
-  const { spec, ticket, repo, startedAt, step, quota, log } = value;
+  const { spec, ticket, repo, startedAt, step, quota, log, canStop } = value;
   if (!isObject(step) || !Array.isArray(quota)) return undefined;
   const name = textOrNull(step["name"]);
   const since = timeOrNull(step["since"]);
@@ -110,5 +165,6 @@ function parseRun(value: unknown): Run | undefined {
     step: { name, since, until: timeOrNull(step["until"]) },
     quota: windows,
     log: textOrNull(log),
+    canStop: canStop === true,
   };
 }

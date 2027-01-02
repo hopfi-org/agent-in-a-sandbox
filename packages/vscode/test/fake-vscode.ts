@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { chmodSync, closeSync, mkdirSync, openSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
+import manifest from "../package.json" with { type: "json" };
 
 /** What `inspect` finds for the setting. */
 export interface Settings {
@@ -25,6 +26,7 @@ export interface Node {
   tooltip?: unknown;
   command?: { command: string; arguments: unknown[] };
   resourceUri?: unknown;
+  contextValue?: string;
   collapsibleState: number;
   children: Node[];
 }
@@ -61,13 +63,46 @@ function script(path: string, ...lines: string[]) {
   chmodSync(path, 0o755);
 }
 
+/** A dialog or notification that the extension showed. */
+export interface Message {
+  kind: "warning" | "error" | "information";
+  message: string;
+  options?: { modal?: boolean; detail?: string };
+  items: string[];
+}
+
+/** What `status --json` says while nothing runs and ticket #6 is ready. */
+export const readyStatus = report({
+  active: false,
+  run: null,
+  ready: {
+    repo: "github.com/owner/repo",
+    error: null,
+    specs: [],
+    tickets: [{ number: 6, title: "Make a thing", url: "https://github.com/owner/repo/issues/6", spec: null }],
+    models: { planning: "opus", implementation: "sonnet", review: "opus" },
+    mergePolicy: "human",
+  },
+});
+
 /**
  * As much of VS Code as the extension uses, with a window that has `owner/repo` open. In the home folder it puts three
  * fake commands: `~/own`, `~/.local/bin/autopilot`, and `~/evil`, which leaves a file behind if it is run. Each first
  * says what is in the file `report` of its working directory, and then what the test says.
+ *
+ * Each writes its arguments into `~/calls`. Asked once for the status, it says what is in `~/status`. Anything else it
+ * answers with what `~/act` does, if that is there.
  */
 export function fakeVsCode(home: string, settings: Settings, open: Open = {}) {
-  const says = `if [ -f report ]; then cat report; fi\nexec cat "$HOME/lines"`;
+  const says = [
+    `echo "$*" >> "$HOME/calls"`,
+    `case "$*" in`,
+    `  "status --json --watch") if [ -f report ]; then cat report; fi; exec cat "$HOME/lines" ;;`,
+    `  "status --json") cat "$HOME/status" ;;`,
+    `  *) if [ -f "$HOME/act" ]; then . "$HOME/act"; else echo "Done."; fi ;;`,
+    `esac`,
+  ].join("\n");
+  writeFileSync(join(home, "status"), `${readyStatus}\n`);
   mkdirSync(join(home, ".local/bin"), { recursive: true });
   script(join(home, ".local/bin/autopilot"), says);
   script(join(home, "own"), says);
@@ -87,10 +122,22 @@ export function fakeVsCode(home: string, settings: Settings, open: Open = {}) {
   const commands = new Map<string, (...args: unknown[]) => unknown>();
   const executed: unknown[][] = [];
   const opened: unknown[] = [];
+  const messages: Message[] = [];
+  /** What the user chooses in the next dialog with buttons. Without one, it stays open. */
+  let choice: string | undefined;
+  const show = (kind: Message["kind"], message: string, ...rest: unknown[]) => {
+    const options = typeof rest[0] === "object" ? (rest.shift() as Message["options"]) : undefined;
+    const items = rest as string[];
+    messages.push({ kind, message, ...(options && { options }), items });
+    changed();
+    if (items.length === 0 || choice === undefined) return new Promise<string | undefined>(() => undefined);
+    return Promise.resolve(choice === "" ? undefined : choice);
+  };
   let grant: () => void = () => undefined;
   const subscription = () => ({ dispose: () => undefined });
   const api = {
     StatusBarAlignment: { Left: 1 },
+    ProgressLocation: { Notification: 15 },
     ThemeColor: class {
       readonly id: string;
       constructor(id: string) {
@@ -142,6 +189,10 @@ export function fakeVsCode(home: string, settings: Settings, open: Open = {}) {
     },
     window: {
       state: { focused: true },
+      showWarningMessage: (message: string, ...rest: unknown[]) => show("warning", message, ...rest),
+      showErrorMessage: (message: string, ...rest: unknown[]) => show("error", message, ...rest),
+      showInformationMessage: (message: string, ...rest: unknown[]) => show("information", message, ...rest),
+      withProgress: (_options: unknown, task: () => Promise<unknown>) => task(),
       onDidChangeWindowState: subscription,
       createTreeView(id: string, options: { treeDataProvider: Provider }) {
         viewId = id;
@@ -206,6 +257,13 @@ export function fakeVsCode(home: string, settings: Settings, open: Open = {}) {
       listeners.add(look);
       look();
     });
+  /** The commands of the buttons that the manifest puts on this row. */
+  const buttonsOf = (id: string) => {
+    const node = all().find((each) => each.id === id);
+    return manifest.contributes.menus["view/item/context"]
+      .filter(({ when }) => when === `view == ${String(viewId)} && viewItem == ${String(node?.contextValue)}`)
+      .map(({ command }) => command);
+  };
   return {
     root: home,
     api,
@@ -228,6 +286,20 @@ export function fakeVsCode(home: string, settings: Settings, open: Open = {}) {
     },
     executed,
     opened,
+    messages,
+    buttonsOf,
+    /** As a click on the row's button does, which gives the command the row itself. Resolves once it has ended. */
+    async press(id: string) {
+      const [command] = buttonsOf(id);
+      if (command === undefined) throw new Error(`The row ${id} has no button.`);
+      const element = (rows: unknown[]): unknown =>
+        rows.flatMap((row) => ((row as { id: string }).id === id ? row : (element(provider?.getChildren(row) ?? []) ?? [])))[0];
+      await commands.get(command)?.(element(provider?.getChildren() ?? []));
+    },
+    /** What the user chooses in dialogs from now on: "" dismisses them, and without this they stay open. */
+    choose: (item: string) => {
+      choice = item;
+    },
     /** The command says one more line. */
     say: (line: string) => {
       writeSync(lines, `${line}\n`);

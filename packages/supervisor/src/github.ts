@@ -34,6 +34,7 @@ const query = `query($owner: String!, $name: String!, $number: Int!, $cursor: St
       parent {
         number
         url
+        title
         body
         author { __typename login }
         userContentEdits(first: 100) { pageInfo { hasNextPage } nodes { editor { __typename login } } }
@@ -138,7 +139,7 @@ interface Issue {
   labels: { nodes: { name: string }[] };
   timelineItems: { nodes: { id: string; createdAt: string; label: { name: string }; actor: Actor }[] };
   blockedBy: Page<{ number: number; state: string }>;
-  parent: { number: number; url: string; body: string; author: Actor; userContentEdits: Page<{ editor: Actor }> } | null;
+  parent: { number: number; url: string; title: string; body: string; author: Actor; userContentEdits: Page<{ editor: Actor }> } | null;
   comments: Page<Written>;
 }
 
@@ -296,7 +297,7 @@ export async function githubTracker(url: string, log: Pick<EventLog, "record">, 
       })),
       blockers: issue.blockedBy.nodes.map((b) => ({ number: b.number, open: b.state !== "CLOSED" })),
       comments: comments.map(toComment),
-      parent: parent && { number: parent.number, url: parent.url, body: parent.body, writers: writersOf(parent) },
+      parent: parent && { number: parent.number, url: parent.url, title: parent.title, body: parent.body, writers: writersOf(parent) },
     };
   }
 
@@ -317,6 +318,11 @@ export async function githubTracker(url: string, log: Pick<EventLog, "record">, 
       if (!subIssues.pageInfo.hasNextPage) return { url: specUrl, tickets };
       cursor = subIssues.pageInfo.endCursor;
     }
+  }
+
+  async function readMainFile(path: string): Promise<string | null> {
+    const file = (await gh([...api, `repos/${owner}/${name}/contents/${path}?ref=main`], "HTTP 404")) as { content: string } | null;
+    return file && Buffer.from(file.content, "base64").toString("utf8");
   }
 
   const writeAccess = new Map<string, boolean>();
@@ -493,6 +499,7 @@ export async function githubTracker(url: string, log: Pick<EventLog, "record">, 
 
   return {
     repo: `${host}/${repo.nameWithOwner}`,
+    readMainFile,
     readTicket,
     readSpec,
     canWrite,

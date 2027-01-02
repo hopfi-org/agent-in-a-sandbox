@@ -2,10 +2,11 @@ import packageJson from "../package.json" with { type: "json" };
 import { autopilotHome } from "./home.ts";
 import { quotaUse, shownTime, windowsAt, type QuotaWindow } from "./quota.ts";
 import { readRunStatus, type RunRecord, type StepName } from "./run-status.ts";
+import type { Ready } from "./ready.ts";
 import type { Parts } from "./runner.ts";
 import { say } from "./say.ts";
 import { forTheUser, written } from "./summary.ts";
-import { lookForWaiting, type Waiting } from "./waiting.ts";
+import { lookAtRepo, lookForWaiting, type Waiting } from "./waiting.ts";
 
 const stepTexts: Record<StepName, string> = {
   preparing: "preparing",
@@ -32,9 +33,9 @@ export async function showStatus(json: boolean, cwd: string, { clock, programs }
   const home = autopilotHome();
   if (json) {
     // GitHub first, as that takes a while: what is said about the run is then fresh.
-    const waiting = await lookForWaiting(programs, cwd);
+    const found = await lookAtRepo(programs, cwd);
     const { active, record } = readRunStatus(home);
-    console.log(JSON.stringify(statusAsJson(active, record, clock.now(), waiting), null, 2));
+    console.log(JSON.stringify(statusAsJson(active, record, clock.now(), found), null, 2));
     return 0;
   }
   const { active, record } = readRunStatus(home);
@@ -45,9 +46,15 @@ export async function showStatus(json: boolean, cwd: string, { clock, programs }
   return 0;
 }
 
+/** What is known of the repo. Both are null until GitHub has been looked at. */
+export interface Found {
+  waiting: Waiting | null;
+  ready: Ready | null;
+}
+
 /** The fields are documented in `docs/status.md`. Other programs depend on them. */
-export function statusAsJson(active: boolean, record: RunRecord | null, now: Date, waiting: Waiting | null | undefined) {
-  return { version: packageJson.version, active, run: record && runAsJson(record, now), ...(waiting !== undefined && { waiting }) };
+export function statusAsJson(active: boolean, record: RunRecord | null, now: Date, found: Found | undefined) {
+  return { version: packageJson.version, active, run: record && runAsJson(record, now), ...found };
 }
 
 function waitingAsText(waiting: Waiting): string {
@@ -79,7 +86,7 @@ function runAsJson(record: RunRecord, now: Date) {
     usedPercent: Math.round(used * 100),
     resetsAt: resetTime?.toISOString() ?? null,
   }));
-  return { spec, ticket, repo, startedAt, step, quota, log, output };
+  return { spec, ticket, repo, startedAt, step, quota, log, output, canStop: record.pid !== undefined };
 }
 
 function runAsText(record: RunRecord, now: Date): string {

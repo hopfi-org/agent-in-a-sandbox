@@ -229,6 +229,7 @@ export const gh = standIn(async (call) => {
   const issueList = /^repos\/owner\/repo\/issues\?state=(open|all)&per_page=100$/.exec(args.at(-1) ?? "");
   const issuePath = /^repos\/owner\/repo\/issues(?:\/(\d+))?$/.exec(args.find((a) => a.startsWith("repos/")) ?? "");
   const labels = /^repos\/owner\/repo\/issues\/(\d+)\/labels(?:\/(.+))?$/.exec(args.find((a) => a.startsWith("repos/")) ?? "");
+  const contents = /^repos\/owner\/repo\/contents\/([\w./-]+)\?ref=main$/.exec(args.at(-1) ?? "");
   // `gh api` asks github.com unless told otherwise, wherever the repo is.
   if (args[0] === "api" && args[args.indexOf("--hostname") + 1] !== host) fail(`stand-in: wrong host for ${args.join(" ")}`);
 
@@ -309,9 +310,9 @@ export const gh = standIn(async (call) => {
     const listedBy = Object.entries(github.issues).find(([, { subIssues }]) => subIssues?.includes(number))?.[0];
     const parentNumber = listedBy === undefined ? issue.parent : Number(listedBy);
     const parentOf = (parent: number) => {
-      const { body, author, editors } = github.issues[parent] ?? fail("gh: stand-in: something went wrong (HTTP 502)");
+      const { title, body, author, editors } = github.issues[parent] ?? fail("gh: stand-in: something went wrong (HTTP 502)");
       const url = `https://${host}/owner/repo/issues/${String(parent)}`;
-      return { number: parent, url, body, author, userContentEdits: onePage(editors.map((editor) => ({ editor }))) };
+      return { number: parent, url, title, body, author, userContentEdits: onePage(editors.map((editor) => ({ editor }))) };
     };
     print({
       data: {
@@ -347,6 +348,10 @@ export const gh = standIn(async (call) => {
         },
       },
     });
+  } else if (args[0] === "api" && args.length === 4 && contents) {
+    const file = await call.run("git", ["-C", env["STANDIN_REMOTE"] ?? "", "show", `main:${contents[1] ?? ""}`]);
+    if (file.exitCode !== 0) fail("gh: Not Found (HTTP 404)");
+    print({ content: Buffer.from(file.stdout).toString("base64"), encoding: "base64" });
   } else if (args[0] === "api" && args.length === 4 && permission) {
     print({ permission: github.permissions[permission[1] ?? ""] ?? "read" });
   } else if (args[0] === "api" && args.includes("--slurp") && pullRequestList) {
