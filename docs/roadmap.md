@@ -14,7 +14,7 @@ We build only Stage 0 by hand. From Stage 1 on, Autopilot builds itself, one tic
 
 ## Settled choices without an ADR
 
-- **Language:** TypeScript on Node for the supervisor and UI. Target repos can use any language.
+- **Language:** TypeScript on Node for the supervisor and the VS Code extension. Target repos can use any language.
 - **Tracker:** GitHub only, behind a small interface so GitLab can follow.
 - **Pull requests:** one per ticket, directly against `main`.
 - **Skills:** copy only the ones we change; use the plugin for the rest.
@@ -32,11 +32,12 @@ Folders are added when a step needs them.
 │   ├── agents/               # settings for the engineering skills
 │   ├── research/             # findings from trials
 │   ├── setup.md, work.md, status.md, live-check.md, releases.md
+│   ├── vscode.md, vscode-check.md
 │   └── roadmap.md
 ├── .claude/skills/           # adapted skills for humans: to-spec, to-tickets
 ├── packages/
 │   ├── supervisor/           # Stage 0
-│   └── ui/                   # Stage 3
+│   └── vscode/               # Stage 2
 ├── scripts/gate.sh           # this repo's gate
 └── sandbox/
     ├── kit/                  # sandbox definition for sbx
@@ -46,7 +47,7 @@ Folders are added when a step needs them.
 
 ## Configuration
 
-Each target repo has an `autopilot.config.json`. The user can override the models for a single run when starting the supervisor, and later in the UI. Tickets and agents cannot change them.
+Each target repo has an `autopilot.config.json`. The user can override the models for a single run when starting the supervisor, and later in VS Code. Tickets and agents cannot change them.
 
 | Setting | Meaning | Default |
 |---|---|---|
@@ -84,7 +85,7 @@ Each step can be demonstrated on its own and builds on the one before.
 | 6 | **Stopping safely:** time and attempt limits; questions posted to the ticket under a new `blocked-needs-human` label | An unclear ticket ends in a question, not a guess |
 | 7 | **First flight:** release a pinned version, install it outside the checkout, run a real ticket | The finish line above |
 
-Stage 0 leaves out choosing between tickets, waiting for quota, automated review, formal verification and the UI.
+Stage 0 leaves out choosing between tickets, waiting for quota, automated review, formal verification and VS Code.
 
 ## After Stage 0
 
@@ -109,20 +110,19 @@ Each stage starts with its own design session, spec and tickets. The open questi
 
 The details are in the [spec](https://github.com/hopfi-org/agent-in-a-sandbox/issues/30). Reviews are built and released first, so that Autopilot already reviews the rest of its work on this stage.
 
-### Stage 2: formal verification of the supervisor
+### Stage 2: Autopilot in VS Code
+
+**Done when** the active run shows in the status bar of VS Code, and coloured when it waits for the user. The [extension](vscode.md) comes with each release, in the same version.
+
+- It learns everything from `autopilot` commands and never reads Autopilot's files ([why it runs no server](adr/0002-supervisor-runs-on-the-host.md)).
+- Open: answering questions in VS Code.
+
+### Stage 3: formal verification of the supervisor
 
 **Done when** the gate for this repo proves key properties of the supervisor's ticket states and scheduling.
 
 - Start with TypeScript only. Candidates are Quint for state models and fast-check for property tests.
 - Open: how much verification does each kind of ticket need? How do we detect proofs that pass without proving anything?
-
-### Stage 3: browser UI
-
-**Done when** a human can follow progress and answer questions without opening GitHub.
-
-- Live ticket graph, agent activity, gate results, token and quota use, and sandbox load.
-- An inbox for blocked tickets: read the question, edit the ticket, answer and unblock. GitHub stays the source of truth.
-- Open: UI toolkit, and how to run Playwright in the sandbox.
 
 ### Stage 4: code navigation
 
