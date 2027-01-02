@@ -1,10 +1,10 @@
-import { chmodSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import type { Step, StepResult } from "../src/runner.ts";
 import { fakeClock, fakeParts, type fakeRunner } from "./fakes.ts";
 import { git, targetRepo } from "./target-repo.ts";
-import { gitHubWithSpec } from "./tickets.ts";
+import { collaborator, gitHubWithSpec, outsider } from "./tickets.ts";
 
 type Answers = Parameters<typeof fakeRunner>[0];
 type Options = NonNullable<Parameters<typeof targetRepo>[0]>;
@@ -252,6 +252,100 @@ test("posts the summary of failed attempts after a pause, without another attemp
   expect(repo.ticket().labels).toEqual(["blocked-needs-human"]);
   expect(attempts(repo)).toBe(1);
   expect(repo.failures()).toHaveLength(1);
+});
+
+const asking = good({ status: "question", question: "Which colour?" });
+
+/** Like `setUp`, but GitHub refuses changes from when the first attempt asks its question until the first pause. Later attempts finish. */
+function setUpRefusedQuestion(meanwhile: (repo: Repo) => void = pass) {
+  const { repo, during, work, ...rest } = setUp();
+  during.push(() => {
+    repo.changeGitHub({ trouble: undefined });
+    meanwhile(repo);
+  });
+  const implementation = (_step: Step, count: number) => {
+    if (count > 1) return finished;
+    repo.changeGitHub({ trouble: "refused" });
+    return asking;
+  };
+  return { ...rest, repo, during, work: () => work({ implementation }) };
+}
+
+test.each<[string, (repo: Repo) => void, number]>([
+  ["nothing else happens", pass, 1],
+  ["an outsider comments", (repo) => { repo.changeTicket({ comments: [{ author: outsider, body: "Plaid." }] }); }, 2],
+])("posts a question after a pause, without another attempt, when %s meanwhile", async (_case, meanwhile, comments) => {
+  const { repo, during, work } = setUpRefusedQuestion(meanwhile);
+  during.push(interrupt);
+
+  const { stdout } = await work();
+
+  expect(pausesIn(stdout)).toEqual([expect.stringContaining("could not be posted")]);
+  expect(stdout).toMatch(/^Question \(ticket #3\): Which colour\?/m);
+  expect(repo.ticket().comments).toHaveLength(comments);
+  expect(repo.ticket().comments.at(-1)?.body).toContain("> Which colour?");
+  expect(repo.ticket().labels).toEqual(["blocked-needs-human"]);
+  expect(attempts(repo)).toBe(1);
+});
+
+test.each<[string, (repo: Repo) => void]>([
+  ["is made ready again", (repo) => { repo.relabel(); }],
+  ["gets a collaborator's comment", (repo) => { repo.changeTicket({ comments: [{ author: collaborator, body: "Blue." }] }); }],
+  ["is edited", (repo) => { repo.changeTicket({ body: `${repo.ticket().body}\nMake it blue.\n` }); }],
+])("drops a question that couldn't be posted and makes a new attempt when the ticket %s", async (_case, meanwhile) => {
+  const { repo, work } = setUpRefusedQuestion(meanwhile);
+
+  const { exitCode, stdout } = await work();
+
+  expect(exitCode, stdout).toBe(0);
+  expect(attempts(repo)).toBe(2);
+  expect(repo.pullRequests()).toHaveLength(1);
+  expect(JSON.stringify(repo.ticket().comments)).not.toContain("Which colour?");
+});
+
+test("posts a question after a restart, without another attempt", async () => {
+  const { repo, during, work } = setUpRefusedQuestion();
+  during.unshift(interrupt);
+  const stopped = await work();
+  expect(stopped.exitCode, stopped.stdout).toBe(12);
+  expect(repo.ticket().comments).toEqual([]);
+  repo.changeGitHub({ trouble: undefined });
+  during.splice(0, Infinity, interrupt);
+
+  const { stdout } = await work();
+
+  expect(pausesIn(stdout)).toEqual([]);
+  expect(repo.ticket().comments).toHaveLength(1);
+  expect(repo.ticket().labels).toEqual(["blocked-needs-human"]);
+  expect(attempts(repo)).toBe(1);
+});
+
+test("starts with a short pause again once an attempt has asked a question", async () => {
+  const { repo, clock, during, work } = setUp();
+  during.push(pass, pass, () => { repo.changeGitHub({ trouble: undefined }); }, interrupt);
+  const implementation = (_step: Step, count: number) => {
+    if (count <= 2) return crashed;
+    repo.changeGitHub({ trouble: "refused" });
+    return asking;
+  };
+
+  await work({ implementation });
+
+  expect(clock.waits.slice(0, 3)).toEqual(["12:01", "12:03", "12:04"].map(at));
+  expect(repo.ticket().comments).toHaveLength(1);
+});
+
+test("starts no further attempt when a question can be neither posted nor kept", async () => {
+  const { repo, clock, work } = setUpRefusedQuestion();
+  mkdirSync(repo.home, { recursive: true });
+  writeFileSync(join(repo.home, "questions"), "a file where the folder should be");
+
+  const { exitCode, stdout } = await work();
+
+  expect(exitCode, stdout).toBe(12);
+  expect(stdout).toContain("Which colour?");
+  expect(clock.waits).toEqual([]);
+  expect(attempts(repo)).toBe(1);
 });
 
 test.each(["implementation", "fix"] as const)("names a sandbox again at the end when the work of its %s step couldn't be fetched", async (name) => {

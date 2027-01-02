@@ -11,18 +11,35 @@ export interface HandOverInput {
 /** Doesn't show on GitHub. It tells this comment from one that reads the same. */
 export const markFor = (approvalId: string) => `<!-- Autopilot, for ${approvalId} -->`;
 
+/** The whole comment that hands a ticket over with this text. */
+export const handOverComment = (text: string, approvalId: string) => `${text}\n${markFor(approvalId)}\n`;
+
+/** Whether two comments say the same. GitHub may change line ends and the space around a comment. */
+export function sameComment(one: string, other: string): boolean {
+  const plain = (text: string) => text.replaceAll("\r\n", "\n").trim();
+  return plain(one) === plain(other);
+}
+
+interface HandedOver {
+  /** The comment's. */
+  url: string;
+  /** What to tell the user. */
+  text: string;
+  /** Whether the labels were replaced too. If not, the text says what to do by hand. */
+  relabelled: boolean;
+}
+
 /**
  * Hands a ticket to a human: the comment is on it once for this approval, and
- * it is no longer ready. Returns the comment's URL and what to tell the user.
- * It throws if the comment isn't there.
+ * it is no longer ready. It throws if the comment isn't there.
  */
-export async function handOver({ tracker, ticket, approvalId }: HandOverInput, text: string): Promise<{ url: string; text: string }> {
+export async function handOver({ tracker, ticket, approvalId }: HandOverInput, text: string): Promise<HandedOver> {
   await expectNoPullRequest(tracker, ticket);
-  const comment = `${text}\n${markFor(approvalId)}\n`;
+  const comment = handOverComment(text, approvalId);
   const url = (await findComment(tracker, ticket, comment)) ?? (await post(tracker, ticket, comment));
 
   const byHand = await replaceReadyLabel(tracker, ticket);
-  return { url, text: `Posted at ${url}${byHand === "" ? "" : `\n${byHand}`}` };
+  return { url, text: `Posted at ${url}${byHand === "" ? "" : `\n${byHand}`}`, relabelled: byHand === "" };
 }
 
 /** Marks a ticket as waiting for a human. Returns what the user has to do by hand, or an empty text. */
@@ -48,7 +65,6 @@ async function post(tracker: Tracker, ticket: number, body: string): Promise<str
 
 /** The URL of the comment that says exactly this, if there is one. */
 async function findComment(tracker: Tracker, ticket: number, body: string): Promise<string | undefined> {
-  const lines = (text: string) => text.replaceAll("\r\n", "\n").trim();
   const found = await tracker.readTicket(ticket);
-  return found?.comments.findLast((comment) => lines(comment.body) === lines(body))?.url;
+  return found?.comments.findLast((comment) => sameComment(comment.body, body))?.url;
 }

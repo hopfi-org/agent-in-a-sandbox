@@ -75,6 +75,8 @@ When Autopilot starts waiting for you, macOS shows one notification with the num
 
 Trouble with the network, GitHub, `sbx` or the agent program doesn't end the command. Autopilot prints the reason, waits and tries again: after 1 minute at first, then after twice as long each time, up to 15 minutes. It reads everything again after each pause. Work that has already passed isn't done again; only its missing reviews, fix round, pull request or merge are.
 
+A question that couldn't be posted on its ticket is kept and posted later, also after a restart, without a new attempt. If the ticket was changed or made ready again meanwhile, the question is dropped and the ticket gets a new attempt. A new comment from a collaborator counts as a change.
+
 Trouble never counts as a failed attempt. Once the pauses add up to 2 hours without progress, the command ends with the last reason. Progress means that the part that failed works again: if it failed while working on a ticket, being able to read GitHub isn't enough, but a finished attempt is.
 
 Waiting doesn't help against some problems, so they end the command at once:
@@ -83,6 +85,7 @@ Waiting doesn't help against some problems, so they end the command at once:
 - `gh` isn't installed or isn't signed in
 - `autopilot.config.json` is missing or invalid
 - a failed attempt can't be recorded
+- a question can be neither posted nor kept
 
 If a sandbox was kept because its work couldn't be fetched, the last output names it again. Look with `sbx ls`, and delete it with `sbx rm` once you have rescued the work.
 

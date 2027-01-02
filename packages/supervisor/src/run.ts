@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { ticketText } from "./agent.ts";
-import { runAttempt } from "./attempt.ts";
+import { runAttempt, type AskingAttempt } from "./attempt.ts";
 import { ConfigError, configFileName, parseConfig, type Config, type Overrides } from "./config.ts";
 import type { EventLog } from "./event-log.ts";
 import { Failures } from "./failures.ts";
@@ -11,13 +11,14 @@ import { giveUp } from "./give-up.ts";
 import { replaceReadyLabel } from "./hand-over.ts";
 import { interruptedText } from "./interruption.ts";
 import { KeptNotes } from "./kept-notes.ts";
+import { KeptQuestionFile } from "./kept-question.ts";
 import { findLastingObstacle, mergeOrExplain, resumeMerge } from "./merge.ts";
 import { LastingProblem, type Outcome } from "./outcome.ts";
 import { findOrigin, updateOwnClone } from "./own-clone.ts";
 import { currentTip, PassedWorkFile, type PassedWork } from "./passed-work.ts";
 import type { Programs } from "./process.ts";
 import { openPullRequest } from "./pull-request.ts";
-import { postQuestion } from "./question.ts";
+import { postedLater, postQuestion, stillCounts } from "./question.ts";
 import { pauseBeforeAttempt, waitForReset } from "./quota.ts";
 import { readKnownNotes, recordNotes } from "./review-notes.ts";
 import type { Parts } from "./runner.ts";
@@ -56,7 +57,7 @@ interface WorkInput {
   specUrl?: string;
   /** Told the approval each time the ticket is accepted. */
   onAccepted?: (approvalId: string) => void;
-  /** Told each time an attempt ends by passing, failing or using up the quota: then everything it needs has worked. */
+  /** Told each time an attempt ends by passing, failing, asking a question or using up the quota: then everything it needs has worked. */
   onAttemptFinished?: () => void;
   /** Told each time work on the ticket begins: an agent starts on it, or passed work is continued. What becomes of either doesn't matter. */
   onWorking?: () => void;
@@ -67,6 +68,11 @@ export async function workOn(input: WorkInput): Promise<Outcome> {
   const { session, number, overrides, origin, tracker, keptNotes, specUrl, onAccepted, onAttemptFinished, onWorking } = input;
   const { home, log, sbx, parts, awake, finished } = session;
   const passedWork = new PassedWorkFile(fileFor(home, "passed", tracker, number));
+  const keptQuestion = new KeptQuestionFile(fileFor(home, "questions", tracker, number));
+  const ask = async (attempt: AskingAttempt, approvalId: string, kept: boolean) => {
+    finished.push(`The agent has a question: ${attempt.question}\nIt may be on the ticket already.\n${attempt.report}`);
+    return postQuestion({ tracker, ticket: number, approvalId, attempt, file: keptQuestion, kept });
+  };
   let report = "";
   for (;;) {
     sbx.interrupted.throwIfAborted();
@@ -84,6 +90,18 @@ export async function workOn(input: WorkInput): Promise<Outcome> {
     onAccepted?.(approvalId);
     // Until the command waits for the user or ends, so that the Mac can't fall asleep between two steps or tickets.
     awake.keep();
+
+    // Before anything that only an attempt needs: this question comes from one that is over.
+    const asked = keptQuestion.read();
+    if (asked) {
+      sbx.interrupted.throwIfAborted();
+      if (stillCounts(asked, ticket, approvalId)) {
+        say("Posting the question of an earlier attempt.");
+        log.record("question.continued", { branch: asked.attempt.branch });
+        return await ask(asked.attempt, approvalId, true);
+      }
+      keptQuestion.delete();
+    }
 
     const { path: clone, base } = await updateOwnClone(parts.programs, home, origin);
     log.record("clone.updated", { clone, base });
@@ -131,20 +149,21 @@ export async function workOn(input: WorkInput): Promise<Outcome> {
     }
 
     const attempt = await runAttempt({ ticket, clone, config, sbx, log, lastFailure: failures.latest(), parts, onAgentStarting: onWorking });
-    if (attempt.kind === "passed" || attempt.kind === "failed" || attempt.kind === "out of quota") onAttemptFinished?.();
+    const { kind } = attempt;
+    if (kind === "passed" || kind === "failed" || kind === "asking" || kind === "out of quota") onAttemptFinished?.();
     if (attempt.kind === "passed") {
       const work: PassedWork = { approvalId, text: ticketText(ticket), attempt, first: {}, second: {} };
       // First of all: from here on, the work isn't done again.
       passedWork.save(work);
       return await finish(work, config);
     }
-    // Too late to stop the attempt, but in time to leave GitHub alone.
-    if (sbx.interrupted.aborted && attempt.kind === "asking") {
-      return { kind: "stopped early", message: `${interruptedText} The agent has a question: ${attempt.question}\n${attempt.report}` };
-    }
     if (attempt.kind === "asking") {
-      finished.push(`The agent has a question: ${attempt.question}\nIt may be on the ticket already.\n${attempt.report}`);
-      return await postQuestion({ tracker, ticket: number, approvalId, attempt });
+      // First of all: from here on, no other attempt has to ask it again.
+      const kept = keptQuestion.save({ approvalId, text: ticketText(ticket), attempt });
+      if (!sbx.interrupted.aborted) return await ask(attempt, approvalId, kept);
+      // Too late to stop the attempt, but in time to leave GitHub alone.
+      const message = `${interruptedText} The agent has a question: ${attempt.question}\n${attempt.report}`;
+      return { kind: "stopped early", message: kept ? `${message}\n${postedLater}` : message };
     }
     if (attempt.kind === "out of quota") {
       // Said at once: the run may be interrupted during the wait, which comes before the next attempt.

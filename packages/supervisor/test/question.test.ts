@@ -1,6 +1,8 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
+import { fakeClock, fakeParts, fakeQuota } from "./fakes.ts";
+import type { GitHub } from "./stand-ins/gh.ts";
 import { git, targetRepo } from "./target-repo.ts";
 import { collaborator, gitHubWith, outsider } from "./tickets.ts";
 
@@ -132,6 +134,82 @@ test.each([
   expect(stdout).toContain("Replace ready-for-agent with blocked-needs-human by hand");
   expect(repo.ticket().comments).toHaveLength(1);
   expect(repo.ticket().labels).toEqual(labels);
+});
+
+test.each<[string, Partial<GitHub>, number | null]>([
+  ["GitHub refused it", { trouble: "refused" }, 12],
+  ["the run was killed right after posting it", { trouble: "killed" }, null],
+  ["the labels couldn't be changed", { labelsLocked: ["POST", "DELETE"] }, 10],
+])("finishes posting a question in the next run, without another attempt, when %s", async (_case, trouble, firstExit) => {
+  const { repo, exitCode, stdout } = await asked("Which colour?", { github: { ...gitHubWith(), ...trouble } });
+  expect(exitCode, stdout).toBe(firstExit);
+  expect(repo.ticket().labels).toEqual(["ready-for-agent"]);
+  const calls = repo.agentCalls().length;
+  repo.changeGitHub({ trouble: undefined, labelsLocked: [] });
+
+  const run = await repo.run();
+
+  expect(run.exitCode, run.stdout).toBe(10);
+  expect(run.stdout).toContain("Question: Which colour?");
+  expect(repo.ticket().comments).toHaveLength(1);
+  expect(repo.ticket().labels).toEqual(["blocked-needs-human"]);
+  expect(repo.agentCalls()).toHaveLength(calls);
+});
+
+test("makes a new attempt and drops the question that couldn't be posted when the ticket is made ready again", async () => {
+  const { repo } = await asked("Which colour?", { github: { ...gitHubWith(), trouble: "refused" } });
+  const calls = repo.agentCalls().length;
+  repo.changeGitHub({ trouble: undefined });
+  repo.relabel();
+  repo.scenario({});
+
+  const run = await repo.run();
+
+  expect(run.exitCode, run.stdout).toBe(0);
+  expect(repo.agentCalls().length).toBeGreaterThan(calls);
+  expect(repo.pullRequests()).toHaveLength(1);
+  expect(repo.ticket().comments).toEqual([]);
+});
+
+/** Parts whose agent asks a question, and may do something else just before. */
+const askingParts = (before: () => void = () => undefined) =>
+  fakeParts({
+    answers: {
+      implementation: () => {
+        before();
+        return { ok: true, text: "", structured: { status: "question", question: "Which colour?" } };
+      },
+    },
+  });
+const attempts = (repo: ReturnType<typeof targetRepo>) => repo.logs().flat().filter(({ type }) => type === "attempt.started").length;
+
+test("posts the question of an interrupted run in the next one, without another attempt", async () => {
+  const repo = targetRepo();
+  const stopped = await repo.runHere(askingParts(() => void process.emit("SIGINT")));
+  expect(stopped.exitCode, stopped.stdout).toBe(12);
+  expect(stopped.stdout).toContain("Which colour?");
+  expect(repo.ticket().comments).toEqual([]);
+
+  const run = await repo.runHere(askingParts());
+
+  expect(run.exitCode, run.stdout).toBe(10);
+  expect(repo.ticket().comments).toHaveLength(1);
+  expect(attempts(repo)).toBe(1);
+});
+
+test("posts a kept question without waiting for the quota", async () => {
+  const repo = targetRepo({ github: { ...gitHubWith(), trouble: "refused" } });
+  expect((await repo.runHere(askingParts())).exitCode).toBe(12);
+  repo.changeGitHub({ trouble: undefined });
+  const clock = fakeClock("2030-05-01T12:00:00Z");
+  const quota = fakeQuota({ name: "daily", used: 1, resetTime: new Date("2030-05-01T14:00:00Z") });
+
+  const run = await repo.runHere({ ...askingParts(), clock, quota });
+
+  expect(run.exitCode, run.stdout).toBe(10);
+  expect(clock.waits).toEqual([]);
+  expect(repo.ticket().comments).toHaveLength(1);
+  expect(attempts(repo)).toBe(1);
 });
 
 test("doesn't block a ticket that got a pull request during the attempt", async () => {
