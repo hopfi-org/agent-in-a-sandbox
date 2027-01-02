@@ -152,11 +152,13 @@ const protectedChange = (args: string[]) => (args[0] === "diff" ? "M\0ci/build.y
 test.each<[string, Parameters<typeof run>[0], string, number]>([
   ["fails the gate", { sbx: gateFails(false) }, "Verdict on the fix: fail. The gate failed with exit code 1.", 1],
   ["can't be judged", { sbx: gateFails(true) }, "No verdict could be reached on the fix. The verdict's sandbox was lost", 1],
-  ["changes a protected path", { config: { protectedPaths: ["ci/"] }, git: protectedChange }, "protected paths that the ticket doesn't allow: ci/build.yml.", 0],
+  ["changes a protected path", { config: { protectedPaths: ["ci/"] }, git: protectedChange }, "Verdict on the fix: fail. The work changes protected paths that the ticket doesn't allow: ci/build.yml.", 0],
 ])("drops a fix that %s", async (_case, given, reason, gates) => {
   const result = await run(given);
 
   expectDropped(result, reason);
+  // A fix round isn't an attempt, and the attempt passed.
+  expect(isReviewed(result).reviews.droppedFix).not.toContain("attempt changes");
   expect(gateRuns(result)).toHaveLength(gates);
 });
 
