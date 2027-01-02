@@ -57,7 +57,7 @@ One try by one agent at one ticket, from a clean start to a verdict or a stop.
 _Avoid_: Run, session, iteration
 
 **Sandbox**:
-The isolated machine in which exactly one attempt, verdict, review or fix round takes place.
+The isolated machine in which exactly one attempt, verdict, review or fix round takes place. A verdict uses a second one if its gate has to run again.
 _Avoid_: Container, VM, environment
 
 **Quota**:
@@ -87,7 +87,7 @@ The supervisor's own pass or fail result from running the gate on an attempt's w
 _Avoid_: Result, status
 
 **Review**:
-An agent's reading of work that already has a passing verdict, for one purpose: standards, match with the spec, or weakened checks. It reports findings and never changes the verdict.
+An agent's reading of work that already has a passing verdict, for one purpose: standards, match with the spec, or weakened checks. It reports findings and never changes the verdict. A review after a fix round covers only the earlier findings and what that round changed.
 _Avoid_: Verdict, approval, check
 
 **Finding**:
@@ -103,7 +103,7 @@ A finding that isn't worth holding up the work. Once the pull request is merged,
 _Avoid_: Nitpick, warning, minor issue
 
 **Fix round**:
-The one chance to resolve must-fix findings before the pull request opens. It is not an attempt and never counts as a failed one.
+One of up to three chances to resolve must-fix findings before the pull request opens. It is not an attempt and never counts as a failed one.
 _Avoid_: Retry, second attempt
 
 **Protected path**:

@@ -13,7 +13,7 @@ import { gitHubWith, ticketBody } from "./tickets.ts";
 const branch = "autopilot/ticket-3-attempt-1";
 const url = "https://github.com/owner/repo/pull/101";
 
-const noReviews = { findings: [], missing: [], keptSandboxes: [] };
+const noReviews = { findings: [], missing: [], keptSandboxes: [], rounds: 0, droppedFixes: [] };
 
 /** The description of ticket #3's pull request with these parts, and nothing else of note. */
 const described = (parts: Partial<Parameters<typeof descriptionOf>[0]> = {}) =>

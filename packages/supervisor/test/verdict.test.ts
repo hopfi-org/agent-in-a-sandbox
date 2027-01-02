@@ -1,12 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { expect, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { readChanges } from "../src/changes.ts";
 import { systemPrograms } from "../src/process.ts";
 import { linksIn, reachVerdict, restore, weighChanges } from "../src/verdict.ts";
 import { emptyDirectory } from "./autopilot.ts";
-import { configWith, fakeSbx } from "./direct.ts";
+import { configWith, fakeSbx, printing } from "./direct.ts";
 import { fakeClock } from "./fakes.ts";
 import { git, gitSettings, targetRepo } from "./target-repo.ts";
 import { gitHubWith, ticketBody } from "./tickets.ts";
@@ -207,7 +207,96 @@ test("reaches no verdict when the sandbox can't be made", async () => {
 test("names the sandbox that couldn't be deleted", async () => {
   const { verdict } = await judge({ fail: ["rm"] });
 
-  expect(verdict.keptSandbox).toMatch(/^autopilot-ticket-3-verdict-\w+$/);
+  expect(verdict.keptSandboxes).toEqual([expect.stringMatching(/^autopilot-ticket-3-verdict-\w+$/)]);
+});
+
+interface GateRun {
+  exitCode: number;
+  output?: string;
+}
+
+/** The verdict on work whose gate ends like this, one run after the other. A run beyond those passes. */
+async function judgeGate(runs: GateRun[], { fail = [] as string[], interrupted = new AbortController(), stop = false, minutes = 60 } = {}) {
+  let ran = 0;
+  const fake = fakeSbx({
+    fail,
+    interrupted: interrupted.signal,
+    answer: (args) => {
+      if (!args.includes("timeout")) return undefined;
+      const { exitCode, output = "" } = runs[ran++] ?? { exitCode: 0 };
+      if (stop) interrupted.abort();
+      // What the program that holds the time limit exits with, once that is over.
+      if (exitCode === 124) {
+        const later = performance.now() + minutes * 60_000;
+        const spy = vi.spyOn(performance, "now").mockReturnValue(later);
+        onTestFinished(() => { spy.mockRestore(); });
+      }
+      return { exitCode, stdout: output, stderr: "" };
+    },
+    git: (args) => (args[0] === "rev-parse" ? "tip456\n" : args[0] === "rev-list" ? "1\n" : args[0] === "diff" ? "M\0a.txt\0" : ""),
+  });
+  const printed = printing();
+  const verdict = reachVerdict({
+    ticket: { number: 3, body: "A thing.", comments: [], allowedProtectedPaths: [] },
+    ...{ clone: "clone", base: "base123", branch: "autopilot/ticket-3-attempt-1", sbx: fake.sbx, log: fake.log },
+    ...{ config: configWith({ timeLimitMinutes: minutes }), clock: fakeClock("2030-05-01T12:00:00Z") },
+  });
+  await verdict.catch(() => undefined);
+  const lifecycle = fake.calls.flatMap(([command = ""]) => (command === "create" || command === "rm" ? [command] : []));
+  return { ...fake, verdict, printed, ran: () => ran, lifecycle };
+}
+
+const dropped = { exitCode: 1, output: "npm error code ECONNRESET" };
+
+test("runs a gate that failed on a network error once more, and lets that run decide", async () => {
+  const { verdict, printed, events, lifecycle } = await judgeGate([dropped, { exitCode: 0, output: "all good" }]);
+
+  expect(await verdict).toMatchObject({ passed: true, reason: "The gate passed.", gateOutput: "all good" });
+  // The first sandbox is gone before the second is made.
+  expect(lifecycle).toEqual(["create", "rm", "create", "rm"]);
+  expect(printed.stdout).toContain("network error");
+  expect(events("gate.finished")).toMatchObject([{ output: dropped.output }, { output: "all good" }]);
+  expect(events("verdict")).toMatchObject([{ passed: true }]);
+});
+
+test("fails with the second run's output when the gate fails again, and runs it no third time", async () => {
+  const again = { exitCode: 2, output: "getaddrinfo EAI_AGAIN registry" };
+  const { verdict, ran, events } = await judgeGate([dropped, again]);
+
+  expect(await verdict).toMatchObject({ passed: false, reason: "The gate failed with exit code 2.", gateOutput: again.output });
+  expect(ran()).toBe(2);
+  expect(events("verdict")).toHaveLength(1);
+});
+
+test.each(["ETIMEDOUT", "ECONNREFUSED", "ENOTFOUND", "\u001b[31mECONNRESET\u001b[39m"])("takes %j for a network error", async (error) => {
+  const { verdict, ran } = await judgeGate([{ exitCode: 1, output: `failed: \u001b[31m${error}` }]);
+
+  expect(await verdict).toMatchObject({ passed: true });
+  expect(ran()).toBe(2);
+});
+
+test.each<[string, GateRun]>([
+  ["fails without a network error", { exitCode: 1, output: "a test failed, not MY_ECONNRESET_TEST" }],
+  ["passes", { exitCode: 0, output: "retried after ECONNRESET" }],
+  ["is stopped at its time limit", { exitCode: 124, output: "ECONNRESET" }],
+])("runs a gate that %s once", async (_case, run) => {
+  const { verdict, ran } = await judgeGate([run]);
+
+  await verdict;
+  expect(ran()).toBe(1);
+});
+
+test("runs a gate that is interrupted once", async () => {
+  const { verdict, ran } = await judgeGate([dropped], { stop: true });
+
+  await expect(verdict).rejects.toThrow("The run was interrupted.");
+  expect(ran()).toBe(1);
+});
+
+test("runs the gate again also when the first sandbox can't be deleted, and names both", async () => {
+  const { verdict } = await judgeGate([dropped], { fail: ["rm"] });
+
+  expect((await verdict).keptSandboxes).toHaveLength(2);
 });
 
 // How the verdict works together with the rest of a run.

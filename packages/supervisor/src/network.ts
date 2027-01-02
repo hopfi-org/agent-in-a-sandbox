@@ -1,8 +1,16 @@
 import { connect } from "node:net";
+import { stripVTControlCharacters } from "node:util";
 import type { Clock } from "./clock.ts";
 
 /** How long the hosts may take to answer, in milliseconds. */
 const patience = 5_000;
+
+/** The codes that Node and npm give for a connection that failed. */
+const networkError =
+  /\b(ECONNRESET|ETIMEDOUT|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ECONNABORTED|ENETUNREACH|EHOSTUNREACH|ERR_SOCKET_TIMEOUT)\b/;
+
+/** Whether what a program printed names a network error. A colour code right before one doesn't hide it. */
+export const namesNetworkError = (output: string): boolean => networkError.test(stripVTControlCharacters(output));
 
 /**
  * Which of these hosts this computer can't reach right now. Sandboxes reach

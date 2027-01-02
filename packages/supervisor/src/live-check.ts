@@ -224,13 +224,17 @@ function findReviews(logs: string, earlier: Set<string>, ticket: number): string
 
 const allReviews = Object.keys(reviewNames) as ReviewName[];
 
-/** The reviews that a run's events don't show as finished for the work as it is at the end. Throws if none was started. */
+/** The reviews that a run's events don't show as finished in every pass of the reviews. Throws if none was started. */
 export function missingReviews(events: Pick<LoggedEvent, "type" | "review">[]): ReviewName[] {
-  const start = events.findLastIndex(({ type }) => type === "reviews.started");
-  if (start === -1) throw new Error("No review was started.");
-  // After a fix round, only the second reviews are of the work as it is now.
-  const finished = new Set(events.slice(start).map(({ review }) => review));
-  return allReviews.filter((review) => !finished.has(review));
+  /** What finished in each pass: the first reviews, and those after each fix round that changed something. */
+  const passes: Set<string | undefined>[] = [];
+  for (const { type, review } of events) {
+    if (type === "reviews.started") passes.push(new Set());
+    else passes.at(-1)?.add(review);
+  }
+  if (passes.length === 0) throw new Error("No review was started.");
+  // Those after a round see only a part of the work, so none makes up for another.
+  return allReviews.filter((review) => !passes.every((finished) => finished.has(review)));
 }
 
 interface CleanUpInput {

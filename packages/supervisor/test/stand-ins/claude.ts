@@ -32,15 +32,17 @@ export interface Agent {
   quotaInfo?: unknown;
   /** How each review behaves: the same on every try, or one behaviour per try. */
   reviews?: Partial<Record<ReviewName, Reviewer | Reviewer[]>>;
-  /** How the fix round behaves. */
-  fix?: Fixer;
+  /** How the fix rounds behave: the same in each, or one behaviour per start. */
+  fix?: Fixer | Fixer[];
 }
 
 export type ReviewName = "Standards" | "Spec" | "Checks";
 
-/** How a reviewer behaves. Unless told otherwise, it finds nothing. */
+/** How a reviewer behaves. Unless told otherwise, it finds nothing, and calls every earlier finding fixed. */
 export interface Reviewer {
   findings?: unknown[];
+  /** What it says of the earlier findings. */
+  earlier?: unknown[];
   /** The structured result, in place of the findings; null for none. */
   result?: unknown;
   /** Shell commands it runs in its sandbox before it answers. */
@@ -50,7 +52,7 @@ export interface Reviewer {
   quota?: boolean;
 }
 
-/** How the agent of a fix round behaves. Unless told otherwise, it commits `fix.txt` and calls every finding fixed. */
+/** How the agent of a fix round behaves. Unless told otherwise, it adds to `fix.txt` and calls every finding fixed. */
 export interface Fixer {
   /** Shell commands that make the changes to commit, in place of the usual one. */
   work?: string;
@@ -102,7 +104,10 @@ export const claude = standIn(async (call) => {
   emit({ type: "system", subtype: "init", model: option("--model") });
   const review = reviewOf(prompt);
   if (review !== undefined) return reviewAs(review);
-  if (prompt.includes("/skills/fix/SKILL.md")) return fixAs(agent.fix ?? {});
+  if (prompt.includes("/skills/fix/SKILL.md")) {
+    const started = calls.filter((given) => given.prompt.includes("/skills/fix/SKILL.md")).length;
+    return fixAs((Array.isArray(agent.fix) ? agent.fix[started - 1] : agent.fix) ?? {});
+  }
   if (agent.crash === step) fail(call, 1, "stand-in: the agent crashed");
 
   if (step === "implementation" && !agent.idle) {
@@ -143,19 +148,25 @@ export const claude = standIn(async (call) => {
     const reviewer = Array.isArray(given) ? (given[tries - 1] ?? {}) : given;
     if (reviewer.crash) fail(call, 1, "stand-in: the reviewer crashed");
     if (reviewer.work !== undefined) await bash("sh", "-ec", reviewer.work);
-    return answer(reviewer, "result" in reviewer ? reviewer.result : { findings: reviewer.findings ?? [] });
+    const earlier = reviewer.earlier ?? asked().map((finding) => ({ finding, fixed: true }));
+    const found = { findings: reviewer.findings ?? [], ...(earlier.length > 0 && { earlier }) };
+    return answer(reviewer, "result" in reviewer ? reviewer.result : found);
   }
 
   async function fixAs(fixer: Fixer): Promise<number> {
     if (!fixer.idle) {
-      await bash("sh", "-ec", fixer.work ?? "echo fixed > fix.txt");
+      await bash("sh", "-ec", fixer.work ?? "echo fixed >> fix.txt");
       await bash("git", "add", "--all");
       await bash("git", "commit", "--quiet", "-m", "Fix the findings");
     }
     if (fixer.crash) fail(call, 1, "stand-in: the fixer crashed");
-    const numbers = [...prompt.matchAll(/^## Finding (\d+)$/gm)].map(([, number]) => Number(number));
-    const answers = fixer.answers ?? numbers.map((finding) => ({ finding, fixed: true }));
+    const answers = fixer.answers ?? asked().map((finding) => ({ finding, fixed: true }));
     return answer(fixer, "result" in fixer ? fixer.result : { answers });
+  }
+
+  /** The numbers of the findings in the prompt. */
+  function asked(): number[] {
+    return [...prompt.matchAll(/^## Finding (\d+)$/gm)].map(([, number]) => Number(number));
   }
 
   /** Ends a review or a fix round with this structured result, or null for none, unless it hangs or is out of quota. */

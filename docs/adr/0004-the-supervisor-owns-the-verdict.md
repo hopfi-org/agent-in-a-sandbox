@@ -1,6 +1,6 @@
 # The supervisor owns the verdict
 
-An unattended agent can make checks pass by weakening them. The agent may run the gate freely, but only the supervisor's rerun counts: in a clean sandbox, using the gate definition from `main`. An attempt that changes a protected path fails unless its ticket explicitly allows it.
+An unattended agent can make checks pass by weakening them. The agent may run the gate freely, but only the supervisor's rerun counts: in a clean sandbox, using the gate definition from `main`. A run that fails on a network error is repeated once, in a new sandbox, and the second run decides: a dropped connection says nothing about the work. An attempt that changes a protected path fails unless its ticket explicitly allows it.
 
 A target repo lists the files its gate reads its settings from as `gateFiles`. The verdict takes these, the gate script and `autopilot.config.json` from `main`; other changes an attempt was allowed to make stay in place.
 

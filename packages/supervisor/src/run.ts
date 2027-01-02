@@ -153,7 +153,7 @@ export async function workOn(input: WorkInput): Promise<Outcome> {
     const attempt = await runAttempt({ ticket, clone, config, sbx, log, lastFailure: failures.latest(), parts, onAgentStarting: onWorking, approvalId });
     if (attemptFinished(attempt.kind)) onAttemptFinished?.();
     if (attempt.kind === "passed") {
-      const work: PassedWork = { approvalId, text: ticketText(ticket), attempt, first: {}, second: {} };
+      const work: PassedWork = { approvalId, text: ticketText(ticket), attempt, first: {}, rounds: [] };
       // First of all: from here on, the work isn't done again.
       passedWork.save(work);
       return await finish(work, config);

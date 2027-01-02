@@ -6,8 +6,8 @@ The automated tests use stand-ins for `sbx`, Claude and GitHub, so they can't no
 
 **It needs** a Mac that is [set up for Autopilot](setup.md), and some time and Claude quota. These are estimates: a live check with reviews hasn't been measured yet.
 
-- Time: about 5 minutes, or 10 or more the first time, because `sbx` has to prepare the sandboxes' images. A fix round adds a few minutes.
-- Quota: one tiny ticket and its three reviews. That is four agents, or up to eight with a fix round. If the quota is nearly used up, the check can wait hours for its reset; it prints until when, and Ctrl-C ends the wait.
+- Time: about 5 minutes, or 10 or more the first time, because `sbx` has to prepare the sandboxes' images. Each fix round, of up to three, adds a few minutes.
+- Quota: one tiny ticket and its three reviews. That is four agents, or up to 16 with three fix rounds. If the quota is nearly used up, the check can wait hours for its reset; it prints until when, and Ctrl-C ends the wait.
 
 The time is based on the [last live check without reviews](research/2026-12-31-first-flight.md#the-live-check-before-the-release). It took a little over 5 minutes, of which about 3.5 were the start of the first two sandboxes. Later ones started in 4 to 8 seconds.
 
@@ -56,7 +56,7 @@ Each point ends in `pass` or `FAIL`, and the exit code is 0 only if all pass:
   - **GitHub can't be reached**
   - **no real login token is present**
 - **A ticket becomes a pull request**, ready or draft, with a passing verdict. The ticket is tiny. If an earlier point fails, no ticket is opened, and the points on it count as failed because they weren't checked.
-- **The work was reviewed**: all three reviews of the ticket finished and returned usable findings, whatever they found. If one is missing, the point fails and names it. After a fix round, the second reviews count.
+- **The work was reviewed**: all three reviews of the ticket finished and returned usable findings, whatever they found. If one is missing, the point fails and names it. After fix rounds, every pass of the reviews counts: a review that is missing in any of them fails the point.
 - **`main` didn't move**
 - **Nothing is left over**: the sandboxes, also those of the reviews, and the branches are deleted, and the ticket and the pull request are closed. GitHub keeps closed ones in its history.
 

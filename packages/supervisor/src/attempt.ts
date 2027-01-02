@@ -239,7 +239,7 @@ export async function runAttempt({
   } catch (error) {
     return { kind: "stopped early", message: `${(error as Error).message}\n${work}` };
   }
-  const kept = verdict.keptSandbox === undefined ? "" : ` The sandbox ${verdict.keptSandbox} could not be deleted.`;
+  const kept = (verdict.keptSandboxes ?? []).map((name) => ` The sandbox ${name} could not be deleted.`).join("");
   const report = `${work}${kept}`;
   if (verdict.passed) return { kind: "passed", base, branch, verdict, summary: result.summary, report };
   const { gateOutput } = verdict;

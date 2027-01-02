@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import { descriptionOf, openPullRequest, whyDraft } from "../src/pull-request.ts";
-import { readFindings, reviewPrompt, type Finding, type Reviews } from "../src/review.ts";
+import { readFindings, readFixed, reviewPrompt, type Finding, type Reviews } from "../src/review.ts";
 import type { Step, StepResult } from "../src/runner.ts";
 import { acceptTicket, type Ticket } from "../src/ticket.ts";
 import { gitHubDirectly, partOf, passedWork, printing, reviewAndFixDirectly, reviewsDirectly } from "./direct.ts";
@@ -32,7 +32,7 @@ const spec = { number: 2, body: specBody };
 
 /** The prompt of this review, with nothing known from before unless said. */
 const prompt = (review: "standards" | "spec" | "checks", { given = false, notes = [] as string[] } = {}) =>
-  reviewPrompt(ticket, review, "base123", given ? spec : undefined, [], notes);
+  reviewPrompt(ticket, review, "base123", given ? spec : undefined, notes);
 
 test("tells a reviewer the ticket, the base commit and the skill that is in the kit", () => {
   const text = prompt("standards");
@@ -60,7 +60,7 @@ test("tells the reviews of a ticket without a spec the same but for their part",
   expect(prompt("spec")).toBe(prompt("standards").replace('the part "Standards"', 'the part "Spec"'));
 });
 
-const read = (...findings: unknown[]) => readFindings("checks", { findings }, []);
+const read = (...findings: unknown[]) => readFindings("checks", { findings });
 
 test.each([
   ["no place", { place: undefined }],
@@ -78,7 +78,21 @@ test.each([
   ["an unknown level", { findings: [{ level: "blocker", explanation: "x" }] }],
   ["a blank explanation", { findings: [{ level: "note", explanation: " " }] }],
 ])("can't use a result with %s", (_case, result) => {
-  expect(readFindings("spec", result, [])).toBeNull();
+  expect(readFindings("spec", result)).toBeNull();
+});
+
+test.each<[string, unknown, number[]]>([
+  ["says so", [{ finding: 1, fixed: true }], [1]],
+  ["gives the number as text", [{ finding: " 2 ", fixed: true }], [2]],
+  ["says no", [{ finding: 1, fixed: false }], []],
+  ["says it as text", [{ finding: 1, fixed: "true" }], []],
+  ["contradicts itself", [{ finding: 1, fixed: true }, { finding: 1, fixed: false }], []],
+  ["answers what wasn't asked", [{ finding: 7, fixed: true }], []],
+  ["answers nothing", undefined, []],
+  ["answers with no list", "all fixed", []],
+  ["answers with nonsense", [null, "1", {}], []],
+])("knows which earlier findings are fixed when a review %s", (_case, earlier, fixed) => {
+  expect(readFixed({ findings: [], earlier }, [1, 2])).toEqual(fixed);
 });
 
 /** GitHub with a ticket #3 that was cut from the spec #2. */
@@ -189,7 +203,7 @@ test.each(["review", "fix"] as const)("ends for good when the quota is used up i
   expect("message" in reviewed && reviewed.message).toContain("It isn't known when it resets.");
 });
 
-const noReviews: Reviews = { findings: [], missing: [], keptSandboxes: [] };
+const noReviews: Reviews = { findings: [], missing: [], keptSandboxes: [], rounds: 0, droppedFixes: [] };
 const finding = (changes: Partial<Finding> = {}): Finding => ({
   ...{ review: "standards", level: "must fix", place: "work.txt:1", explanation: "It is wrong.", reason: "The thing works." },
   ...changes,
@@ -251,12 +265,7 @@ const huge = "`x ".repeat(2_000);
 test.each<[string, Partial<Reviews>, string]>([
   ["findings and the author's reasons", {}, "The author's reason for not fixing it:"],
   ["missing reviews", { missing: ["standards"] }, "Missing reviews:"],
-  ["a dropped fix", { droppedFix: huge }, "A fix was dropped."],
-  [
-    "the author's reasons that no finding repeats",
-    { unmatched: Array.from({ length: 60 }, (_, i) => ({ number: i + 1, finding: finding({ place: huge, explanation: huge, reason: huge }), reason: huge })) },
-    "Not fixed by the author, and not marked as reported again:",
-  ],
+  ["dropped fixes", { rounds: 3, droppedFixes: [1, 2, 3].map((round) => ({ round, reason: huge })) }, "The fix of round 3 was dropped"],
 ])("stays within GitHub's limit with every list too long, with %s", (_case, more, shown) => {
   const long = "long".repeat(40);
   const hundred = Array.from({ length: 100 }, (_, i) => String(i));
@@ -290,7 +299,8 @@ test("has three reviewers look at passing work, and opens a draft for what must 
       agent: {
         plan: "The secret plan.",
         result: { status: "finished", summary: ["The author's summary."] },
-        reviews: { Standards: { findings: [mustFix] } },
+        reviews: { Standards: [{ findings: [mustFix] }] },
+        fix: { answers: [{ finding: 1, fixed: false, reason: "It is right." }] },
       },
     },
   });

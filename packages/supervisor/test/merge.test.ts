@@ -187,7 +187,8 @@ test("merges the work on a ticket whose earlier pull request was rejected", asyn
   expectMerged(hub);
 });
 
-const reviews = (changes: Partial<Reviews> = {}): Reviews => ({ findings: [], missing: [], keptSandboxes: [], ...changes });
+const reviews = (changes: Partial<Reviews> = {}): Reviews =>
+  ({ findings: [], missing: [], keptSandboxes: [], rounds: 0, droppedFixes: [], ...changes });
 
 /** What keeps work from being merged, if its verdict and reviews are like this. */
 async function obstacle({ verdict = {}, ...given }: { verdict?: object; reviews?: Reviews } = {}) {

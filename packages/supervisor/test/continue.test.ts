@@ -2,13 +2,14 @@ import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import { ticketText } from "../src/agent.ts";
-import { PassedWorkFile, type PassedWork } from "../src/passed-work.ts";
+import { PassedWorkFile, type FixRound, type PassedWork } from "../src/passed-work.ts";
+import type { Unresolved } from "../src/review.ts";
 import { systemPrograms } from "../src/process.ts";
 import type { Step, StepResult } from "../src/runner.ts";
 import { restoreBranch, settleRefused, stillCountsAsDone } from "../src/run.ts";
 import { acceptTicket } from "../src/ticket.ts";
 import { emptyDirectory } from "./autopilot.ts";
-import { commit, gitHubDirectly, partOf, passedWork, printing, reviewAndFixDirectly } from "./direct.ts";
+import { commit, gitHubDirectly, partOf, passedWork, printing, reviewAndFixDirectly, reviewed as answered } from "./direct.ts";
 import { fakeParts, fakeQuota } from "./fakes.ts";
 import type { Agent, Reviewer } from "./stand-ins/claude.ts";
 import type { Issue } from "./stand-ins/gh.ts";
@@ -27,7 +28,7 @@ async function keptWork() {
     return accepted;
   };
   const { ticket, approvalId } = await accept();
-  const work: PassedWork = { approvalId, text: ticketText(ticket), attempt: passedWork(hub).attempt, first: {}, second: {} };
+  const work: PassedWork = { approvalId, text: ticketText(ticket), attempt: passedWork(hub).attempt, first: {}, rounds: [] };
   const file = new PassedWorkFile(join(hub.directory, "passed/github.com/owner/repo/ticket-3.json"));
   file.save(work);
   return { hub, accept, work, file };
@@ -96,47 +97,108 @@ const noFindings = good({ findings: [] });
 const allDone = { standards: [], spec: [], checks: [] };
 const reviewedWithFinding = { standards: [], spec: findings, checks: [] };
 const verdict = { passed: true, reason: "The gate passed.", tip: "f1xed", changes: [], protectedChanges: [], replacedChanges: [] };
-const disputed = { number: 1, finding: { review: "spec", ...mustFix } as const, reason: "The ticket asks for exactly this." };
+const disputed = { number: 1, reason: "The ticket asks for exactly this." };
+const fixedBy = (tip: string, { reviews = {}, unresolved = [] as Unresolved[], fixed = [] as number[] } = {}): FixRound =>
+  ({ fix: { verdict: { ...verdict, tip }, unresolved }, reviews, fixed });
+const crashed: FixRound = { fix: { dropped: "It crashed." }, reviews: {}, fixed: [] };
+const fixedAll = fixedBy("f1xed", { reviews: allDone, fixed: [1] });
+const stillOpen = fixedBy("f1xed", { reviews: allDone });
 
 /** The parts of the reviews that a run does with work that has come this far, and any other step. */
 const doneIn = (steps: Step[]) => steps.map(({ name, prompt }) => (name === "review" ? partOf(prompt) : name));
 
-test.each<[string, Partial<Pick<PassedWork, "first" | "second" | "fix">>, string[]]>([
-  ["no review has finished", {}, ["Standards", "Spec", "Checks"]],
+const pass = ["Standards", "Spec", "Checks"];
+
+test.each<[string, Partial<Pick<PassedWork, "first" | "rounds">>, string[]]>([
+  ["no review has finished", {}, pass],
   ["one review has finished", { first: { standards: [] } }, ["Spec", "Checks"]],
   ["two reviews have finished", { first: { standards: [], spec: [] } }, ["Checks"]],
   ["all reviews have finished", { first: allDone }, []],
   ["all reviews have finished, except for a missing one", { first: { ...allDone, checks: "missing" } }, []],
-  ["the fix round didn't finish", { first: reviewedWithFinding }, ["fix", "Standards", "Spec", "Checks"]],
-  ["the fix is in use", { first: reviewedWithFinding, fix: { verdict, unresolved: [] } }, ["Standards", "Spec", "Checks"]],
-  ["a second review has finished", { first: reviewedWithFinding, second: { standards: [] }, fix: { verdict, unresolved: [] } }, ["Spec", "Checks"]],
-  ["a fix was dropped", { first: reviewedWithFinding, fix: { dropped: "It crashed." } }, []],
+  ["the first fix round didn't finish", { first: reviewedWithFinding }, ["fix", ...pass]],
+  ["the fix is in use", { first: reviewedWithFinding, rounds: [fixedBy("f1xed")] }, pass],
+  ["a review after a round has finished", { first: reviewedWithFinding, rounds: [fixedBy("f1xed", { reviews: { standards: [] } })] }, ["Spec", "Checks"]],
+  ["it was stopped between two rounds", { first: reviewedWithFinding, rounds: [stillOpen] }, ["fix", ...pass]],
+  ["a round has fixed all", { first: reviewedWithFinding, rounds: [fixedAll] }, []],
+  ["a fix was dropped", { first: reviewedWithFinding, rounds: [crashed] }, ["fix", ...pass]],
+  ["three rounds are over", { first: reviewedWithFinding, rounds: [stillOpen, crashed, crashed] }, []],
 ])("does only what is still to do when %s", async (_case, done, steps) => {
-  const result = await reviewAndFixDirectly({ done, answers: { review: noFindings, fix: good({ answers: [] }) } });
+  const result = await reviewAndFixDirectly({ done, answers: { review: (step) => answered(step), fix: good({ answers: [] }) } });
 
   expect(doneIn(result.steps)).toEqual(steps);
   expect(result.reviewed.kind).toBe("reviewed");
 });
 
+test("goes on with the next round by its number after a restart", async () => {
+  const done = { first: reviewedWithFinding, rounds: [stillOpen] };
+
+  const result = await reviewAndFixDirectly({ done, answers: { review: (step) => answered(step), fix: good({ answers: [] }) } });
+
+  expect(result.steps[0]?.prompt).toContain("fix round 2 of 3");
+  expect(result.calls.filter((args) => args.includes("-b")).map((args) => args.at(-1))).toEqual(["f1xed"]);
+  expect(result.work.rounds).toHaveLength(2);
+});
+
 test("reviews exactly the fixed commits, and knows the author's reason, after a restart", async () => {
-  const done = { first: reviewedWithFinding, second: { standards: [] }, fix: { verdict, unresolved: [disputed] } };
+  const done = { first: reviewedWithFinding, rounds: [fixedBy("f1xed", { reviews: { standards: [] }, unresolved: [disputed] })] };
 
   const result = await reviewAndFixDirectly({ done, answers: { review: noFindings } });
 
+  expect(doneIn(result.steps)).toEqual(["Spec", "Checks"]);
   for (const { sandbox, prompt } of result.steps) {
     expect(prompt).toContain(disputed.reason);
     expect(result.calls).toContainEqual(["exec", sandbox, "git", "checkout", "--quiet", "--detach", "f1xed"]);
   }
-  expect("attempt" in result.reviewed && result.reviewed.attempt.verdict).toEqual(verdict);
+  expect("attempt" in result.reviewed && result.reviewed.attempt.verdict).toMatchObject({ tip: "f1xed" });
 });
 
 test("says after a restart that a fix was dropped, and where its work is", async () => {
-  const done = { first: reviewedWithFinding, fix: { dropped: "It crashed.", branch: `${branch}-fix` } };
+  const dropped: FixRound = { fix: { dropped: "It crashed.", branch: `${branch}-fix`, unresolved: [disputed] }, reviews: {}, fixed: [] };
 
-  const { reviewed } = await reviewAndFixDirectly({ done });
+  const { reviewed: result } = await reviewAndFixDirectly({ done: { first: reviewedWithFinding, rounds: [dropped] } });
 
-  expect(reviewed).toMatchObject({ reviews: { findings, droppedFix: "It crashed." } });
-  expect("attempt" in reviewed && reviewed.attempt.report).toContain(`The fix round's work is on ${branch}-fix.`);
+  expect(result).toMatchObject({ reviews: { droppedFixes: [{ round: 1, reason: "It crashed." }], rounds: 1 } });
+  expect("attempt" in result && result.attempt.report).toContain(`The fix round's work is on ${branch}-fix.`);
+});
+
+/** What a version with one fix round kept, as this one reads it. */
+async function readOld(old: object) {
+  const { work, file } = await keptWork();
+  const kept: Partial<PassedWork> = { ...work };
+  delete kept.rounds;
+  writeFileSync(file.path, JSON.stringify({ ...kept, first: reviewedWithFinding, second: {}, ...old }));
+  return file.read();
+}
+
+const oldUsed = { verdict, unresolved: [{ ...disputed, finding: findings[0] }] };
+const other = { review: "checks" as const, ...mustFix, explanation: "It is untested." };
+
+test.each<[string, object, object[]]>([
+  ["without a fix round", {}, []],
+  ["with a dropped fix", { fix: { dropped: "It crashed." } }, [{ fix: { dropped: "It crashed." }, reviews: {}, fixed: [] }]],
+  [
+    "with a fix that was reviewed",
+    { fix: oldUsed, second: { standards: [], spec: [{ ...findings[0], repeats: 1 }], checks: [other] } },
+    [{ fix: oldUsed, reviews: { standards: [], spec: [], checks: [other] }, fixed: [1] }],
+  ],
+  ["with a fix whose reviews hadn't finished", { fix: oldUsed, second: { standards: [] } }, [{ fix: oldUsed, reviews: {}, fixed: [] }]],
+])("continues earlier work %s", async (_case, old, rounds) => {
+  const work = await readOld(old);
+
+  expect(work?.rounds).toEqual(rounds);
+  expect(work).not.toHaveProperty("second");
+  expect(work).not.toHaveProperty("fix");
+});
+
+test.each<[string, object]>([
+  ["isn't passed work", { attempt: undefined }],
+  ["has a fix round that can't be understood", { fix: {} }],
+])("says so when what an earlier version kept %s, and continues nothing", async (_case, old) => {
+  const printed = printing();
+
+  expect(await readOld(old)).toBeUndefined();
+
+  expect(printed.stderr).toContain("can't be continued");
 });
 
 // How a run is continued after a restart.
@@ -226,6 +288,20 @@ test("repeats only the fix round when interrupted in it", async () => {
   expect(git(repo.remote, "show", `${branch}:fix.txt`)).toBe("again");
 });
 
+test("goes on with the second fix round when killed in it", async () => {
+  const reviewers = { Spec: [{ findings: [mustFix] }, { earlier: [{ finding: 1, fixed: false }] }] };
+  const repo = targetRepo({ scenario: { agent: { reviews: reviewers, fix: [{}, { hang: true }] } } });
+  await stopWhereItHangs(repo, "SIGKILL");
+
+  const run = await runAgain(repo);
+
+  expectContinued(repo, run);
+  expect(fixes(repo).map(({ prompt }) => /fix round (\d) of 3/.exec(prompt)?.[1])).toEqual(["1", "2", "2"]);
+  expect(reviews(repo)).toEqual(["Standards", "Spec", "Checks", "Standards", "Spec", "Checks", "Standards", "Spec", "Checks"]);
+  expect(repo.pullRequests()).toMatchObject([{ draft: false }]);
+  expect(subjects(repo, branch)).toEqual(["Fix the findings", "Fix the findings", "Do the ticket"]);
+});
+
 test("reviews exactly the fixed commits when killed in the second reviews", async () => {
   const disputedAnswer = { finding: 1, fixed: false, reason: disputed.reason };
   const repo = targetRepo({ scenario: { agent: { reviews: { Spec: [...found, { hang: true }] }, fix: { answers: [disputedAnswer] } } } });
@@ -238,7 +314,8 @@ test("reviews exactly the fixed commits when killed in the second reviews", asyn
   expect(reviews(repo)).toEqual(["Standards", "Spec", "Checks", "Standards", "Spec", "Spec", "Checks"]);
   // Also after the restart, the reviewers know the author's reason.
   for (const { prompt } of repo.agentCalls().slice(-2)) expect(prompt).toContain(disputed.reason);
-  expect(repo.pullRequests()).toMatchObject([{ draft: false }]);
+  // A finding with the author's reason stays.
+  expect(repo.pullRequests()).toMatchObject([{ draft: true }]);
   const pushed = repo.remoteBranches()[branch];
   expect(subjects(repo, branch)).toEqual(["Fix the findings", "Do the ticket"]);
   const checkedOut = repo.sbxCalls().filter((call) => call.includes("--detach") && String(call[1]).includes("-review-"));
@@ -285,7 +362,7 @@ test("opens a refused pull request without a fix that was dropped before, and sa
   expect(repo.agentCalls()).toHaveLength(before);
   expect(run.stdout).toContain(`The fix round's work is on ${branch}-fix.`);
   expect(repo.pullRequests()).toMatchObject([{ draft: true }]);
-  expect(repo.pullRequests()[0]?.body).toContain("A fix was dropped.");
+  expect(repo.pullRequests()[0]?.body).toContain("The fix of round 3 was dropped");
   expect(repo.pullRequests()[0]?.body).toContain("The gate failed with exit code 1.");
   expect(subjects(repo, branch)).toEqual(["Do the ticket"]);
 });

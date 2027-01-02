@@ -6,7 +6,7 @@ import { endOfFix } from "../src/fix.ts";
 import { pauseBeforeAttempt, waitForReset, type Pause, type QuotaWindow } from "../src/quota.ts";
 import { beforeAttempt } from "../src/run.ts";
 import type { Step, StepResult } from "../src/runner.ts";
-import { configWith, printing, reviewsDirectly, testLog } from "./direct.ts";
+import { configWith, printing, reviewsDirectly, testLog, reviewed } from "./direct.ts";
 import { fakeClock, fakeParts, fakeQuota, type fakeRunner } from "./fakes.ts";
 import { git, targetRepo } from "./target-repo.ts";
 import { ticketBody } from "./tickets.ts";
@@ -289,7 +289,7 @@ test("repeats a review and the fix round after waits, and holds up passed work o
       quota.set(weekly);
       return good({ status: "finished" });
     },
-    review: (_step, count) => (count === 2 ? runOutToday() : good({ findings: count === 1 ? [finding] : [] })),
+    review: (step, count) => (count === 2 ? runOutToday() : reviewed(step, count === 1 ? [finding] : [])),
     fix: (_step, count) => (count <= 2 ? runOutToday() : good({ answers: [{ finding: 1, fixed: true }] })),
   });
 

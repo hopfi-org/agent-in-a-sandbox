@@ -296,6 +296,15 @@ export async function agentDirectly(answers: NonNullable<Parameters<typeof fakeP
   return { result, steps };
 }
 
+/** The numbers of the findings that a prompt asks about. */
+export const askedIn = (prompt: string) => [...prompt.matchAll(/^## Finding (\d+)$/gm)].map(([, number]) => Number(number));
+
+/** What a reviewer answers who finds this, and says of the earlier findings that the prompt asks about that they are fixed. */
+export function reviewed(step: Step, findings: unknown[] = [], fixed = true): StepResult {
+  const earlier = askedIn(step.prompt).map((finding) => ({ finding, fixed }));
+  return { ok: true, text: "", structured: { findings, ...(earlier.length > 0 && { earlier }) } };
+}
+
 /** Which review a step was told to do. */
 export const partOf = (prompt: string) => /the part "(\w+)"/.exec(prompt)?.[1] ?? "";
 
@@ -321,7 +330,7 @@ export async function reviewsDirectly(
   };
   const printed = printing();
   const result = await runReviews({
-    ...{ ticket: plainTicket, spec: undefined, clone: "clone", base: "base123", tip: "tip456", unresolved: [], knownNotes: [], done: {} },
+    ...{ ticket: plainTicket, spec: undefined, clone: "clone", base: "base123", tip: "tip456", knownNotes: [], done: {} },
     ...{ onDone: () => undefined, model: "sonnet", longestQuotaWaitHours: 1, sbx: fake.sbx, log: fake.log },
     parts: partsWith(fake.programs, { answers: { review }, ...testParts }),
     ...input,
@@ -354,7 +363,7 @@ export function passedWork(
     ticket: { number: 3, title: "Make a thing" },
     clone: "clone",
     attempt: { kind: "passed", base: "base", branch: "autopilot/ticket-3-attempt-1", verdict, summary: [], report: "Where the work is." },
-    reviews: { findings: [], missing: [], keptSandboxes: [], ...reviews },
+    reviews: { findings: [], missing: [], keptSandboxes: [], rounds: 0, droppedFixes: [], ...reviews },
     keptNotes: new KeptNotes(join(hub.directory, "notes")),
     log: hub.log,
     programs: hub.programs,
@@ -372,7 +381,7 @@ interface FixRun extends Partial<TestParts> {
   answers?: NonNullable<Parameters<typeof fakeParts>[0]>["answers"];
   config?: Partial<Config>;
   /** What an earlier run has done with the work already. */
-  done?: Partial<Pick<PassedWork, "first" | "second" | "fix">>;
+  done?: Partial<Pick<PassedWork, "first" | "rounds">>;
   ticket?: Ticket;
   spec?: Spec;
 }
@@ -380,6 +389,8 @@ interface FixRun extends Partial<TestParts> {
 /** Has work on ticket #3 that passed reviewed and fixed, with a runner that answers like this. */
 export async function reviewAndFixDirectly(run: FixRun = {}) {
   const { fail = [], interrupted, sbx: answer, git: gitSays, config, done: earlier, ticket = plainTicket, spec, answers = {}, ...testParts } = run;
+  /** How often commits were fetched: each time, the fix round has made another commit. */
+  let fetched = earlier?.rounds?.length ?? 0;
   const fake = fakeSbx({
     fail,
     ...(interrupted && { interrupted }),
@@ -387,14 +398,15 @@ export async function reviewAndFixDirectly(run: FixRun = {}) {
     git: (args) => {
       const said = gitSays?.(args);
       if (said !== undefined) return said;
-      if (args[0] === "rev-parse") return "f1xed\n";
+      if (args[0] === "fetch") fetched++;
+      if (args[0] === "rev-parse") return fetched > 1 ? `f1xed-${String(fetched)}\n` : "f1xed\n";
       if (args[0] === "rev-list") return "1\n";
       // The branch is there once it was fetched.
       return args[0] === "branch" && args[1] === "--list" ? `  ${args[2] ?? ""}\n` : "";
     },
   });
   const attempt = passedWork(await gitHubDirectly()).attempt;
-  const work: PassedWork = { approvalId: "LE_0", text: "", attempt, first: {}, second: {}, ...earlier };
+  const work: PassedWork = { approvalId: "LE_0", text: "", attempt, first: {}, rounds: [], ...structuredClone(earlier) };
   const given = partsWith(fake.programs, { answers, ...testParts });
   /** Each step that was run. */
   const steps: Step[] = [];
@@ -436,7 +448,7 @@ export async function mergeDirectly({ github = gitHubWith(), interrupted, merge 
   if (!accepted.accepted) throw new Error(accepted.reason);
   const { attempt } = passedWork(hub);
   const work: PassedWork = {
-    ...{ approvalId: accepted.approvalId, text: ticketText(accepted.ticket), first: {}, second: {} },
+    ...{ approvalId: accepted.approvalId, text: ticketText(accepted.ticket), first: {}, rounds: [] },
     attempt: { ...attempt, base: mainCommit },
     merge: merge ?? { title: "Make a thing", after: 0, pullRequest: 101 },
   };

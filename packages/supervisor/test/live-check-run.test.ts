@@ -51,6 +51,7 @@ test.each<[string, Parameters<typeof missingReviews>[0], string[]]>([
   ["all reviews finished", [started, ...done(...all)], []],
   ["one didn't finish", [started, ...done("standards", "checks")], ["spec"]],
   ["one didn't finish after the fix round, though it had before", [started, ...done(...all), started, ...done("standards", "checks")], ["spec"]],
+  ["one didn't finish before the fix round, though it did after", [started, ...done("standards", "checks"), started, ...done(...all)], ["spec"]],
   ["the quota ran out", [started, ...done("standards")], ["spec", "checks"]],
 ])("knows which reviews are missing when %s", (_case, events, missing) => {
   expect(missingReviews(events)).toEqual(missing);

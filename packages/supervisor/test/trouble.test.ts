@@ -504,7 +504,7 @@ test("starts no further attempt when a failed one can't be recorded", async () =
   expect(attempts(repo)).toBe(1);
 });
 
-test("names the fix round's sandbox again at the end when its work couldn't be fetched", async () => {
+test("names the fix rounds' sandboxes again at the end when its work couldn't be fetched", async () => {
   const { repo, work } = setUp();
   const fix = ({ sandbox }: Step) => {
     git(repo.ownClone(), "remote", "set-url", `sandbox-${sandbox}`, "/nowhere");
@@ -514,9 +514,11 @@ test("names the fix round's sandbox again at the end when its work couldn't be f
   const { exitCode, stdout } = await work({ review: good({ findings: [finding] }), fix });
 
   expect(exitCode, stdout).toBe(0);
-  const [kept] = repo.sandboxes();
-  expect(repo.sandboxes()).toHaveLength(1);
-  expect(stdout).toContain(`Done: Every ticket of spec #30 is closed.\nKept, so that their work can be rescued: ${String(kept)}.\n`);
+  // One of each round, as the finding stays open.
+  const kept = repo.sandboxes();
+  expect(kept).toHaveLength(3);
+  expect(stdout).toContain("Done: Every ticket of spec #30 is closed.\nKept, so that their work can be rescued: ");
+  for (const sandbox of kept) expect(stdout.split("can be rescued: ")[1]).toContain(sandbox);
 });
 
 test("`autopilot run` ends at once when the agent program breaks off", async () => {
