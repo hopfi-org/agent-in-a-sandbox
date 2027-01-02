@@ -7,11 +7,12 @@ import { InProcess } from "./in-process.ts";
 import { standInPrograms } from "./stand-ins/in-process.ts";
 
 /** Runs the `autopilot` command where no other program is installed, and returns what a user would see. */
-export function autopilot(args: string[], cwd: string = emptyDirectory()) {
+export function autopilot(args: string[], cwd: string = emptyDirectory(), env: Record<string, string> = {}) {
   const nothing = { sbx: false, gh: false, caffeinate: false as const };
   const command = new InProcess({
     args,
     cwd,
+    env,
     parts: (self) => ({
       ...fakeParts(),
       programs: standInPrograms(self, {}, nothing),

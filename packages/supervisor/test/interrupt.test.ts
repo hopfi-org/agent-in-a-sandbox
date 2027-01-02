@@ -62,6 +62,15 @@ test.each<[NodeJS.Signals, number, boolean]>([
   expect(state()).toEqual([true, insists]);
 });
 
+test.each([[[]], [["SIGINT"]]] as const)("quits at once at SIGUSR2, after %j", (before) => {
+  const { state } = listening();
+  for (const signal of before) send(signal);
+
+  send("SIGUSR2");
+
+  expect(state()).toEqual([true, true]);
+});
+
 test("takes a program that was interrupted and only then got to its time limit for not timed out", async () => {
   let now = 0;
   const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
@@ -235,6 +244,18 @@ test("quits at once when interrupted twice, and still says how it ended", async 
   expect(run.exitCode, run.stdout).toBe(12);
   expect(run.stdout.match(/Stopped early/g)).toHaveLength(1);
   expect(run.stdout).toContain(String(repo.sandboxes()[0]));
+  expectUntouched(repo);
+});
+
+test("quits at once when told to by a single signal, names the sandbox and counts nothing", async () => {
+  const repo = targetRepo({ scenario: { agent: { ...good, hang: "implementation" }, unstoppable: true } });
+
+  const run = await repo.runUntil(hanging(repo), "SIGUSR2");
+
+  expect(run.exitCode, run.stdout).toBe(12);
+  expect(run.stdout).toContain("The run was told to quit at once, so nothing was cleaned up.");
+  expect(run.stdout).toContain(String(repo.sandboxes()[0]));
+  expect(run.stderr).not.toContain("Interrupt again");
   expectUntouched(repo);
 });
 

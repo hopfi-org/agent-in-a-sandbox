@@ -60,7 +60,7 @@ Each point ends in `pass` or `FAIL`, and the exit code is 0 only if all pass:
 - **`main` didn't move**
 - **Nothing is left over**: the sandboxes, also those of the reviews, and the branches are deleted, and the ticket and the pull request are closed. GitHub keeps closed ones in its history.
 
-If a point fails, the event logs in `~/.autopilot/live-check/logs` show what the run and `sbx` did. Ctrl-C stops the check and still cleans up; a second Ctrl-C quits at once and leaves that to you. No other run can be active at the same time.
+If a point fails, the event logs in `~/.autopilot/live-check/logs` show what the run and `sbx` did. Ctrl-C stops the check and still cleans up; a second Ctrl-C quits at once and leaves that to you. `autopilot stop` doesn't stop a live check. No other run can be active at the same time.
 
 ## If an SSH key can be used
 

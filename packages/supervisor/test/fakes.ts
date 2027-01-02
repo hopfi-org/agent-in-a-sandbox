@@ -136,10 +136,13 @@ export function fakeRunner(answers: Partial<Record<Step["name"], FakeAnswer>>): 
 }
 
 /** The parts that a test can choose itself. The target repo adds the programs. */
-export type TestParts = Omit<Parts, "programs" | "startAutopilot">;
+export type TestParts = Omit<Parts, "programs" | "startAutopilot" | "startDetached"> & Partial<Pick<Parts, "startDetached">>;
+
+/** What stands in where nothing is to be detached. */
+export const noDetaching: Parts["startDetached"] = () => Promise.reject(new Error("No test needs this here."));
 
 /** What the outermost level hands over, with a runner that does everything well unless told otherwise. */
-export function fakeParts({ answers = {}, ...parts }: Partial<TestParts> & { answers?: Parameters<typeof fakeRunner>[0] } = {}): TestParts {
+export function fakeParts({ answers = {}, ...parts }: Partial<TestParts> & { answers?: Parameters<typeof fakeRunner>[0] } = {}): TestParts & Pick<Parts, "startDetached"> {
   const good = (structured: unknown): StepResult => ({ ok: true, text: "Do it.", structured });
   return {
     runner: fakeRunner({
@@ -152,6 +155,7 @@ export function fakeParts({ answers = {}, ...parts }: Partial<TestParts> & { ans
     clock: fakeClock("2030-05-01T12:00:00Z"),
     notifier: fakeNotifier(),
     reader: fakeReader(),
+    startDetached: noDetaching,
     ...parts,
   };
 }

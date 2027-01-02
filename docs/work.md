@@ -103,9 +103,29 @@ If a sandbox was kept because its work couldn't be fetched, the last output name
 
 `autopilot run` doesn't wait for trouble to pass. It ends at once.
 
+## Leaving it running
+
+```
+autopilot work <spec> --detach
+autopilot run <ticket> --detach
+```
+
+With `--detach`, the run is a process of its own, which goes on when you close the terminal or reload the editor that started it. The command checks the setup, the GitHub login, the ticket or spec and the configuration on `main`, and returns once the run is going. If it can't start, for example because a login is missing or another run is active, the command says why and exits with an error. Ctrl-C while it is still checking only ends the wait: the run goes on.
+
+What the run prints goes to a file next to its event log, with the same name but ending in `.txt`. The command and [`autopilot status`](status.md) name it. The model options of `run` work as usual.
+
 ## How to stop it
 
 Press Ctrl-C. Autopilot stops the agent, fetches its commits and ends. Press it again to quit at once without cleaning up. To carry on, start the command again.
+
+From any terminal, and for a detached run or any other:
+
+```
+autopilot stop
+autopilot stop --now
+```
+
+`autopilot stop` does what Ctrl-C does, and `autopilot stop --now` quits at once, as a second Ctrl-C does. Both return without waiting for the run to end; until then, `autopilot status` shows it as stopping. Without an active run, they say so and exit with code 1. They can't stop a [live check](live-check.md) or a run of a release up to 0.5.0: press Ctrl-C where it was started.
 
 ## Exit codes
 
@@ -116,3 +136,5 @@ Press Ctrl-C. Autopilot stops the agent, fetches its commits and ends. Press it 
 | 1 | The command was typed wrong |
 
 Questions and failures don't end the command, so they have no exit code here.
+
+With `--detach`, the command exits with 0 once the run is going, or if nothing was left to do. If the run ends before that, the command exits with the run's code.

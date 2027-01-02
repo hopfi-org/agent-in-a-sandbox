@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, openSync, closeSync, readdirSync, readFileSync, renameSync, utimesSync, writeFileSync, writeSync, constants } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, openSync, closeSync, readdirSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync, writeSync, constants } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { spawn } from "node:child_process";
@@ -37,6 +37,7 @@ interface Shown {
     step: { name: string; since: string; until: string | null };
     quota: { name: string; usedPercent: number; resetsAt: string | null }[];
     log: string;
+    output: string | null;
   } | null;
 }
 
@@ -158,6 +159,26 @@ test.each<[string, unknown, boolean]>([
   expect(await jsonIn(home)).toMatchObject({ active: false, run: null });
 });
 
+test("names the file of what a detached run prints", async () => {
+  const { home, end } = activeHome(record({ pid: 4242, output: "/logs/run.txt" }));
+
+  expect(await jsonIn(home)).toMatchObject({ run: { output: "/logs/run.txt" } });
+  expect(await statusIn(home)).toContain("Event log: /logs/run.jsonl\nOutput: /logs/run.txt\n");
+  end();
+});
+
+test.each<[string, unknown]>([
+  ["0", 0],
+  ["negative", -5],
+  ["no whole number", 1.5],
+  ["text", "4242"],
+])("takes a record whose process number is %s for unknown", async (_case, pid) => {
+  const { home, end } = activeHome({ ...record(), pid });
+
+  expect(await jsonIn(home)).toMatchObject({ active: true, run: null });
+  end();
+});
+
 test("shows every fact, with a window as unused once its reset has passed", async () => {
   const quota = [
     { name: "5-hour", used: 0.92, resetTime: "2030-05-01T14:00:00.000Z" },
@@ -180,6 +201,7 @@ test("shows every fact, with a window as unused once its reset has passed", asyn
         { name: "weekly", usedPercent: 0, resetsAt: null },
       ],
       log: "/logs/run.jsonl",
+      output: null,
     },
   });
   expect(await statusIn(home)).toBe(
@@ -618,6 +640,19 @@ test("prints a line for each change of the run and of GitHub, and none otherwise
 
   reader.leave();
   expect(await command.ended).toMatchObject({ exitCode: 0, stderr: "" });
+});
+
+test("touches the run lock when a run is over, so that a watch hears of it once the lock is free", async () => {
+  const repo = targetRepo();
+  const path = join(repo.home, "run.lock");
+  mkdirSync(repo.home, { recursive: true });
+  writeFileSync(path, "");
+  utimesSync(path, new Date(0), new Date(0));
+
+  const { exitCode, stdout } = await repo.runHere(fakeParts());
+
+  expect(exitCode, stdout).toBe(0);
+  expect(statSync(path).mtimeMs).toBeGreaterThan(0);
 });
 
 test("looks at GitHub when a run ends", async () => {

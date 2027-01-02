@@ -1,9 +1,7 @@
-import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { utimesSync } from "node:fs";
-import { join } from "node:path";
 import { Awake } from "./awake.ts";
-import { EventLog } from "./event-log.ts";
+import { EventLog, newLogPath } from "./event-log.ts";
 import { autopilotHome } from "./home.ts";
 import { listenForInterruption } from "./interruption.ts";
 import { acquireLock } from "./lock.ts";
@@ -56,27 +54,41 @@ export async function inSession({ about, subject, started, parts, closing }: Ses
     const release = acquireLock(runLock(home));
     if (!release) return { kind: "stopped early", message: "Another run is active." };
     locks.push(release);
-    const recorded = new RunStatus({ ...subject, home, clock: parts.clock, quota: parts.quota, log: log.path });
+    const { detached } = parts;
+    const recorded = new RunStatus({ ...subject, home, clock: parts.clock, quota: parts.quota, log: log.path, output: detached?.output });
     log.status = recorded;
+    // Only now that it holds the lock: one that is refused is never running.
+    if (detached) {
+      let told = false;
+      log.running = () => {
+        if (!told) detached.running();
+        told = true;
+      };
+    }
     // Let go of first: the record is only this run's while it holds the run lock.
     locks.unshift(() => { recorded.release(); });
     interruption.signal.addEventListener("abort", () => { recorded.enter("stopping"); }, { once: true });
     return carryOut();
   };
   try {
-    const time = new Date().toISOString().replaceAll(":", "-");
-    log = new EventLog(join(home, "logs", `${time}-${about}-${randomBytes(2).toString("hex")}.jsonl`));
+    log = new EventLog(parts.detached?.log ?? newLogPath(home, about));
     log.record("run.started", started);
     const sbx = new Sbx(parts.programs, log, interruption.signal);
     const keptAwake = (awake = new Awake(parts.programs, log));
     const session = { home, log, sbx, parts, awake: keptAwake, finished };
+    const abandoned = once(interruption.insisted, "abort").then(() => {
+      // First, or it would seem to have failed.
+      keptAwake.allowSleep();
+      return abandon(sbx, finished);
+    });
+    // Told to quit at once, the command may end by itself before that is noticed. It is abandoned all the same.
+    const unlessAbandoned = <T>(settled: T) => (interruption.insisted.aborted ? abandoned : settled);
     outcome = await Promise.race([
-      alone(log, () => perform(session)),
-      once(interruption.insisted, "abort").then(() => {
-        // First, or it would seem to have failed.
-        keptAwake.allowSleep();
-        return abandon(sbx, finished);
+      alone(log, () => perform(session)).then(unlessAbandoned, async (error: unknown) => {
+        await unlessAbandoned(undefined);
+        throw error;
       }),
+      abandoned,
     ]);
   } catch (error) {
     outcome = { kind: "stopped early", message: (error as Error).message };
@@ -128,7 +140,7 @@ function abandon(sbx: Sbx, finished: string[]): Outcome {
   sbx.programs.killAll();
   const names = [...sbx.sandboxes].join(", ");
   const left = names === "" ? "" : ` This may still be running, and may hold work: ${names}. Look with \`sbx ls\`.`;
-  const reason = `The run was interrupted twice, so nothing was cleaned up.${left}`;
+  const reason = `The run was told to quit at once, so nothing was cleaned up.${left}`;
   return { kind: "stopped early", message: [reason, ...finished].join("\n") };
 }
 

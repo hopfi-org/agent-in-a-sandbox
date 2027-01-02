@@ -31,7 +31,8 @@ One object:
     "startedAt": "2030-05-01T12:00:00.000Z",
     "step": { "name": "waiting-for-quota", "since": "2030-05-01T12:10:00.000Z", "until": "2030-05-01T14:00:00.000Z" },
     "quota": [{ "name": "5-hour", "usedPercent": 92, "resetsAt": "2030-05-01T14:00:00.000Z" }],
-    "log": "/Users/you/.autopilot/logs/2030-05-01T12-00-00.000Z-spec-30-1a2b.jsonl"
+    "log": "/Users/you/.autopilot/logs/2030-05-01T12-00-00.000Z-spec-30-1a2b.jsonl",
+    "output": null
   },
   "waiting": {
     "repo": "github.com/owner/repo",
@@ -62,6 +63,7 @@ Times are ISO 8601 in UTC. Later releases may add fields and step names, so igno
 | `run.quota[].usedPercent` | number | How much of it is used, in percent. 0 once its reset has passed. |
 | `run.quota[].resetsAt` | string or null | When it resets. Null if that isn't known, or has passed. |
 | `run.log` | string | The path of the run's event log. |
+| `run.output` | string or null | The path of the file that takes what a [detached](work.md#leaving-it-running) run prints. Null for a run that wasn't detached. |
 | `waiting` | object, null or missing | [What waits for you](#what-waits-for-you). It is missing outside a Git repo, and null under `--watch` until GitHub has been looked at. |
 | `waiting.repo` | string or null | The repo of the current folder, as `host/owner/name`. It can differ from `run.repo`. |
 | `waiting.error` | string or null | Why GitHub couldn't be read. Then the other fields of `waiting` are null: nothing is known, which isn't the same as nothing waiting. |

@@ -14,10 +14,12 @@ export interface StartOptions {
 /** Runs Autopilot's own command as a user would, and returns its exit code. */
 export type StartAutopilot = (args: string[], options: StartOptions) => Promise<number | null>;
 
+/** The arguments with which Node runs Autopilot's own command. */
+export const autopilotCommand = (args: string[]) => ["--disable-warning=ExperimentalWarning", join(import.meta.dirname, "cli.ts"), ...args];
+
 /** Runs it as a process of its own, in the same terminal. */
 export const startAutopilot: StartAutopilot = async (args, { cwd, home, interruption }) => {
-  const command = ["--disable-warning=ExperimentalWarning", join(import.meta.dirname, "cli.ts"), ...args];
-  const child = spawn(process.execPath, command, { cwd, env: { ...process.env, AUTOPILOT_HOME: home }, stdio: "inherit" });
+  const child = spawn(process.execPath, autopilotCommand(args), { cwd, env: { ...process.env, AUTOPILOT_HOME: home }, stdio: "inherit" });
   // Ctrl-C in a terminal reaches the run by itself. It takes both as one.
   const passOn = () => child.kill("SIGINT");
   interruption.signal.addEventListener("abort", passOn, { once: true });
