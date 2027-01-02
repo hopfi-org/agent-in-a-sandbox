@@ -22,6 +22,7 @@ export interface AttemptInput {
 }
 
 interface AttemptOptions extends AttemptInput {
+  approvalId: string;
   /** The ticket's last failed attempt, if there is any. */
   lastFailure: Failure | undefined;
   parts: Parts;
@@ -104,10 +105,12 @@ interface NotFetched {
   result: AgentResult | undefined;
   /** What counts if that was the time limit. */
   outOfTime: Failure;
+  /** The approval that the attempt was made under. */
+  approvalId: string;
 }
 
 /** How an attempt ends whose work couldn't be fetched: the sandbox that holds it is kept. */
-export function workNotFetched({ reason, sandbox, result, outOfTime }: NotFetched): FailedAttempt | Outcome {
+export function workNotFetched({ reason, sandbox, result, outOfTime, approvalId }: NotFetched): FailedAttempt | Outcome {
   const kept = ` The sandbox ${sandbox} is kept, so that its work can be rescued.`;
   if (result?.kind === "timed out") {
     return { kind: "failed", failure: outOfTime, report: `${reason}${kept}` };
@@ -115,7 +118,9 @@ export function workNotFetched({ reason, sandbox, result, outOfTime }: NotFetche
   const question = result?.kind === "question" ? `\nThe agent has a question: ${result.question}` : "";
   const quota = result?.kind === "out of quota" ? `\n${result.pause.reason}` : "";
   const lasting = result?.kind === "out of quota" && result.pause.kind === "end";
-  return { kind: "stopped early", message: `${reason}${kept}${question}${quota}`, ...(lasting && { lasting }) };
+  // Noted, so that the summary doesn't take the ticket to be ready to be worked on.
+  const entry = result?.kind === "question" ? { kind: "question" as const, text: result.question, approvalId } : undefined;
+  return { kind: "stopped early", message: `${reason}${kept}${question}${quota}`, ...(lasting && { lasting }), ...(entry && { entry }) };
 }
 
 interface Deleted {
@@ -173,6 +178,7 @@ export async function runAttempt({
   lastFailure,
   parts,
   onAgentStarting,
+  approvalId,
 }: AttemptOptions): Promise<PassedAttempt | AskingAttempt | FailedAttempt | OutOfQuotaAttempt | Outcome> {
   const { programs } = parts;
   const base = await git(programs, clone, "rev-parse", "HEAD");
@@ -217,7 +223,7 @@ export async function runAttempt({
     log.record("sandbox.kept", { sandbox });
     // Takes the branch name, so that the next attempt doesn't get the same one.
     await git(programs, clone, "branch", branch, base).catch(() => undefined);
-    return workNotFetched({ reason, sandbox, result, outOfTime });
+    return workNotFetched({ reason, sandbox, result, outOfTime, approvalId });
   }
 
   const removed = await removeSandbox(sbx, log, sandbox);

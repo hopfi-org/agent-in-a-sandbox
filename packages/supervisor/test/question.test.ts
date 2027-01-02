@@ -219,6 +219,27 @@ test("still prints the question when the commits can't be fetched", async () => 
   expect(repo.sandboxes()).toHaveLength(1);
 });
 
+test("lists the question in the summary when fetching the work fails after an interruption", async () => {
+  const repo = targetRepo({ github: gitHubWithSpec([3], { 3: {} }), scenario: { breakRemote: true } });
+  const parts = fakeParts({
+    answers: {
+      implementation: () => {
+        process.emit("SIGINT");
+        return { ok: true, text: "", structured: asks("Which colour?").result };
+      },
+    },
+  });
+
+  const stopped = await repo.runHere(parts, ["work", "30"]);
+
+  expect(stopped.exitCode, stopped.stdout).toBe(12);
+  const summary = repo.summaries()[0]?.text ?? "";
+  expect(summary).toContain("## Open questions");
+  expect(summary).toContain("(ticket #3, not posted there)\n  > Which colour?");
+  expect(summary).not.toContain("ready to be worked on");
+  expect(repo.sandboxes()).toHaveLength(1);
+});
+
 test("finishes a question in the next run, without another attempt or comment, when the run was killed right after posting it", async () => {
   const repo = targetRepo({ scenario: { agent: asks("Which colour?") }, github: { ...gitHubWith(), trouble: "killed" } });
   expect((await repo.run()).exitCode).toBe(null);
