@@ -43,7 +43,7 @@ function isExecutableShellScript(path: string): boolean {
 export interface Caffeinate {
   args: string[];
   /** What ended it, or undefined while it keeps the Mac awake. */
-  endedBy?: "a kill" | "the end of Autopilot";
+  endedBy?: "a kill" | "the end of Autopilot" | "its time limit";
 }
 
 /** `caffeinate` isn't installed, fails at once, or runs and is kept in this list. */
@@ -92,6 +92,11 @@ export function standInPrograms(
     if (installed.caffeinate === "fails") return Promise.resolve({ exitCode: 1, stdout: "", stderr: "stand-in: caffeinate failed" });
     const started: Caffeinate = { args };
     installed.caffeinate.push(started);
+    // With a time limit, it is over at once: no test waits for it.
+    if (args.includes("-t")) {
+      started.endedBy = "its time limit";
+      return Promise.resolve({ exitCode: 0, stdout: "", stderr: "" });
+    }
     return new Promise((resolve) => {
       const kill = () => {
         caffeinates.delete(started);

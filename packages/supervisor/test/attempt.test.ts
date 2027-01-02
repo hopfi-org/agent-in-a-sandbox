@@ -57,13 +57,14 @@ test("tells an agent of earlier work only when there is some", () => {
 
 const outOfTime = { branch: "autopilot/ticket-3-attempt-1", reason: "Out of time." };
 const notFetched = (result: AgentResult | undefined) =>
-  workNotFetched({ reason: "Nothing to fetch.", sandbox: "sandbox-1", result, outOfTime });
+  workNotFetched({ reason: "Nothing to fetch.", sandbox: "sandbox-1", result, outOfTime, approvalId: "LE_1" });
 const kept = "Nothing to fetch. The sandbox sandbox-1 is kept, so that its work can be rescued.";
 
 test("still says what the agent's question was when its commits can't be fetched", () => {
   expect(notFetched({ kind: "question", question: "Which size?" })).toEqual({
     kind: "stopped early",
     message: `${kept}\nThe agent has a question: Which size?`,
+    entry: { kind: "question", text: "Which size?", approvalId: "LE_1" },
   });
 });
 

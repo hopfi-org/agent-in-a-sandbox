@@ -50,7 +50,7 @@ async function judge(input: VerdictInput): Promise<Verdict> {
   const { programs } = input.sbx;
   const tip = await git(programs, clone, "rev-parse", branch);
   if ((await git(programs, clone, "rev-list", "--count", `${base}..${tip}`)) === "0") {
-    return { passed: false, reason: "The attempt has no commits.", tip, changes: [], protectedChanges: [], replacedChanges: [] };
+    return { passed: false, reason: "The work has no commits.", tip, changes: [], protectedChanges: [], replacedChanges: [] };
   }
 
   const links = await linksIn(programs, clone, base);
@@ -58,7 +58,7 @@ async function judge(input: VerdictInput): Promise<Verdict> {
   const { protectedChanges, replacedChanges, fromMain, forbidden } = weighChanges(changes, links, config, ticket.allowedProtectedPaths);
   const judged = { tip, changes, protectedChanges, replacedChanges };
   if (forbidden.length > 0) {
-    const reason = `The attempt changes protected paths that the ticket doesn't allow: ${forbidden.join(", ")}.`;
+    const reason = `The work changes protected paths that the ticket doesn't allow: ${forbidden.join(", ")}.`;
     return { passed: false, reason, ...judged };
   }
 

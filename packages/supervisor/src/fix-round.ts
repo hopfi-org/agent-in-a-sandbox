@@ -83,8 +83,8 @@ export async function reviewAndFix(input: Input): Promise<Reviewed | Outcome> {
     save();
     return fix;
   };
-  const withoutFix = (reason: string): FinishedFix => {
-    const fix = ended({ dropped: reason, ...(fixBranch !== undefined && { branch: fixBranch }) });
+  const withoutFix = (reason: string, unresolved?: Unresolved[]): FinishedFix => {
+    const fix = ended({ dropped: reason, ...(fixBranch !== undefined && { branch: fixBranch }), ...(unresolved && { unresolved }) });
     log.record("fix.dropped", { reason });
     return fix;
   };
@@ -104,28 +104,29 @@ export async function reviewAndFix(input: Input): Promise<Reviewed | Outcome> {
       if (fix.kind === "stopped") return notFixed(fix);
       if (fix.kind === "dropped") return withoutFix(fix.reason);
 
+      const unresolved = unresolvedOf(findings, fix.answers);
       let fixed = verdict;
       if ((await git(parts.programs, clone, "rev-parse", fix.branch)) !== verdict.tip) {
         try {
           fixed = await reachVerdict({ ticket, clone, base, branch: fix.branch, config, sbx, log, clock: parts.clock });
         } catch (error) {
           if (sbx.interrupted.aborted) return notFixed({ reason: interruptedText });
-          return withoutFix(`No verdict could be reached on the fix. ${(error as Error).message}`);
+          return withoutFix(`No verdict could be reached on the fix. ${(error as Error).message}`, unresolved);
         }
         if (fixed.keptSandbox !== undefined) couldNotDelete(fixed.keptSandbox);
         if (!fixed.passed) {
           if (sbx.interrupted.aborted) return notFixed({ reason: interruptedText });
-          return withoutFix(`Verdict on the fix: fail. ${fixed.reason}`);
+          return withoutFix(`Verdict on the fix: fail. ${fixed.reason}`, unresolved);
         }
       }
 
       // Kept before the branch moves: a later run moves it again, if this one doesn't get to it.
-      const used = ended({ verdict: fixed, unresolved: unresolvedOf(findings, fix.answers) });
+      const used = ended({ verdict: fixed, unresolved });
       try {
         // A later attempt looks for earlier work on the attempt's branch, so that has to hold what is pushed.
         await git(parts.programs, clone, "branch", "--move", "--force", fix.branch, branch);
       } catch (error) {
-        return withoutFix((error as Error).message);
+        return withoutFix((error as Error).message, unresolved);
       }
       fixBranch = undefined;
       return used;
@@ -144,14 +145,28 @@ export async function reviewAndFix(input: Input): Promise<Reviewed | Outcome> {
   if ("kind" in fix) return fix;
   if ("dropped" in fix) {
     fixBranch = fix.branch;
-    return reviewed({ ...first, droppedFix: fix.dropped });
+    return reviewed({ ...first, findings: withReasons(first.findings, fix.unresolved ?? []), droppedFix: fix.dropped });
   }
   ({ verdict } = fix);
   onProgress(report());
 
   // Whatever these find: there is never a second fix round.
   const second = await review(work.second, fix.unresolved);
-  return second.kind === "stopped" ? notReviewed(second) : reviewed(second);
+  if (second.kind === "stopped") return notReviewed(second);
+  const unmatched = fix.unresolved.filter(({ number }) => !second.findings.some(({ repeats }) => repeats === number));
+  return reviewed({ ...second, ...(unmatched.length > 0 && { unmatched }) });
+}
+
+/** The first reviews' findings, with the author's reason on each that the fix round was given and left. */
+function withReasons(findings: Finding[], unresolved: Unresolved[]): Finding[] {
+  let number = 0;
+  return findings.map((finding) => {
+    // As the fix round counts them.
+    if (finding.level !== "must fix") return finding;
+    number++;
+    const left = unresolved.find((one) => one.number === number);
+    return left ? { ...finding, authorsReason: left.reason } : finding;
+  });
 }
 
 /** The findings that the agent gave a reason for not fixing. */

@@ -44,7 +44,8 @@ const call: Call = {
 
 const standIns = {
   // It doesn't watch Autopilot, which has to end it.
-  caffeinate: waitForTheEnd,
+  // With a time limit, it is over at once.
+  caffeinate: (call: Call) => (call.args.includes("-t") ? Promise.resolve(0) : waitForTheEnd()),
   claude,
   gh,
   // What runs in a sandbox gets this program's input and output.

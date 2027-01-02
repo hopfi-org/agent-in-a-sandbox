@@ -170,8 +170,8 @@ async function judge({ commits = "1", diff = "M\0a.txt\0", links = "", fail = []
 test("fails an attempt without commits, without a sandbox", async () => {
   const { verdict, calls, events } = await judge({ commits: "0" });
 
-  expect(verdict).toMatchObject({ passed: false, reason: "The attempt has no commits." });
-  expect(events("verdict")).toMatchObject([{ passed: false, reason: "The attempt has no commits." }]);
+  expect(verdict).toMatchObject({ passed: false, reason: "The work has no commits." });
+  expect(events("verdict")).toMatchObject([{ passed: false, reason: "The work has no commits." }]);
   expect(calls).toEqual([]);
 });
 
@@ -197,7 +197,7 @@ test("runs main's gate in a sandbox without an agent, with the repo's hosts only
 test("protects what a link on main points at", async () => {
   const { verdict } = await judge({ links: "120000 blob abc\tLICENSE\0", diff: "M\0legal/text\0" });
 
-  expect(verdict).toMatchObject({ passed: false, reason: "The attempt changes protected paths that the ticket doesn't allow: legal/text." });
+  expect(verdict).toMatchObject({ passed: false, reason: "The work changes protected paths that the ticket doesn't allow: legal/text." });
 });
 
 test("reaches no verdict when the sandbox can't be made", async () => {

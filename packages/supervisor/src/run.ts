@@ -147,7 +147,7 @@ export async function workOn(input: WorkInput): Promise<Outcome> {
       continue;
     }
 
-    const attempt = await runAttempt({ ticket, clone, config, sbx, log, lastFailure: failures.latest(), parts, onAgentStarting: onWorking });
+    const attempt = await runAttempt({ ticket, clone, config, sbx, log, lastFailure: failures.latest(), parts, onAgentStarting: onWorking, approvalId });
     if (attemptFinished(attempt.kind)) onAttemptFinished?.();
     if (attempt.kind === "passed") {
       const work: PassedWork = { approvalId, text: ticketText(ticket), attempt, first: {}, second: {} };

@@ -252,6 +252,11 @@ test.each<[string, Partial<Reviews>, string]>([
   ["findings and the author's reasons", {}, "The author's reason for not fixing it:"],
   ["missing reviews", { missing: ["standards"] }, "Missing reviews:"],
   ["a dropped fix", { droppedFix: huge }, "A fix was dropped."],
+  [
+    "the author's reasons that no finding repeats",
+    { unmatched: Array.from({ length: 60 }, (_, i) => ({ number: i + 1, finding: finding({ place: huge, explanation: huge, reason: huge }), reason: huge })) },
+    "Not fixed by the author, and not marked as reported again:",
+  ],
 ])("stays within GitHub's limit with every list too long, with %s", (_case, more, shown) => {
   const long = "long".repeat(40);
   const hundred = Array.from({ length: 100 }, (_, i) => String(i));

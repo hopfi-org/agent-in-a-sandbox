@@ -140,29 +140,34 @@ export function whyDraft({ findings, missing }: Reviews): string | null {
   return reasons.length === 0 ? null : `Draft: ${reasons.join(" and ")}.`;
 }
 
-function reviewSection({ findings, missing, droppedFix }: Reviews, why: string | null): string[] {
-  if (why === null && findings.length === 0) return ["The three reviews found nothing."];
+const byBoth = "In the words of the reviewers and the author, not checked.";
+
+function reviewSection({ findings, missing, droppedFix, unmatched = [] }: Reviews, why: string | null): string[] {
+  const left = unmatched.map(({ finding, reason }) => shown({ ...finding, authorsReason: reason }));
+  const apart = left.length > 0 ? ["Not fixed by the author, and not marked as reported again:", list(left, longestAddedList)] : [];
+  if (why === null && findings.length === 0) {
+    return ["The three reviews found nothing.", ...(apart.length > 0 ? [byBoth, ...apart] : [])];
+  }
   const of = (level: Finding["level"]) => findings.filter((finding) => finding.level === level).map(shown);
   const lists = [
     ["Must fix:", of("must fix")],
     ["Missing reviews:", missing.map((review) => `${reviewNames[review]}: it didn't finish in two tries.`)],
     ["Notes:", of("note")],
   ] as const;
-  const disclaimer = findings.some(answered)
-    ? "In the words of the reviewers and the author, not checked."
-    : "In the reviewers' words, not checked.";
+  const disclaimer = left.length > 0 || findings.some(answered) ? byBoth : "In the reviewers' words, not checked.";
   return [
     ...(why === null ? [] : [why]),
     ...(droppedFix === undefined
       ? []
       : [`A fix was dropped. The commits are the ones from before it. Reason: ${words(droppedFix, 500)}`]),
-    ...(findings.length > 0 ? [disclaimer] : []),
+    ...(findings.length > 0 || left.length > 0 ? [disclaimer] : []),
     ...lists.filter(([, items]) => items.length > 0).flatMap(([title, items]) => [title, list(items)]),
+    ...apart,
   ];
 }
 
-/** Whether the author's side is shown too. A note doesn't hold anything up, so it needs no answer. */
-const answered = ({ level, authorsReason }: Finding) => level === "must fix" && authorsReason !== undefined;
+/** Whether the author's side is shown too. A finding that was reported again as a note keeps it. */
+const answered = ({ authorsReason }: Finding) => authorsReason !== undefined;
 
 /** A finding as a line of a list. Each text is cut, so that one huge finding can't crowd out the others. */
 function shown(finding: Finding): string {
@@ -215,15 +220,19 @@ export function descriptionOf({ ticket, reviews, summary, commits, changes, prot
 
 const withKind = ({ path, kind }: Change) => `${code(path)} (${kind})`;
 
-/** GitHub takes 65,536 characters. The description has at most seven long lists, and one of up to three lines. */
+/**
+ * GitHub takes 65,536 characters. The description has at most seven long lists, one of up to three lines,
+ * and the shorter one of the author's reasons that no finding repeats.
+ */
 const longestList = 8_500;
+const longestAddedList = 4_000;
 
-function list(items: readonly string[]): string {
+function list(items: readonly string[], longest = longestList): string {
   const lines: string[] = [];
   let length = 0;
   for (const item of items) {
     length += item.length + 3;
-    if (length > longestList) break;
+    if (length > longest) break;
     lines.push(`- ${item}`);
   }
   if (lines.length < items.length) lines.push(`- … and ${String(items.length - lines.length)} more`);

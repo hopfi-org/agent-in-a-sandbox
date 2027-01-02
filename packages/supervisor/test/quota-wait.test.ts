@@ -201,7 +201,7 @@ test.each<[string, Pause, object]>([
 ])("ends without waiting and keeps the sandbox when the work can't be fetched and %s", (_case, quota, lasting) => {
   const outOfTime = { branch: branch(1), reason: "Out of time." };
 
-  expect(workNotFetched({ reason: "Nothing to fetch.", sandbox: "sandbox-1", result: { kind: "out of quota", pause: quota }, outOfTime })).toEqual({
+  expect(workNotFetched({ approvalId: "LE_1", reason: "Nothing to fetch.", sandbox: "sandbox-1", result: { kind: "out of quota", pause: quota }, outOfTime })).toEqual({
     kind: "stopped early",
     message: `Nothing to fetch. The sandbox sandbox-1 is kept, so that its work can be rescued.\n${quota.reason}`,
     ...lasting,
