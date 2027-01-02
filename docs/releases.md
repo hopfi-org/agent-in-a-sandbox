@@ -11,7 +11,7 @@ Releases have no dependencies to install. You need Node 24, at least 24.3, or an
 Set the version you want, then run the rest as it is:
 
 ```
-version=v0.4.0
+version=v0.5.0
 
 folder=~/.autopilot/releases/$version
 [ ! -e "$folder" ] &&
