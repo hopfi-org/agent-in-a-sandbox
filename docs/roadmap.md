@@ -98,7 +98,7 @@ Each stage starts with its own design session, spec and tickets. The open questi
 - Leave part of the quota to the user, wait if it resets soon, and end if it doesn't. The supervisor knows the quota only through an interface. Waiting does not count towards the time or attempt limit.
 - Wait out trouble with the network, GitHub or the machine with growing pauses, and end after two hours of it. It does not count as a failed attempt.
 - Review passing work in three separate passes: coding standards, match with the spec, and weakened checks. Must-fix findings get one fix round. Pull requests with nothing left to fix open as ready for review instead of draft. [The verdict still decides](adr/0010-reviews-advise-the-verdict-decides.md).
-- Keep passed work on the host until its pull request is open. A run that was stopped continues it at the first review, fix round or pull request that hasn't finished. Applying `ready-for-agent` again or changing the ticket's text forces a new attempt.
+- Keep passed work on the host until its pull request is open or, under the merge policy `auto`, until the merge is over. A run that was stopped continues it at the first review, fix round, pull request or merge that hasn't finished. Applying `ready-for-agent` again or changing the ticket's text forces a new attempt.
 - Collect notes in one ticket for a later session. Once a pull request is merged, the next run adds its notes to the open ticket "Review notes". Reviewers get the ones that aren't ticked off, so that they don't repeat them.
 - Merge work that passed everything and go on from the new `main`. What doesn't meet all conditions waits for a human, without holding up independent tickets.
 - Leave rejected pull requests until a human makes the ticket ready again.

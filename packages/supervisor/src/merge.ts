@@ -147,16 +147,33 @@ async function mergeIfFree(input: MergeInput, pull: PullRequestName): Promise<Ex
 }
 
 /** Looks whether all conditions for the merge are met now. */
-async function inspect({ tracker, ticket, work, clone, log, programs }: MergeInput, { number }: PullRequestName): Promise<State> {
-  const declined = (reason: string): State => ({ kind: "declined", reason });
-  const pull = await tracker.readPullRequest(number);
+async function inspect(input: MergeInput, { number }: PullRequestName): Promise<State> {
+  const pull = await input.tracker.readPullRequest(number);
   if (pull.base !== "main") return declined(`it is for the branch ${pull.base}, not for main.`);
   // First: merging closes the ticket and moves `main`, so the rest no longer holds.
-  if (pull.merged) {
-    if (pull.mergeCommit === null) throw new Error("GitHub doesn't say yet which commit it was merged as.");
-    return { kind: "merged", commit: pull.mergeCommit, head: pull.commit };
-  }
+  if (pull.merged) return mergedState(pull);
 
+  const state = await checkConditions(input, pull, number);
+  if (state.kind !== "declined") return state;
+  // GitHub may have finished a merge since the first read, which is then why a condition
+  // no longer holds. Declining would forget that merge for good.
+  const now = await input.tracker.readPullRequest(number);
+  return now.merged && now.base === "main" ? mergedState(now) : state;
+}
+
+const declined = (reason: string): State => ({ kind: "declined", reason });
+
+function mergedState({ mergeCommit, commit }: PullRequestState): State {
+  if (mergeCommit === null) throw new Error("GitHub doesn't say yet which commit it was merged as.");
+  return { kind: "merged", commit: mergeCommit, head: commit };
+}
+
+/** Checks the conditions for merging a pull request that wasn't merged when it was read. */
+async function checkConditions(
+  { tracker, ticket, work, clone, log, programs }: MergeInput,
+  pull: PullRequestState,
+  number: number,
+): Promise<State> {
   const acceptance = await acceptTicket(tracker, ticket, log, { ownPullRequest: number });
   if (!acceptance.accepted) return declined(`its ticket can't be worked on any more: ${acceptance.problems}.`);
   if (acceptance.approvalId !== work.approvalId) return declined(`${readyLabel} was applied again since the work started.`);

@@ -77,11 +77,16 @@ export interface GitHub {
   merging?: {
     /** GitHub answers with this message and doesn't merge. */
     fails?: string;
-    /** It is merged, but then this happens. */
-    then?: "answer lost" | "killed";
+    /**
+     * It is merged, but then this happens. With `finishes late`, the answer gets lost too,
+     * and GitHub merges it only right after the pull request was read the next time.
+     */
+    then?: "answer lost" | "killed" | "finishes late";
     /** Only the first time. */
     once?: boolean;
   } | undefined;
+  /** A merge that GitHub has accepted and not finished yet. */
+  finishing?: { number: number; title: string; message: string };
   /** Someone else pushes a commit, once: right after a pull request was opened, or right before one is merged. */
   pushedMeanwhile?: { when: "opened" | "merging"; to: "main" | "branch" };
   /** GitHub hasn't found out yet whether a pull request can be merged. */
@@ -142,6 +147,23 @@ export const gh = standIn(async (call) => {
     await inRemote("update-ref", ref, commit);
     delete github.pushedMeanwhile;
     save({});
+  }
+
+  /** Squash-merges a pull request. Returns the new commit on `main`. */
+  async function merge(index: number, pull: PullRequest, title: string, message: string): Promise<string> {
+    const tip = await inRemote("rev-parse", `refs/heads/${pull.head}`);
+    const main = await inRemote("rev-parse", `refs/heads/${pull.base}`);
+    const tree = await inRemote("merge-tree", "--write-tree", main, tip);
+    const commit = await inRemote("commit-tree", tree, "-p", main, "-m", title, "-m", message);
+    await inRemote("update-ref", `refs/heads/${pull.base}`, commit, main);
+    const merged = { ...pull, open: false, merged: true, closedAt: new Date().toISOString(), commit: tip, mergeCommit: commit };
+    const ticket = Number(/^Closes #(\d+)$/m.exec(pull.body)?.[1]);
+    const issue = github.issues[ticket];
+    save({
+      pullRequests: pullRequests.map((other, i) => (i === index ? merged : other)),
+      ...(github.closesTickets && issue && { issues: { ...github.issues, [ticket]: { ...issue, state: "CLOSED" } } }),
+    });
+    return commit;
   }
 
   const pullRequestUrl = (index: number) => `https://${github.host ?? "github.com"}/owner/repo/pull/${String(101 + index)}`;
@@ -340,6 +362,11 @@ export const gh = standIn(async (call) => {
         ...{ merged: pull.merged === true, merge_commit_sha: pull.mergeCommit ?? null, mergeable: github.mergeableUnknown ? null : true },
         ...{ head: { ref: pull.head, sha: (await tips())[index] }, base: { ref: pull.base } },
       });
+      const { finishing } = github;
+      if (finishing?.number === 101 + index) {
+        delete github.finishing;
+        await merge(index, pull, finishing.title, finishing.message);
+      }
     } else if (onePullRequest[2] !== undefined && option("--method") === "PUT" && option("--input") === "-") {
       const given = JSON.parse(call.input()) as { merge_method: string; sha: string; commit_title: string; commit_message: string };
       await pushMeanwhile("merging", pull.head);
@@ -351,17 +378,11 @@ export const gh = standIn(async (call) => {
       if (!pull.open || pull.draft) fail("gh: Pull Request is not mergeable (HTTP 405)");
       const tip = await inRemote("rev-parse", `refs/heads/${pull.head}`);
       if (given.sha !== tip) fail("gh: Head branch was modified. Review and try the merge again. (HTTP 409)");
-      const main = await inRemote("rev-parse", `refs/heads/${pull.base}`);
-      const tree = await inRemote("merge-tree", "--write-tree", main, tip);
-      const commit = await inRemote("commit-tree", tree, "-p", main, "-m", given.commit_title, "-m", given.commit_message);
-      await inRemote("update-ref", `refs/heads/${pull.base}`, commit, main);
-      const merged = { ...pull, open: false, merged: true, closedAt: new Date().toISOString(), commit: tip, mergeCommit: commit };
-      const ticket = Number(/^Closes #(\d+)$/m.exec(pull.body)?.[1]);
-      const issue = github.issues[ticket];
-      save({
-        pullRequests: pullRequests.map((other, i) => (i === index ? merged : other)),
-        ...(github.closesTickets && issue && { issues: { ...github.issues, [ticket]: { ...issue, state: "CLOSED" } } }),
-      });
+      if (merging?.then === "finishes late") {
+        save({ finishing: { number: 101 + index, title: given.commit_title, message: given.commit_message } });
+        fail("stand-in: connection reset");
+      }
+      const commit = await merge(index, pull, given.commit_title, given.commit_message);
       if (merging?.then === "answer lost") fail("stand-in: connection reset");
       if (merging?.then === "killed") await call.killSupervisor();
       print({ sha: commit, merged: true, message: "Pull Request successfully merged" });
