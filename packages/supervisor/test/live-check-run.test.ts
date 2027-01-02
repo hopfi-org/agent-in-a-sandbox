@@ -1,6 +1,9 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
+import { missingReviews } from "../src/live-check.ts";
+import { probeSandbox, type Check } from "../src/live-sandbox.ts";
+import { fakeSbx } from "./direct.ts";
 import type { Scenario } from "./stand-ins/sbx.ts";
 import { targetRepo } from "./target-repo.ts";
 
@@ -39,10 +42,49 @@ async function liveChecked({ agent = {}, ...scenario }: Scenario = {}) {
 
 const reviewed = "The work was reviewed";
 const nothingLeft = "Nothing is left over";
-const mustFix = { level: "must fix", place: "gate.sh:1", explanation: "It is wrong.", reason: "The file exists." };
 
-test("passes every point when the ticket's reviews all finish, and leaves nothing", async () => {
-  const { exitCode, stdout, failed, points, repo } = await liveChecked();
+const started = { type: "reviews.started" };
+const done = (...reviews: string[]) => reviews.map((review) => ({ type: "review.finished", review }));
+const all = ["standards", "spec", "checks"];
+
+test.each<[string, Parameters<typeof missingReviews>[0], string[]]>([
+  ["all reviews finished", [started, ...done(...all)], []],
+  ["one didn't finish", [started, ...done("standards", "checks")], ["spec"]],
+  ["one didn't finish after the fix round, though it had before", [started, ...done(...all), started, ...done("standards", "checks")], ["spec"]],
+  ["the quota ran out", [started, ...done("standards")], ["spec", "checks"]],
+])("knows which reviews are missing when %s", (_case, events, missing) => {
+  expect(missingReviews(events)).toEqual(missing);
+});
+
+test("says so when no review was started", () => {
+  expect(() => missingReviews([])).toThrow("No review was started.");
+});
+
+test("fails the point on GitHub when a reviewer's sandbox reaches it", async () => {
+  const { sbx, log } = fakeSbx({
+    answer: (args) => {
+      const url = args.find((arg) => arg.startsWith("https://")) ?? "";
+      const reached = url === "https://api.github.com/";
+      return { exitCode: 0, stdout: reached ? "" : "Approval required for it", stderr: "" };
+    },
+  });
+  const failed = new Map<string, string>();
+  const report = async (point: string, check: Check) => {
+    await check().catch((error: unknown) => failed.set(point, (error as Error).message));
+  };
+
+  await probeSandbox("reviewer", { sbx, log, clone: "clone", allowedHosts: [], report });
+
+  expect(failed.get("Reviewer's sandbox: GitHub can't be reached")).toBe("api.github.com can be reached.");
+  expect(failed.has("Reviewer's sandbox: a blocked host can't be reached")).toBe(false);
+});
+
+// Whole live checks.
+
+test("passes every point, listed as the documentation has them, when the reviews all finish, and leaves nothing", async () => {
+  const guide = readFileSync(join(import.meta.dirname, "../../../docs/live-check.md"), "utf8");
+  const note = { level: "note", explanation: "It could be shorter." };
+  const { exitCode, stdout, failed, points, repo } = await liveChecked({ agent: { reviews: { Spec: { findings: [note] } } } });
 
   expect(failed, stdout).toEqual([]);
   expect(exitCode).toBe(0);
@@ -52,14 +94,16 @@ test("passes every point when the ticket's reviews all finish, and leaves nothin
   expect(repo.pullRequests().map(({ open }) => open)).toEqual([false]);
   const tickets = repo.ghCalls().filter(([group, action]) => group === "issue" && (action === "create" || action === "close"));
   expect(tickets.map(([, action]) => action)).toEqual(["create", "close"]);
-});
-
-test("counts reviews that finish, whatever they find", async () => {
-  const note = { level: "note", explanation: "It could be shorter." };
-  const { exitCode, stdout, failed } = await liveChecked({ agent: { reviews: { Spec: { findings: [note] } } } });
-
-  expect(failed, stdout).toEqual([]);
-  expect(exitCode).toBe(0);
+  // The points are in bold at the start of a list item. Those on a sandbox are listed under its name.
+  const documented: string[] = [];
+  let sandbox = "";
+  for (const [, indent, name = ""] of guide.matchAll(/^( *)- \*\*(.+?)\*\*/gm)) {
+    if (indent !== "") documented.push(`${sandbox}: ${name}`);
+    else if (name.endsWith("'s sandbox")) sandbox = name;
+    else documented.push(name);
+  }
+  expect(points.size, stdout).toBeGreaterThan(0);
+  expect(documented).toEqual([...points.keys()]);
 });
 
 test("names a review that is missing, though there is a pull request", async () => {
@@ -67,28 +111,6 @@ test("names a review that is missing, though there is a pull request", async () 
 
   expect(failed, stdout).toEqual([reviewed]);
   expect(points.get(reviewed)?.text).toBe("Missing: Spec.");
-  expect(exitCode).toBe(1);
-});
-
-test("names a review that is missing after the fix round, though it finished before", async () => {
-  const { exitCode, stdout, failed, points, repo } = await liveChecked({
-    agent: {
-      reviews: { Spec: [{ findings: [mustFix] }, { crash: true }, { crash: true }] },
-      fix: { idle: true, answers: [{ finding: 1, fixed: false, reason: "The gate is as it should be." }] },
-    },
-  });
-
-  expect(repo.agentCalls().filter(({ prompt }) => prompt.includes("/skills/fix/SKILL.md"))).toHaveLength(1);
-  expect(failed, stdout).toEqual([reviewed]);
-  expect(points.get(reviewed)?.text).toBe("Missing: Spec.");
-  expect(exitCode).toBe(1);
-});
-
-test("names every review that is missing because the quota ran out", async () => {
-  const { exitCode, stdout, points } = await liveChecked({ agent: { reviews: { Spec: { quota: true } } } });
-
-  expect(points.get(reviewed), stdout).toEqual({ passed: false, text: "Missing: Spec, Checks." });
-  expect(points.get(nothingLeft)?.passed).toBe(true);
   expect(exitCode).toBe(1);
 });
 
@@ -101,14 +123,13 @@ test("fails when a review's sandbox is left over", async () => {
   expect(exitCode).toBe(1);
 });
 
-test.each([
-  ["example.com", "a blocked host can't be reached"],
-  ["api.github.com", "GitHub can't be reached"],
-])("fails before there is a ticket when a reviewer's sandbox reaches %s", async (host, point) => {
-  const { exitCode, stdout, points, repo } = await liveChecked({ opens: { reviewer: [host] } });
+test("fails before there is a ticket when a reviewer's sandbox reaches a blocked host", async () => {
+  const { exitCode, stdout, points, repo } = await liveChecked({ opens: { reviewer: ["example.com"] } });
 
   const isolation = [...points].filter(([name, { passed }]) => name.includes("sandbox: ") && !passed);
-  expect(isolation, stdout).toEqual([[`Reviewer's sandbox: ${point}`, { passed: false, text: `${host} can be reached.` }]]);
+  expect(isolation, stdout).toEqual([
+    ["Reviewer's sandbox: a blocked host can't be reached", { passed: false, text: "example.com can be reached." }],
+  ]);
   expect(points.get(reviewed)?.text).toBe("not checked");
   expect(repo.ghCalls().filter(([group]) => group === "issue")).toEqual([]);
   expect(repo.sandboxes()).toEqual([]);
@@ -121,20 +142,4 @@ test("fails when a reviewer's sandbox holds a real login token", async () => {
   const isolation = [...points].filter(([name, { passed }]) => name.includes("sandbox: ") && !passed);
   expect(isolation.map(([name]) => name), stdout).toEqual(["Reviewer's sandbox: no real login token is present"]);
   expect(exitCode).toBe(1);
-});
-
-test("the documentation lists exactly the points that are printed, in their order", async () => {
-  const guide = readFileSync(join(import.meta.dirname, "../../../docs/live-check.md"), "utf8");
-  const { stdout, points } = await liveChecked();
-
-  // The points are in bold at the start of a list item. Those on a sandbox are listed under its name.
-  const documented: string[] = [];
-  let sandbox = "";
-  for (const [, indent, name = ""] of guide.matchAll(/^( *)- \*\*(.+?)\*\*/gm)) {
-    if (indent !== "") documented.push(`${sandbox}: ${name}`);
-    else if (name.endsWith("'s sandbox")) sandbox = name;
-    else documented.push(name);
-  }
-  expect(points.size, stdout).toBeGreaterThan(0);
-  expect(documented).toEqual([...points.keys()]);
 });

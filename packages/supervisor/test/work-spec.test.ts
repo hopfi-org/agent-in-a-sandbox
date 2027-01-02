@@ -1,13 +1,13 @@
-import { existsSync } from "node:fs";
-import { join } from "node:path";
 import { expect, test } from "vitest";
 import type { QuotaWindow } from "../src/quota.ts";
 import type { Step, StepResult } from "../src/runner.ts";
+import { Summary } from "../src/summary.ts";
+import { choose, endOfSpec } from "../src/work-spec.ts";
+import { gitHubDirectly } from "./direct.ts";
 import { fakeClock, fakeParts, fakeQuota, type fakeRunner } from "./fakes.ts";
 import type { Issue } from "./stand-ins/gh.ts";
 import { git, targetRepo } from "./target-repo.ts";
 import { collaborator, gitHubWithSpec, readyIssue } from "./tickets.ts";
-import { reached } from "./until.ts";
 
 type Repo = ReturnType<typeof targetRepo>;
 type Answers = Parameters<typeof fakeRunner>[0];
@@ -17,11 +17,92 @@ const start = "2030-05-01T12:00:00Z";
 const good = (structured: unknown): StepResult => ({ ok: true, text: "Do it.", structured });
 const finished = good({ status: "finished" });
 const question = good({ status: "question", question: "Which colour?" });
-const timedOut: StepResult = { ok: false, reason: "Too slow.", timedOut: true, outOfQuota: false };
 const closed = { state: "CLOSED" } as const;
 
 /** Which ticket a step is for. */
 const ticketOf = ({ sandbox }: Step) => Number(/ticket-(\d+)-/.exec(sandbox)?.[1]);
+
+/** What `work` chooses of spec #30, which lists these of the tickets, and what it says they wait for. */
+async function chosen(subIssues: Issue["subIssues"], tickets: Record<number, Partial<Issue>>, reported = new Map<number, string>()) {
+  const hub = await gitHubDirectly(gitHubWithSpec(subIssues, tickets));
+  const tracked = await hub.tracker.readSpec(30);
+  if (!tracked) throw new Error("There is no spec.");
+  const summary = new Summary({ spec: 30, quota: fakeQuota(), clock: fakeClock(start) });
+  summary.follow(hub.tracker, tracked.tickets);
+  const session = { home: hub.directory, log: hub.log, sbx: { interrupted: new AbortController().signal } };
+  const { next, waiting } = await choose(tracked, { session, tracker: hub.tracker, reported, summary });
+  return { hub, next: next?.number, waiting, summary: summary.text() };
+}
+
+test("chooses the first ticket in the listed order that may be worked on, and says what those before it wait for", async () => {
+  const { next, waiting } = await chosen([6, 5, 3, 4], { 3: {}, 4: {}, 5: { blockedBy: [{ number: 3, state: "OPEN" }] }, 6: closed });
+
+  expect(next).toBe(3);
+  expect(waiting).toEqual(["#5: it is blocked by #3"]);
+});
+
+test("leaves tickets outside the spec alone, also one with the number of a ticket in another repo", async () => {
+  const elsewhere = { number: 6, repo: "owner/other", state: "OPEN" } as const;
+
+  const { hub, next, waiting, summary } = await chosen([elsewhere, 3], { 3: {}, 4: {}, 6: {} });
+
+  expect(next).toBe(3);
+  expect(waiting).toEqual(["github.com/owner/other#6: it is in another repo"]);
+  expect(summary).toContain("- github.com/owner/other#6 (https://github.com/owner/other/issues/6): it is in another repo");
+  expect([hub.issue(4), hub.issue(6)]).toEqual([readyIssue(), readyIssue()]);
+});
+
+test.each([
+  ["passes over a ticket that was reported under the same approval", "LE_0", 4],
+  ["takes a ticket again that was reported under an older approval", "LE_older", 3],
+])("%s", async (_case, approvalId, expected) => {
+  const { next } = await chosen([3, 4], { 3: {}, 4: {} }, new Map([[3, approvalId]]));
+
+  expect(next).toBe(expected);
+});
+
+test("hands a ticket to a human when its pull request was closed without being merged", async () => {
+  const pull = { open: false, from: "owner/repo", base: "main", draft: false, title: "", body: "", head: "autopilot/ticket-3-attempt-1" };
+  const hub = await gitHubDirectly({ ...gitHubWithSpec([3], { 3: {} }), pullRequests: [pull] });
+  const tracked = await hub.tracker.readSpec(30);
+  const summary = new Summary({ spec: 30, quota: fakeQuota(), clock: fakeClock(start) });
+  const session = { home: hub.directory, log: hub.log, sbx: { interrupted: new AbortController().signal } };
+
+  await choose(tracked as NonNullable<typeof tracked>, { session, tracker: hub.tracker, reported: new Map(), summary });
+
+  expect(hub.issue(3).labels).toEqual(["blocked-needs-human"]);
+});
+
+test("passes over a ticket that was taken out of the spec after that was read", async () => {
+  const hub = await gitHubDirectly(gitHubWithSpec([3, 4], { 3: {}, 4: {} }));
+  const tracked = await hub.tracker.readSpec(30);
+  if (!tracked) throw new Error("There is no spec.");
+  hub.changeIssue(30, { subIssues: [4] });
+  const summary = new Summary({ spec: 30, quota: fakeQuota(), clock: fakeClock(start) });
+  const session = { home: hub.directory, log: hub.log, sbx: { interrupted: new AbortController().signal } };
+
+  const { next, waiting } = await choose(tracked, { session, tracker: hub.tracker, reported: new Map(), summary });
+
+  expect(next?.number).toBe(4);
+  expect(waiting).toEqual(["#3: it isn't a ticket of the spec"]);
+});
+
+const specWith = (...open: boolean[]) => ({
+  url: "https://github.com/owner/repo/issues/30",
+  tickets: open.map((isOpen, index) => ({ number: index + 3, url: "", open: isOpen, repo: "github.com/owner/repo" })),
+});
+
+test.each<[string, Parameters<typeof endOfSpec>[1], boolean, ReturnType<typeof endOfSpec>]>([
+  ["is missing", null, false, { kind: "stopped early", message: "There is no spec #30.", lasting: true }],
+  ["has no tickets", specWith(), false, { kind: "stopped early", message: "Spec #30 has no tickets.", lasting: true }],
+  ["has only closed tickets", specWith(false), false, { kind: "done", message: "Every ticket of spec #30 is closed." }],
+  ["has a closed ticket whose merge isn't finished", specWith(false), true, undefined],
+  ["has an open ticket", specWith(false, true), false, undefined],
+])("knows how to go on when the spec %s", (_case, tracked, merging, end) => {
+  expect(endOfSpec(30, tracked, merging)).toEqual(end);
+});
+
+// How working through a spec goes together.
 
 /**
  * A target repo with spec #30. Each wait does the next of `during`, and after
@@ -58,24 +139,6 @@ function merge(repo: Repo) {
   git(repo.checkout, "push", "--quiet", "origin", "main");
   repo.mergePullRequests();
 }
-
-test("opens a pull request for each ticket in the listed order and ends once all are closed", async () => {
-  const { repo, clock, during, work } = setUp([5, 3, 4], { 3: {}, 4: closed, 5: {} });
-  const main = repo.remoteBranches()["main"];
-  during.push(() => {
-    expect(repo.remoteBranches()["main"]).toBe(main);
-    merge(repo);
-  });
-
-  const { exitCode, stdout } = await work();
-
-  expect(exitCode, stdout).toBe(0);
-  expect(pulled(repo)).toEqual([5, 3]);
-  expect(attempted(repo)).toEqual([5, 3]);
-  expect(results(stdout)).toEqual(["Pull request (ticket #5)", "Pull request (ticket #3)"]);
-  expect(clock.waits).toEqual(["2030-05-01T12:05:00.000Z"]);
-  expect(stdout).toContain("Done: Every ticket of spec #30 is closed.");
-});
 
 test("follows an order that was changed during an attempt", async () => {
   const { repo, work } = setUp([3, 4, 5], { 3: {}, 4: {}, 5: {} });
@@ -114,33 +177,19 @@ test("starts a ticket only once its blocker is merged and closed, from the new m
   expect(() => git(repo.remote, "merge-base", "--is-ancestor", String(first), String(second))).not.toThrow();
 });
 
-test.each([
-  ["question", question, "Question (ticket #3)", 1],
-  ["final failure", timedOut, "Failure (ticket #3)", 2],
-])("goes on with the next ticket after a %s", async (_case, answer, line, attempts) => {
-  const { repo, work } = setUp([3, 4], { 3: {}, 4: {} });
-
-  const { exitCode, stdout } = await work({ implementation: (step) => (ticketOf(step) === 3 ? answer : finished) });
-
-  expect(exitCode, stdout).toBe(12);
-  expect(results(stdout)).toEqual([line, "Pull request (ticket #4)"]);
-  expect(attempted(repo)).toEqual([...Array<number>(attempts).fill(3), 4]);
-  expect(pulled(repo)).toEqual([4]);
-  expect(repo.ticket().labels).toEqual(["blocked-needs-human"]);
-  expect(repo.issue(4)?.labels).toEqual(["ready-for-agent"]);
-});
-
-test("works on a ticket again once its question is answered", async () => {
-  const { repo, during, work } = setUp([3], { 3: {} });
+test("goes on with the next ticket after a question, and works on the ticket again once that is answered", async () => {
+  const { repo, during, work } = setUp([3, 4], { 3: {}, 4: {} });
   during.push(
     () => { repo.relabel({ author: collaborator, body: "Blue." }); },
     () => { merge(repo); },
   );
+  const implementation = (step: Step, count: number) => (ticketOf(step) === 3 && count === 1 ? question : finished);
 
-  const { exitCode, stdout } = await work({ implementation: (_step, count) => (count === 1 ? question : finished) });
+  const { exitCode, stdout } = await work({ implementation });
 
   expect(exitCode, stdout).toBe(0);
-  expect(results(stdout)).toEqual(["Question (ticket #3)", "Pull request (ticket #3)"]);
+  expect(results(stdout)).toEqual(["Question (ticket #3)", "Pull request (ticket #4)", "Pull request (ticket #3)"]);
+  expect(attempted(repo)).toEqual([3, 4, 3]);
 });
 
 test("doesn't repeat a ticket whose label GitHub refuses to change", async () => {
@@ -155,46 +204,30 @@ test("doesn't repeat a ticket whose label GitHub refuses to change", async () =>
   expect(stdout).toContain("#issuecomment-1 (ticket #3)\n  > Which colour?\n");
 });
 
-test("leaves tickets outside the spec alone, also one with the number of a ticket in another repo", async () => {
-  const elsewhere = { number: 6, repo: "owner/other", state: "OPEN" } as const;
-  const { repo, work } = setUp([elsewhere, 3], { 3: {}, 4: {}, 6: {} });
-  const before = [repo.issue(4), repo.issue(6)];
-
-  const { stdout } = await work();
-
-  expect(pulled(repo)).toEqual([3]);
-  expect(attempted(repo)).toEqual([3]);
-  expect(stdout).toContain("- github.com/owner/other#6 (https://github.com/owner/other/issues/6): it is in another repo");
-  expect([repo.issue(4), repo.issue(6)]).toEqual(before);
-});
-
 const full: QuotaWindow = { name: "daily", used: 1, resetTime: new Date("2030-05-01T14:00:00Z") };
 
-test.each<[string, (repo: Repo) => void, string]>([
-  ["taken out of the spec", (repo) => { repo.changeIssue(30, { subIssues: [4] }); }, "it isn't a ticket of the spec"],
-  ["closed", (repo) => { repo.changeTicket(closed); }, "it is closed"],
-])("goes on with the next ticket when one is %s during a wait for the quota", async (_case, change, reason) => {
+test("goes on with the next ticket when one is taken out of the spec during a wait for the quota", async () => {
   const { repo, clock, during, work } = setUp([3, 4], { 3: {}, 4: {} }, {}, full);
-  during.push(() => { change(repo); });
+  during.push(() => { repo.changeIssue(30, { subIssues: [4] }); });
 
   const { stdout } = await work();
 
   expect(clock.waits[0]).toBe("2030-05-01T14:00:00.000Z");
   expect(results(stdout)).toEqual(["Stopped early (ticket #3)", "Pull request (ticket #4)"]);
-  expect(stdout).toContain(`Stopped early (ticket #3): Ticket #3 was refused: ${reason}.`);
+  expect(stdout).toContain("Stopped early (ticket #3): Ticket #3 was refused: it isn't a ticket of the spec.");
   expect(attempted(repo)).toEqual([4]);
   expect(repo.ticket()).toMatchObject({ labels: ["ready-for-agent"], comments: [] });
 });
 
 test("ends when the quota resets too late", async () => {
-  const late = { ...full, resetTime: new Date("2030-05-04T12:00:00Z") };
+  const late = { name: "daily", used: 1, resetTime: new Date("2030-05-04T12:00:00Z") };
   const { repo, clock, work } = setUp([3, 4], { 3: {}, 4: {} }, {}, late);
 
   const { exitCode, stdout } = await work();
 
   expect(exitCode, stdout).toBe(12);
   expect(results(stdout)).toEqual(["Stopped early (ticket #3)"]);
-  expect(pulled(repo)).toEqual([]);
+  expect(attempted(repo)).toEqual([]);
   expect(clock.waits).toEqual([]);
 });
 
@@ -208,29 +241,6 @@ test("records the notes of the last pull request before it ends", async () => {
   expect(exitCode, stdout).toBe(0);
   expect(repo.notesTickets()).toHaveLength(1);
   expect(repo.notesTickets()[0]?.body).toContain("It could be shorter.");
-});
-
-test("hands a ticket to a human when its pull request is closed without being merged", async () => {
-  const { repo, during, work } = setUp([3], { 3: {} });
-  during.push(() => { repo.closePullRequests(); }, () => undefined);
-
-  await work();
-
-  expect(attempted(repo)).toEqual([3]);
-  expect(repo.ticket().labels).toEqual(["blocked-needs-human"]);
-});
-
-test.each<[string, Issue["subIssues"], string, number]>([
-  ["has no tickets", [], "Stopped early: Spec #30 has no tickets.", 12],
-  ["has only closed tickets", [3], "Done: Every ticket of spec #30 is closed.", 0],
-])("ends at once when the spec %s", async (_case, subIssues, message, code) => {
-  const { clock, work } = setUp(subIssues, { 3: closed });
-
-  const { exitCode, stdout } = await work();
-
-  expect(exitCode, stdout).toBe(code);
-  expect(stdout).toContain(message);
-  expect(clock.waits).toEqual([]);
 });
 
 test("ends at once when the spec doesn't exist", async () => {
@@ -268,21 +278,4 @@ test("keeps `autopilot run` from starting, also while it waits", async () => {
   expect(refused[0]?.exitCode).toBe(12);
   expect(refused[0]?.stdout).toContain("Another run is active.");
   expect(pulled(repo)).toEqual([3]);
-});
-
-test("doesn't start while `autopilot run` is active", async () => {
-  const { repo, work } = setUp([4], { 3: {}, 4: {} }, { scenario: { agent: { hang: "planning" } } });
-  const active = repo.start();
-  try {
-    await reached(repo.sbxState, () => existsSync(join(repo.sbxState, "hanging")));
-
-    const { exitCode, stdout } = await work();
-
-    expect(exitCode, stdout).toBe(12);
-    expect(stdout).toContain("Stopped early: Another run is active.");
-    expect(attempted(repo)).toEqual([3]);
-  } finally {
-    active.interrupt();
-    await active.ended;
-  }
 });

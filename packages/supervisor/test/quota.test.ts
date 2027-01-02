@@ -117,6 +117,15 @@ test.each<[string, unknown, QuotaWindow[]]>([
   expect(windows).toEqual(known);
 });
 
+test("takes a warning about the quota for no more than that", async () => {
+  const warning = quotaReport({ status: "allowed_warning", rateLimitType: "five_hour", resetsAt: 1798722600 });
+
+  const { result, windows } = await claudeSaying([warning, planned]);
+
+  expect(result).toMatchObject({ ok: true });
+  expect(windows).toEqual([]);
+});
+
 const rejectedRun = [{ type: "result", is_error: true, result: "Claude AI usage limit reached" }];
 
 test.each<[string, object, QuotaWindow[]]>([

@@ -103,6 +103,21 @@ async function workUntilOver(spec: number, checkout: string, session: Session, p
   });
 }
 
+/**
+ * How the command ends because of the spec itself: it is missing or empty, or every ticket is closed and
+ * no merge is left to finish. Returns nothing if there is a ticket to look at.
+ */
+export function endOfSpec(spec: number, tracked: TrackedSpec | null, merging: boolean): Outcome | undefined {
+  if (tracked === null) return { kind: "stopped early", message: `There is no spec #${String(spec)}.`, lasting: true };
+  if (tracked.tickets.length === 0) {
+    return { kind: "stopped early", message: `Spec #${String(spec)} has no tickets.`, lasting: true };
+  }
+  if (!merging && !tracked.tickets.some(({ open }) => open)) {
+    return { kind: "done", message: `Every ticket of spec #${String(spec)} is closed.` };
+  }
+  return undefined;
+}
+
 /** Whether a wait is to be notified: one is enough, until there was work again. Trouble before an agent started doesn't count. */
 export class Notifications {
   private notified = false;
@@ -155,15 +170,10 @@ async function workOnNext({ spec, origin, session, trouble, progress }: NextInpu
   const lookAfterNotes = () => recordNotes({ tracker, keptNotes, log, interrupted: sbx.interrupted });
   // After the spec was read: once its last ticket is closed, that one's pull request is known to be merged.
   await lookAfterNotes();
-  if (tracked === null) return { kind: "stopped early", message: `There is no spec #${String(spec)}.`, lasting: true };
-  if (tracked.tickets.length === 0) {
-    return { kind: "stopped early", message: `Spec #${String(spec)} has no tickets.`, lasting: true };
-  }
   // Also of a closed ticket: merging closes it, but there is more to do after that.
-  const merging = tracked.tickets.find(({ number, repo }) => repo === tracker.repo && hasMerge(session.home, tracker, number));
-  if (!merging && !tracked.tickets.some(({ open }) => open)) {
-    return { kind: "done", message: `Every ticket of spec #${String(spec)} is closed.` };
-  }
+  const merging = tracked?.tickets.find(({ number, repo }) => repo === tracker.repo && hasMerge(session.home, tracker, number));
+  const end = endOfSpec(spec, tracked, merging !== undefined);
+  if (end || !tracked) return end;
 
   const { next, waiting } = merging ? { next: merging, waiting: [] } : await choose(tracked, { session, tracker, reported, summary });
   if (next === undefined) {
@@ -225,7 +235,7 @@ export function afterTicket(result: Outcome, interrupted: boolean): "trouble" | 
 }
 
 interface ChoiceInput {
-  session: Session;
+  session: { home: string; log: EventLog; sbx: Pick<Session["sbx"], "interrupted"> };
   tracker: Tracker;
   reported: Reported;
   summary: Summary;
@@ -248,7 +258,7 @@ export async function notify(
 }
 
 /** The first ticket that may be worked on, or what each open one waits for. */
-async function choose(
+export async function choose(
   { url, tickets }: TrackedSpec,
   { session, tracker, reported, summary }: ChoiceInput,
 ): Promise<{ next?: SpecTicket; waiting: string[] }> {

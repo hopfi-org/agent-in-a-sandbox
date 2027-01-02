@@ -216,16 +216,21 @@ function findReviews(logs: string, earlier: Set<string>, ticket: number): string
   // Logs of earlier live checks stay, and another throwaway repo can have a ticket with the same number.
   const file = readdirSync(logs).find((name) => !earlier.has(name) && name.includes(`-ticket-${String(ticket)}-`));
   if (file === undefined) throw new Error("The run left no event log.");
-  const events = readEvents(join(logs, file), ["reviews.started", "review.finished"]);
+  const missing = missingReviews(readEvents(join(logs, file), ["reviews.started", "review.finished"]));
+  const names = (reviews: ReviewName[]) => reviews.map((review) => reviewNames[review]).join(", ");
+  if (missing.length > 0) throw new Error(`Missing: ${names(missing)}.`);
+  return names(allReviews);
+}
+
+const allReviews = Object.keys(reviewNames) as ReviewName[];
+
+/** The reviews that a run's events don't show as finished for the work as it is at the end. Throws if none was started. */
+export function missingReviews(events: Pick<LoggedEvent, "type" | "review">[]): ReviewName[] {
   const start = events.findLastIndex(({ type }) => type === "reviews.started");
   if (start === -1) throw new Error("No review was started.");
   // After a fix round, only the second reviews are of the work as it is now.
   const finished = new Set(events.slice(start).map(({ review }) => review));
-  const names = (reviews: ReviewName[]) => reviews.map((review) => reviewNames[review]).join(", ");
-  const all = Object.keys(reviewNames) as ReviewName[];
-  const missing = all.filter((review) => !finished.has(review));
-  if (missing.length > 0) throw new Error(`Missing: ${names(missing)}.`);
-  return names(all);
+  return allReviews.filter((review) => !finished.has(review));
 }
 
 interface CleanUpInput {
