@@ -1,22 +1,152 @@
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import type { Agent, Reviewer } from "./stand-ins/claude.ts";
+import { ticketText } from "../src/agent.ts";
+import { PassedWorkFile, type PassedWork } from "../src/passed-work.ts";
+import { systemPrograms } from "../src/process.ts";
 import type { Step, StepResult } from "../src/runner.ts";
+import { restoreBranch, settleRefused, stillCountsAsDone } from "../src/run.ts";
+import { acceptTicket } from "../src/ticket.ts";
+import { emptyDirectory } from "./autopilot.ts";
+import { commit, gitHubDirectly, partOf, passedWork, printing, reviewAndFixDirectly } from "./direct.ts";
 import { fakeParts, fakeQuota } from "./fakes.ts";
-import { endless, git, targetRepo } from "./target-repo.ts";
-import { collaborator, gitHubWith, outsider, ticketBody } from "./tickets.ts";
+import type { Agent, Reviewer } from "./stand-ins/claude.ts";
+import type { Issue } from "./stand-ins/gh.ts";
+import { git, targetRepo } from "./target-repo.ts";
+import { collaborator, outsider, ticketBody } from "./tickets.ts";
 import { isWritten } from "./until.ts";
+
+const branch = "autopilot/ticket-3-attempt-1";
+
+/** Work that passed ticket #3 as `gitHubDirectly` has it, kept where a run would keep it. */
+async function keptWork() {
+  const hub = await gitHubDirectly();
+  const accept = async () => {
+    const accepted = await acceptTicket(hub.tracker, 3, hub.log);
+    if (!accepted.accepted) throw new Error(accepted.reason);
+    return accepted;
+  };
+  const { ticket, approvalId } = await accept();
+  const work: PassedWork = { approvalId, text: ticketText(ticket), attempt: passedWork(hub).attempt, first: {}, second: {} };
+  const file = new PassedWorkFile(join(hub.directory, "passed/github.com/owner/repo/ticket-3.json"));
+  file.save(work);
+  return { hub, accept, work, file };
+}
+
+test.each<[string, Partial<Issue>, boolean]>([
+  ["nothing changes", {}, true],
+  ["an outsider comments", { comments: [{ author: outsider, body: "Make it blue." }] }, true],
+  ["a collaborator comments", { comments: [{ author: collaborator, body: "Make it blue." }] }, false],
+  ["the text changes", { body: ticketBody.replace("A thing.", "Another thing.") }, false],
+  ["the label is applied again", {
+    labeled: [{ label: "ready-for-agent", actor: collaborator }, { label: "ready-for-agent", actor: collaborator }],
+  }, false],
+])("knows whether earlier work still counts when %s", async (_case, change, counts) => {
+  const { hub, accept, work } = await keptWork();
+  hub.changeIssue(3, change);
+
+  const { ticket, approvalId } = await accept();
+
+  expect(stillCountsAsDone(work, ticket, approvalId)).toBe(counts);
+});
+
+test("says so when what was kept can't be read, and continues nothing", () => {
+  const path = join(emptyDirectory(), "ticket-3.json");
+  writeFileSync(path, "{");
+  const printed = printing();
+
+  expect(new PassedWorkFile(path).read()).toBeUndefined();
+
+  expect(printed.stderr).toContain("can't be continued");
+});
+
+test("puts the branch of earlier work on its commit, if the clone still has that", async () => {
+  const clone = emptyDirectory();
+  git(clone, "init", "--quiet", "--initial-branch=main");
+  git(clone, "commit", "--quiet", "--allow-empty", "--message", "first");
+  const tip = git(clone, "rev-parse", "HEAD");
+  const { work } = await keptWork();
+  const at = (sha: string) => ({ ...work, attempt: { ...work.attempt, verdict: { ...work.attempt.verdict, tip: sha } } });
+
+  expect(await restoreBranch(systemPrograms(), clone, at(commit))).toBe(false);
+  expect(git(clone, "branch", "--list", branch)).toBe("");
+  expect(await restoreBranch(systemPrograms(), clone, at(tip))).toBe(true);
+  expect(git(clone, "rev-parse", branch)).toBe(tip);
+});
+
+const pull = { open: true, head: branch, from: "owner/repo", base: "main", draft: false, title: "Make a thing", body: "" };
+
+test.each([
+  ["keeps the work while the ticket is refused", [], true],
+  ["forgets the work when its pull request turns out to be open", [pull], false],
+])("%s", async (_case, pullRequests, kept) => {
+  const { hub, file } = await keptWork();
+  hub.change({ pullRequests });
+  const session = { home: hub.directory, sbx: { interrupted: new AbortController().signal } };
+
+  await settleRefused({ session, tracker: hub.tracker, number: 3, reason: "Refused.", rejected: false });
+
+  expect(file.read() !== undefined).toBe(kept);
+});
+
+const mustFix = { level: "must fix" as const, place: "work.txt:1", explanation: "It is wrong.", reason: "The thing works." };
+const findings = [{ review: "spec", ...mustFix } as const];
+const good = (structured: unknown): StepResult => ({ ok: true, text: "Do it.", structured });
+const noFindings = good({ findings: [] });
+const allDone = { standards: [], spec: [], checks: [] };
+const reviewedWithFinding = { standards: [], spec: findings, checks: [] };
+const verdict = { passed: true, reason: "The gate passed.", tip: "f1xed", changes: [], protectedChanges: [], replacedChanges: [] };
+const disputed = { number: 1, finding: { review: "spec", ...mustFix } as const, reason: "The ticket asks for exactly this." };
+
+/** The parts of the reviews that a run does with work that has come this far, and any other step. */
+const doneIn = (steps: Step[]) => steps.map(({ name, prompt }) => (name === "review" ? partOf(prompt) : name));
+
+test.each<[string, Partial<Pick<PassedWork, "first" | "second" | "fix">>, string[]]>([
+  ["no review has finished", {}, ["Standards", "Spec", "Checks"]],
+  ["one review has finished", { first: { standards: [] } }, ["Spec", "Checks"]],
+  ["two reviews have finished", { first: { standards: [], spec: [] } }, ["Checks"]],
+  ["all reviews have finished", { first: allDone }, []],
+  ["all reviews have finished, except for a missing one", { first: { ...allDone, checks: "missing" } }, []],
+  ["the fix round didn't finish", { first: reviewedWithFinding }, ["fix", "Standards", "Spec", "Checks"]],
+  ["the fix is in use", { first: reviewedWithFinding, fix: { verdict, unresolved: [] } }, ["Standards", "Spec", "Checks"]],
+  ["a second review has finished", { first: reviewedWithFinding, second: { standards: [] }, fix: { verdict, unresolved: [] } }, ["Spec", "Checks"]],
+  ["a fix was dropped", { first: reviewedWithFinding, fix: { dropped: "It crashed." } }, []],
+])("does only what is still to do when %s", async (_case, done, steps) => {
+  const result = await reviewAndFixDirectly({ done, answers: { review: noFindings, fix: good({ answers: [] }) } });
+
+  expect(doneIn(result.steps)).toEqual(steps);
+  expect(result.reviewed.kind).toBe("reviewed");
+});
+
+test("reviews exactly the fixed commits, and knows the author's reason, after a restart", async () => {
+  const done = { first: reviewedWithFinding, second: { standards: [] }, fix: { verdict, unresolved: [disputed] } };
+
+  const result = await reviewAndFixDirectly({ done, answers: { review: noFindings } });
+
+  for (const { sandbox, prompt } of result.steps) {
+    expect(prompt).toContain(disputed.reason);
+    expect(result.calls).toContainEqual(["exec", sandbox, "git", "checkout", "--quiet", "--detach", "f1xed"]);
+  }
+  expect("attempt" in result.reviewed && result.reviewed.attempt.verdict).toEqual(verdict);
+});
+
+test("says after a restart that a fix was dropped, and where its work is", async () => {
+  const done = { first: reviewedWithFinding, fix: { dropped: "It crashed.", branch: `${branch}-fix` } };
+
+  const { reviewed } = await reviewAndFixDirectly({ done });
+
+  expect(reviewed).toMatchObject({ reviews: { findings, droppedFix: "It crashed." } });
+  expect("attempt" in reviewed && reviewed.attempt.report).toContain(`The fix round's work is on ${branch}-fix.`);
+});
+
+// How a run is continued after a restart.
 
 type Options = NonNullable<Parameters<typeof targetRepo>[0]>;
 type Repo = ReturnType<typeof targetRepo>;
 
-const branch = "autopilot/ticket-3-attempt-1";
 const secondBranch = "autopilot/ticket-3-attempt-2";
 const continuing = `Continuing earlier work: ${branch}`;
-const signals = ["SIGINT", "SIGKILL"] as const;
 
-const mustFix = { level: "must fix", place: "work.txt:1", explanation: "It is wrong.", reason: "The thing works." };
 /** The spec review finds one thing that must be fixed, and nothing the second time. */
 const found: Reviewer[] = [{ findings: [mustFix] }];
 /** The spec review hangs, but only the first time. */
@@ -25,7 +155,6 @@ const hangsInSpec: Agent = { reviews: { Spec: [{ hang: true }] } };
 const plannings = (repo: Repo) => repo.agentCalls().filter(({ args }) => !args.includes("--json-schema"));
 const fixes = (repo: Repo) => repo.agentCalls().filter(({ prompt }) => prompt.includes("/skills/fix/SKILL.md"));
 const reviews = (repo: Repo) => repo.agentCalls().flatMap(({ prompt }) => /the part "(Standards|Spec|Checks)"/.exec(prompt)?.[1] ?? []);
-const events = (repo: Repo, type: string) => repo.logs().flat().filter((event) => event["type"] === type);
 const subjects = (repo: Repo, ref: string) => git(repo.remote, "log", "--format=%s", `main..${ref}`).split("\n");
 
 /** Runs until something hangs in a sandbox, and stops the run there. */
@@ -58,59 +187,59 @@ function expectContinued(repo: Repo, { stdout }: { stdout: string }) {
   expect(repo.pullRequests()).toMatchObject([{ head: branch }]);
 }
 
-function expectNewAttempt(repo: Repo, { stdout }: { stdout: string }) {
-  expect(stdout).not.toContain(continuing);
-  expect(plannings(repo)).toHaveLength(2);
-  expect(plannings(repo)[1]?.prompt).toContain(`\`earlier/${branch}\``);
-  expect(repo.pullRequests()).toMatchObject([{ head: secondBranch }]);
-}
-
-/** What belongs to the work is gone: once its pull request is merged, a new attempt starts, though the approval is the same. */
-async function expectForgotten(repo: Repo) {
-  repo.mergePullRequests();
-  const run = await runAgain(repo);
-  expect(run.stdout).not.toContain(continuing);
-  expect(repo.pullRequests().at(-1)).toMatchObject({ head: secondBranch });
-}
-
-test.each(signals)("repeats only the review in which it was stopped by %s, and does the one after it", async (signal) => {
-  const repo = targetRepo({ scenario: { agent: hangsInSpec } });
-  await stopWhereItHangs(repo, signal);
+test("repeats only the review in which it was killed, and does the one after it", async () => {
+  const note = { level: "note", explanation: "A shorter name would do." };
+  const repo = targetRepo({ scenario: { agent: { reviews: { Standards: [{ findings: [note] }], Spec: [{ hang: true }] } } } });
+  await stopWhereItHangs(repo, "SIGKILL");
 
   const run = await runAgain(repo);
 
   expectContinued(repo, run);
   expect(reviews(repo)).toEqual(["Standards", "Spec", "Spec", "Checks"]);
   expect(repo.pullRequests()).toMatchObject([{ draft: false }]);
-  expect(repo.failures()).toEqual([]);
-  await expectForgotten(repo);
-});
-
-test("keeps what a finished review found", async () => {
-  const note = { level: "note", explanation: "A shorter name would do." };
-  const repo = await stoppedInReview({ scenario: { agent: { reviews: { Standards: [{ findings: [note] }], Spec: [{ hang: true }] } } } });
-
-  await runAgain(repo);
-
   expect(repo.pullRequests()[0]?.body).toContain("Standards: `A shorter name would do.`");
+  expect(repo.failures()).toEqual([]);
+  // What belongs to the work is gone: once its pull request is merged, a new attempt starts, though the approval is the same.
+  repo.mergePullRequests();
+  expect((await runAgain(repo)).stdout).not.toContain(continuing);
+  expect(repo.pullRequests().at(-1)).toMatchObject({ head: secondBranch });
 });
 
-test.each([["SIGINT", 2], ["SIGKILL", 1]] as const)("only opens the pull request after %s once all reviews finished", async (signal, times) => {
-  const repo = targetRepo({ github: { ...gitHubWith(), slow: true } });
-  const reviewed = () => events(repo, "review.finished").length === 3;
-  await repo.runUntil(reviewed, signal, times);
-  expect(repo.pullRequests()).toEqual([]);
-  repo.changeGitHub({ slow: false });
-  const before = repo.agentCalls().length;
+test("repeats only the fix round when interrupted in it", async () => {
+  const reviewers = { Spec: found };
+  const repo = targetRepo({ scenario: { agent: { reviews: reviewers, fix: { hang: true } } } });
+  await stopWhereItHangs(repo);
+  repo.scenario({ agent: { reviews: reviewers, fix: { work: "echo again > fix.txt" } } });
 
   const run = await runAgain(repo);
 
   expectContinued(repo, run);
-  expect(repo.agentCalls()).toHaveLength(before);
+  expect(reviews(repo)).toEqual(["Standards", "Spec", "Checks", "Standards", "Spec", "Checks"]);
+  expect(fixes(repo)).toHaveLength(2);
+  expect(fixes(repo)[1]?.prompt).toBe(fixes(repo)[0]?.prompt);
   expect(repo.pullRequests()).toMatchObject([{ draft: false }]);
+  expect(subjects(repo, branch)).toEqual(["Fix the findings", "Do the ticket"]);
+  expect(git(repo.remote, "show", `${branch}:fix.txt`)).toBe("again");
 });
 
-const good = (structured: unknown): StepResult => ({ ok: true, text: "Do it.", structured });
+test("reviews exactly the fixed commits when killed in the second reviews", async () => {
+  const disputedAnswer = { finding: 1, fixed: false, reason: disputed.reason };
+  const repo = targetRepo({ scenario: { agent: { reviews: { Spec: [...found, { hang: true }] }, fix: { answers: [disputedAnswer] } } } });
+  await stopWhereItHangs(repo, "SIGKILL");
+
+  const run = await runAgain(repo);
+
+  expectContinued(repo, run);
+  expect(fixes(repo)).toHaveLength(1);
+  expect(reviews(repo)).toEqual(["Standards", "Spec", "Checks", "Standards", "Spec", "Spec", "Checks"]);
+  // Also after the restart, the reviewers know the author's reason.
+  for (const { prompt } of repo.agentCalls().slice(-2)) expect(prompt).toContain(disputed.reason);
+  expect(repo.pullRequests()).toMatchObject([{ draft: false }]);
+  const pushed = repo.remoteBranches()[branch];
+  expect(subjects(repo, branch)).toEqual(["Fix the findings", "Do the ticket"]);
+  const checkedOut = repo.sbxCalls().filter((call) => call.includes("--detach") && String(call[1]).includes("-review-"));
+  expect(checkedOut.slice(3).map((call) => call.at(-1))).toEqual([pushed, pushed, pushed, pushed]);
+});
 
 test("pushes nothing when interrupted as the last review finishes, and keeps that review", async () => {
   const repo = targetRepo();
@@ -118,7 +247,7 @@ test("pushes nothing when interrupted as the last review finishes, and keeps tha
   const review = ({ name }: Step) => {
     steps.push(name);
     if (steps.length === 3) process.emit("SIGINT", "SIGINT");
-    return good({ findings: [] });
+    return noFindings;
   };
   const parts = fakeParts({ answers: { review } });
 
@@ -135,77 +264,13 @@ test("pushes nothing when interrupted as the last review finishes, and keeps tha
   expect(repo.pullRequests()).toMatchObject([{ head: branch, draft: false }]);
 });
 
-test("continues when interrupted as the work passes", async () => {
-  const repo = targetRepo({ scenario: { slowRemove: true } });
-
-  // Between the gate and the first review, while the verdict's sandbox is deleted.
-  const stopped = await repo.runUntil(() => events(repo, "gate.finished").length > 0);
-
-  expect(stopped.exitCode, stopped.stdout).toBe(12);
-  expect(reviews(repo)).toEqual([]);
-  expectContinued(repo, await runAgain(repo));
-});
-
-test.each(signals)("repeats only the fix round when stopped in it by %s", async (signal) => {
-  const reviewers = { Spec: found };
-  const repo = targetRepo({ scenario: { agent: { reviews: reviewers, fix: { hang: true } } } });
-  await stopWhereItHangs(repo, signal);
-  repo.scenario({ agent: { reviews: reviewers, fix: { work: "echo again > fix.txt" } } });
-
-  const run = await runAgain(repo);
-
-  expectContinued(repo, run);
-  expect(reviews(repo)).toEqual(["Standards", "Spec", "Checks", "Standards", "Spec", "Checks"]);
-  expect(fixes(repo)).toHaveLength(2);
-  expect(fixes(repo)[1]?.prompt).toBe(fixes(repo)[0]?.prompt);
-  expect(repo.pullRequests()).toMatchObject([{ draft: false }]);
-  expect(subjects(repo, branch)).toEqual(["Fix the findings", "Do the ticket"]);
-  expect(git(repo.remote, "show", `${branch}:fix.txt`)).toBe("again");
-});
-
-test.each(signals)("repeats the fix round when stopped by %s while the fix is judged", async (signal) => {
-  const gate = `#!/bin/sh
-test -e fix.txt || exit 0
-test -e "$STANDIN_SBX/go" && exit 0
-${endless}`;
-  const repo = targetRepo({ files: { "gate.sh": gate }, scenario: { agent: { reviews: { Spec: found } } } });
-  await stopWhereItHangs(repo, signal);
-  writeFileSync(join(repo.sbxState, "go"), "");
-
-  const run = await runAgain(repo);
-
-  expectContinued(repo, run);
-  expect(fixes(repo)).toHaveLength(2);
-  expect(events(repo, "verdict").at(-1)).toMatchObject({ passed: true });
-  expect(subjects(repo, branch)).toEqual(["Fix the findings", "Do the ticket"]);
-});
-
-test.each(signals)("reviews exactly the fixed commits when stopped by %s in the second reviews", async (signal) => {
-  const disputed = { finding: 1, fixed: false, reason: "The ticket asks for exactly this." };
-  const repo = targetRepo({ scenario: { agent: { reviews: { Spec: [...found, { hang: true }] }, fix: { answers: [disputed] } } } });
-  await stopWhereItHangs(repo, signal);
-
-  const run = await runAgain(repo);
-
-  expectContinued(repo, run);
-  expect(fixes(repo)).toHaveLength(1);
-  expect(reviews(repo)).toEqual(["Standards", "Spec", "Checks", "Standards", "Spec", "Spec", "Checks"]);
-  // Also after the restart, the reviewers know the author's reason.
-  for (const { prompt } of repo.agentCalls().slice(-2)) expect(prompt).toContain(disputed.reason);
-  expect(repo.pullRequests()).toMatchObject([{ draft: false }]);
-  const pushed = repo.remoteBranches()[branch];
-  expect(subjects(repo, branch)).toEqual(["Fix the findings", "Do the ticket"]);
-  const checkedOut = repo.sbxCalls().filter((call) => call.includes("--detach") && String(call[1]).includes("-review-"));
-  expect(checkedOut.slice(3).map((call) => call.at(-1))).toEqual([pushed, pushed, pushed, pushed]);
-});
-
-test("opens the pull request without a fix that was dropped before, and says so", async () => {
+test("opens a refused pull request without a fix that was dropped before, and says so", async () => {
   const gate = "#!/bin/sh\nif git grep -q broken -- ':!gate.sh'; then exit 1; fi\n";
   const repo = targetRepo({
     files: { "gate.sh": gate },
     scenario: { agent: { reviews: { Spec: found }, fix: { work: "echo broken > fix.txt" } } },
-    github: { ...gitHubWith(), trouble: "refused" },
   });
+  repo.changeGitHub({ trouble: "refused" });
   expect((await repo.run()).exitCode).toBe(12);
   repo.changeGitHub({ trouble: undefined });
   const before = repo.agentCalls().length;
@@ -221,51 +286,16 @@ test("opens the pull request without a fix that was dropped before, and says so"
   expect(subjects(repo, branch)).toEqual(["Do the ticket"]);
 });
 
-test.each<[string, Agent, boolean]>([
-  ["finished", {}, false],
-  ["finished, except for a missing one", { reviews: { Checks: { crash: true } } }, true],
-])("opens a refused pull request without new reviews when all of them %s", async (_case, agent, draft) => {
-  const repo = targetRepo({ scenario: { agent }, github: { ...gitHubWith(), trouble: "refused" } });
-  expect((await repo.run()).exitCode).toBe(12);
-  repo.changeGitHub({ trouble: undefined });
-  const before = repo.agentCalls().length;
+test("starts a new attempt with the earlier work as a reference when the label is applied again", async () => {
+  const repo = await stoppedInReview();
+  repo.relabel();
 
   const run = await runAgain(repo);
 
-  expectContinued(repo, run);
-  expect(repo.agentCalls()).toHaveLength(before);
-  expect(repo.pullRequests()).toMatchObject([{ draft }]);
-  await expectForgotten(repo);
-});
-
-test.each<[string, (repo: Repo) => void]>([
-  ["the label is applied again", (repo) => { repo.relabel(); }],
-  ["the text changes", (repo) => { repo.changeTicket({ body: ticketBody.replace("A thing.", "Another thing.") }); }],
-  ["a collaborator comments", (repo) => { repo.changeTicket({ comments: [{ author: collaborator, body: "Make it blue." }] }); }],
-])("starts a new attempt with the earlier work as a reference when %s", async (_case, change) => {
-  const repo = await stoppedInReview();
-  change(repo);
-
-  expectNewAttempt(repo, await runAgain(repo));
-});
-
-/** Someone pushes this to main. */
-function pushToMain(repo: Repo, file: string, text: string) {
-  writeFileSync(join(repo.checkout, file), text);
-  git(repo.checkout, "add", file);
-  git(repo.checkout, "commit", "--quiet", "--message", "later");
-  git(repo.checkout, "push", "--quiet", "origin", "main");
-}
-
-test.each<[string, (repo: Repo) => void]>([
-  ["an outsider comments", (repo) => { repo.changeTicket({ comments: [{ author: outsider, body: "Make it blue." }] }); }],
-  ["main moves on", (repo) => { pushToMain(repo, "later.txt", "later"); }],
-  ["the configuration on main breaks", (repo) => { pushToMain(repo, "autopilot.config.json", "nonsense"); }],
-])("continues when %s", async (_case, change) => {
-  const repo = await stoppedInReview();
-  change(repo);
-
-  expectContinued(repo, await runAgain(repo));
+  expect(run.stdout).not.toContain(continuing);
+  expect(plannings(repo)).toHaveLength(2);
+  expect(plannings(repo)[1]?.prompt).toContain(`\`earlier/${branch}\``);
+  expect(repo.pullRequests()).toMatchObject([{ head: secondBranch }]);
 });
 
 test("starts anew when the commits are gone", async () => {
@@ -278,37 +308,14 @@ test("starts anew when the commits are gone", async () => {
   expect(plannings(repo)).toHaveLength(2);
 });
 
-test("starts anew and says so when what was kept can't be read", async () => {
-  const repo = await stoppedInReview();
-  writeFileSync(join(repo.home, "passed/github.com/owner/repo/ticket-3.json"), "{");
-
-  const run = await runAgain(repo);
-
-  expect(run.stderr).toContain("can't be continued");
-  expectNewAttempt(repo, run);
-});
-
-test("keeps the work while the ticket is refused", async () => {
-  const repo = await stoppedInReview();
-  repo.changeTicket({ state: "CLOSED" });
-  const refused = await repo.run();
-  expect(refused.exitCode, refused.stdout).toBe(12);
-  expect(refused.stdout).toContain("it is closed");
-  repo.changeTicket({ state: "OPEN" });
+test("continues work that no review has finished yet, also when the configuration on main breaks", async () => {
+  // In the first review, so that only what was kept as the work passed can be continued.
+  const repo = await stoppedInReview({ scenario: { agent: { reviews: { Standards: [{ hang: true }] } } } });
+  writeFileSync(join(repo.checkout, "autopilot.config.json"), "nonsense");
+  git(repo.checkout, "commit", "--quiet", "--all", "--message", "later");
+  git(repo.checkout, "push", "--quiet", "origin", "main");
 
   expectContinued(repo, await runAgain(repo));
-});
-
-test("forgets the work when its pull request turns out to be open", async () => {
-  const repo = await stoppedInReview();
-  // As if the run had been killed just after opening it.
-  const pull = { open: true, head: branch, from: "owner/repo", base: "main", draft: false, title: "Make a thing", body: "" };
-  repo.changeGitHub({ pullRequests: [pull] });
-  const refused = await repo.run();
-  expect(refused.exitCode, refused.stdout).toBe(12);
-  expect(refused.stdout).toContain("already has an open pull request");
-
-  await expectForgotten(repo);
 });
 
 test("continues above the quota limit and after a failed attempt, without counting anything", async () => {
