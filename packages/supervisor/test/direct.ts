@@ -16,7 +16,7 @@ import type { PullRequestInput } from "../src/pull-request.ts";
 import { runReviews, type ReviewInput, type Reviews } from "../src/review.ts";
 import type { Parts, Step, StepResult } from "../src/runner.ts";
 import { Sbx } from "../src/sbx.ts";
-import { findSetupProblem } from "../src/setup.ts";
+import { checkSetup } from "../src/session.ts";
 import { emptyDirectory } from "./autopilot.ts";
 import { fakeParts, type TestParts } from "./fakes.ts";
 import { gh } from "./stand-ins/gh.ts";
@@ -140,7 +140,7 @@ export function fakeSbx({ fail = [] as string[], interrupted = new AbortControll
   return { calls, programs, log, events, sbx: new Sbx(programs, log, interrupted) };
 }
 
-/** What the setup check finds with the `sbx` stand-in on a machine like this. */
+/** What the setup check throws with the `sbx` stand-in on a machine like this, if anything. */
 export async function setupWith(scenario: Scenario = {}) {
   const directory = emptyDirectory();
   writeFileSync(join(directory, "scenario.json"), JSON.stringify(scenario));
@@ -163,8 +163,12 @@ export async function setupWith(scenario: Scenario = {}) {
     });
     return { exitCode, ...output };
   };
-  const { sbx, calls } = fakeSbx({ answer });
-  return { problem: await findSetupProblem(sbx), calls };
+  const { sbx, calls, log, events } = fakeSbx({ answer });
+  const error = await checkSetup({ sbx, log }).then(
+    () => undefined,
+    (thrown: unknown) => thrown as Error,
+  );
+  return { error, calls, events };
 }
 
 /** What one step of the Claude runner makes of a Claude Code that prints these events and ends like this. */

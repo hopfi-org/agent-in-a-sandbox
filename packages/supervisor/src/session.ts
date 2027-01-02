@@ -104,7 +104,7 @@ function abandon(sbx: Sbx, finished: string[]): Outcome {
 }
 
 /** Throws if something is missing on this machine: a `LastingProblem`, unless `sbx` just couldn't be asked. */
-export async function checkSetup({ sbx, log }: Session): Promise<void> {
+export async function checkSetup({ sbx, log }: Pick<Session, "sbx" | "log">): Promise<void> {
   const problem = await findSetupProblem(sbx);
   if (problem !== null) throw new (problem.lasting ? LastingProblem : Error)(problem.message);
   log.record("setup.checked");
