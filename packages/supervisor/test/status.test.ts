@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, openSync, closeSync, readdirSync, readFileSync, renameSync, utimesSync, writeFileSync, writeSync, constants } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, openSync, closeSync, readdirSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync, writeSync, constants } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { spawn } from "node:child_process";
@@ -640,6 +640,19 @@ test("prints a line for each change of the run and of GitHub, and none otherwise
 
   reader.leave();
   expect(await command.ended).toMatchObject({ exitCode: 0, stderr: "" });
+});
+
+test("touches the run lock when a run is over, so that a watch hears of it once the lock is free", async () => {
+  const repo = targetRepo();
+  const path = join(repo.home, "run.lock");
+  mkdirSync(repo.home, { recursive: true });
+  writeFileSync(path, "");
+  utimesSync(path, new Date(0), new Date(0));
+
+  const { exitCode, stdout } = await repo.runHere(fakeParts());
+
+  expect(exitCode, stdout).toBe(0);
+  expect(statSync(path).mtimeMs).toBeGreaterThan(0);
 });
 
 test("looks at GitHub when a run ends", async () => {
