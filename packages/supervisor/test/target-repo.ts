@@ -21,10 +21,17 @@ import { collaborator, gitHubWith } from "./tickets.ts";
 
 const cli = join(import.meta.dirname, "../src/cli.ts");
 
+/** Git uses these settings in the tests, and never those of the computer they run on. */
+const gitSettings = {
+  GIT_CONFIG_GLOBAL: join(import.meta.dirname, "target-repo.gitconfig"),
+  GIT_CONFIG_NOSYSTEM: "1",
+};
+
 export function git(cwd: string, ...args: string[]) {
   return execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@localhost", ...args], {
     cwd,
     encoding: "utf8",
+    env: { ...process.env, ...gitSettings },
     stdio: ["ignore", "pipe", "pipe"],
   }).trim();
 }
@@ -83,6 +90,7 @@ function prepareRepo(root: string, { config, files, links = {}, keepGate }: Cont
   const remote = join(root, "remote.git");
   const checkout = join(root, "checkout");
   git(root, "init", "--quiet", "--bare", "--initial-branch=main", remote);
+  mkdirSync(join(remote, "hooks"));
   git(root, "clone", "--quiet", remote, checkout);
   git(checkout, "checkout", "--quiet", "-B", "main");
   writeFileSync(join(checkout, "autopilot.config.json"), JSON.stringify({ gate: "gate.sh", ...config }));
@@ -144,8 +152,7 @@ export function targetRepo(
     STANDIN_REMOTE: remote,
     STANDIN_SANDBOX_BIN: sandboxBin,
     STANDIN_OSASCRIPT: osascriptCalls,
-    GIT_CONFIG_GLOBAL: "/dev/null",
-    GIT_CONFIG_NOSYSTEM: "1",
+    ...gitSettings,
   };
 
   function scenario(next: Scenario) {

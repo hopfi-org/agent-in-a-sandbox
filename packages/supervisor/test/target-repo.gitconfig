@@ -1,0 +1,11 @@
+# The only settings that Git has in the tests, apart from a repository's own. Tests start
+# thousands of Git processes on repositories that are soon deleted, so Git neither tidies
+# them up, nor waits for the disk, nor copies its sample hooks into them.
+[maintenance]
+	auto = false
+[gc]
+	auto = 0
+[core]
+	fsync = none
+[init]
+	templateDir =
