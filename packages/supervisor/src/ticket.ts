@@ -39,7 +39,7 @@ export interface Ticket {
   body: string;
   comments: { author: string; body: string }[];
   /** The latest pull request, if a human closed it without merging it. */
-  rejected?: { branch: string; comments: { author: string; body: string; place?: string }[] };
+  rejected?: { branch: string; comments: { author: string; body: string; place?: string; beforeChange?: true }[] };
   allowedProtectedPaths: string[];
 }
 
@@ -162,7 +162,12 @@ export async function acceptTicket(tracker: Tracker, number: number, log: EventL
     const said = await keepCollaborators(await tracker.readPullRequestComments(turnedDown.number));
     rejection = {
       branch: turnedDown.branch,
-      comments: said.map(({ author, body, place }) => ({ author, body, ...(place !== undefined && { place }) })),
+      comments: said.map(({ author, body, place, beforeChange }) => ({
+        author,
+        body,
+        ...(place !== undefined && { place }),
+        ...(beforeChange && { beforeChange }),
+      })),
     };
   }
   let spec: Spec | undefined;

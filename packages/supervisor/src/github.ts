@@ -86,7 +86,7 @@ const discussion = {
   // GitHub refuses a query that could return more than 500,000 nodes, so there are fewer threads on a page.
   reviewThreads: {
     perPage: 20,
-    fields: `path line originalLine comments(first: 100) { pageInfo { hasNextPage } nodes { state ${writtenFields} } }`,
+    fields: `path line originalLine diffSide comments(first: 100) { pageInfo { hasNextPage } nodes { state ${writtenFields} } }`,
   },
 };
 
@@ -125,6 +125,8 @@ interface Thread {
   /** Null if the comment is outdated or about the whole file. */
   line: number | null;
   originalLine: number | null;
+  /** `LEFT` if the lines are those of the file before the change, as for a deleted line. */
+  diffSide: "LEFT" | "RIGHT";
   comments: Page<Submitted>;
 }
 
@@ -377,11 +379,12 @@ export async function githubTracker(url: string, log: EventLog, programs: Progra
       ...comments.map(toComment),
       // One without a text only approves, or holds comments on the code.
       ...reviews.filter((review) => isPublished(review) && review.body.trim() !== "").map(toComment),
-      ...threads.flatMap(({ path, line, originalLine, comments: { pageInfo, nodes } }) => {
+      ...threads.flatMap(({ path, line, originalLine, diffSide, comments: { pageInfo, nodes } }) => {
         if (pageInfo.hasNextPage) throw new Error(`Pull request #${String(number)} has too many comments on ${path} to read.`);
         const at = line ?? originalLine;
         const place = at === null ? path : `${path}:${String(at)}`;
-        return nodes.filter(isPublished).map((comment) => ({ ...toComment(comment), place }));
+        const beforeChange = at !== null && diffSide === "LEFT";
+        return nodes.filter(isPublished).map((comment) => ({ ...toComment(comment), place, ...(beforeChange && { beforeChange }) }));
       }),
     ];
   }

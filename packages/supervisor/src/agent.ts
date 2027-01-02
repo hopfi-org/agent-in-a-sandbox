@@ -103,16 +103,22 @@ export function ticketText({ number, body, comments, rejected }: Ticket): string
   return parts.join("\n\n");
 }
 
-function commentText({ author, body, place }: { author: string; body: string; place?: string }): string {
-  return `### ${author} wrote${place === undefined ? "" : ` at ${code(place)}`}\n\n${body}`;
+function commentText(comment: { author: string; body: string; place?: string; beforeChange?: true }): string {
+  const { author, body, place, beforeChange } = comment;
+  const at = place === undefined ? "" : ` at ${code(place)}${beforeChange ? " in the file before the change" : ""}`;
+  return `### ${author} wrote${at}\n\n${body}`;
 }
 
 function rejectionText({ branch, comments }: NonNullable<Ticket["rejected"]>): string[] {
   const closed = `A human closed the pull request from the branch \`${branch}\` without merging it.`;
   if (comments.length === 0) return ["## The rejected pull request", closed];
+  // Without such a comment, the text stays as it was: kept work is compared with it.
+  const exception = comments.some(({ beforeChange }) => beforeChange)
+    ? ", except where a comment says that it is about the file before the change: that is the file as it was before the pull request"
+    : "";
   return [
     "## Comments on the rejected pull request",
-    `${closed} These comments on it say what was wrong. Line numbers refer to the files on that branch.`,
+    `${closed} These comments on it say what was wrong. Line numbers refer to the files on that branch${exception}.`,
     ...comments.map(commentText),
   ];
 }

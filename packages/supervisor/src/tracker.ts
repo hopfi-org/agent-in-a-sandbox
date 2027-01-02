@@ -127,6 +127,8 @@ export interface TrackedComment extends TrackedText {
 export interface PullRequestComment extends TrackedComment {
   /** The file and, unless it is about the whole file, the line. Only a comment on the code has one. */
   place?: string;
+  /** The line is that of the file before the change, as for a deleted line. */
+  beforeChange?: true;
 }
 
 export interface TrackedTicket extends TrackedText {
